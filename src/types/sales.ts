@@ -1,9 +1,9 @@
 import { ProfileCode } from './index';
 
-export type SalesDepartment = 'IT' | 'SMM';
+export type SalesDepartment = string;
 
-// IT: PR, WR, HW; SMM: DR, RR
-export type SalesProfileCode = 'PR' | 'WR' | 'HW' | 'DR' | 'RR';
+// IT: PR, WR, HW; SMM: DR, RR (extensible for dynamic profiles)
+export type SalesProfileCode = string;
 
 export interface SalesProfileMeta {
   code: SalesProfileCode;
@@ -15,7 +15,7 @@ export interface SalesProfileMeta {
   borderColor: string;
 }
 
-export const SALES_PROFILES_META: Record<SalesProfileCode, SalesProfileMeta> = {
+export const SALES_PROFILES_META: Record<string, SalesProfileMeta> = {
   PR: {
     code: 'PR',
     name: 'PR Profile (Solutions & Product Delivery)',

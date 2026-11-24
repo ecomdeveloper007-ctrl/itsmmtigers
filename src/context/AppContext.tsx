@@ -10,6 +10,9 @@ import {
   ToastType,
   MemberPerformanceSummary,
   TeamType,
+  TeamDefinition,
+  ProfileDefinitionConfig,
+  UserProfile,
 } from '../types';
 import { DataService } from '../services/dataService';
 import {
@@ -17,10 +20,12 @@ import {
   DEFAULT_SETTINGS,
   calculateLeaderboard,
   validateKPIWeights,
-  resolveUserTeam,
+  resolveTeamsList,
+  resolveProfilesList,
+  getKPIsForUser,
 } from '../services/calculationService';
 import { useAuth } from './AuthContext';
-import { getAvailableMonthsAndYears, getLatestMonthAndYear } from '../utils/monthUtils';
+import { getAvailableMonthsAndYears } from '../utils/monthUtils';
 
 interface AppContextType {
   // Data
@@ -28,10 +33,13 @@ interface AppContextType {
   periods: PerformancePeriod[];
   records: PerformanceRecord[];
   settings: AppSettings;
+  teams: TeamDefinition[];
+  profiles: ProfileDefinitionConfig[];
   auditLogs: AuditLog[];
   leaderboardData: LeaderboardData;
   itLeaderboardData: LeaderboardData;
   smmLeaderboardData: LeaderboardData;
+  teamLeaderboards: Record<string, LeaderboardData>;
   isLoading: boolean;
 
   // Selected filters
@@ -72,6 +80,8 @@ interface AppContextType {
   purgeAllPerformanceRecords: () => Promise<boolean>;
   saveKPIConfig: (kpis: KPIConfig[]) => Promise<{ success: boolean; message?: string }>;
   saveAppSettings: (settings: AppSettings) => Promise<boolean>;
+  saveTeams: (teams: TeamDefinition[]) => Promise<boolean>;
+  saveProfiles: (profiles: ProfileDefinitionConfig[]) => Promise<boolean>;
   savePeriod: (period: PerformancePeriod) => Promise<boolean>;
   deletePeriod: (periodId: string) => Promise<boolean>;
   togglePeriodLock: (periodId: string, status: 'active' | 'locked') => Promise<boolean>;
@@ -84,13 +94,14 @@ interface AppContextType {
 
   // Helpers
   getMemberSummary: (userId: string) => MemberPerformanceSummary | undefined;
+  getKPIsForMember: (member?: Partial<UserProfile>) => KPIConfig[];
   isPeriodLocked: (periodId: string, month?: string, year?: number, weekName?: string) => boolean;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { currentUser, allUsers, refreshUsers } = useAuth();
+  const { currentUser, allUsers } = useAuth();
 
   // State
   const [kpis, setKpis] = useState<KPIConfig[]>(DEFAULT_KPIS);
@@ -189,6 +200,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, []);
 
+  // Derive configured Teams & Profiles cleanly in memory from Settings + existing Users
+  const teams = useMemo(() => {
+    return resolveTeamsList(settings.teams, allUsers);
+  }, [settings.teams, allUsers]);
+
+  const profiles = useMemo(() => {
+    return resolveProfilesList(settings.profiles, teams, allUsers);
+  }, [settings.profiles, teams, allUsers]);
+
   // Compute available months & years dynamically from periods and records
   const { availableMonths, availableYears } = useMemo(() => {
     return getAvailableMonthsAndYears(records, periods);
@@ -204,9 +224,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       selectedMonth,
       selectedYear,
       selectedPeriodId,
-      selectedTeam
+      selectedTeam,
+      teams,
+      profiles
     );
-  }, [allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, selectedTeam]);
+  }, [allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, selectedTeam, teams, profiles]);
 
   // Compute dedicated IT Team Leaderboard
   const itLeaderboardData = useMemo(() => {
@@ -218,9 +240,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       selectedMonth,
       selectedYear,
       selectedPeriodId,
-      'it'
+      'it',
+      teams,
+      profiles
     );
-  }, [allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId]);
+  }, [allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, teams, profiles]);
 
   // Compute dedicated SMM Team Leaderboard
   const smmLeaderboardData = useMemo(() => {
@@ -232,15 +256,46 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       selectedMonth,
       selectedYear,
       selectedPeriodId,
-      'smm'
+      'smm',
+      teams,
+      profiles
     );
-  }, [allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId]);
+  }, [allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, teams, profiles]);
+
+  // Compute dedicated leaderboard slices per active/configured dynamic Team
+  const teamLeaderboards = useMemo(() => {
+    const map: Record<string, LeaderboardData> = {
+      it: itLeaderboardData,
+      smm: smmLeaderboardData,
+    };
+    for (const t of teams) {
+      const tid = t.id.toLowerCase();
+      if (tid === 'it' || tid === 'smm') continue;
+      map[tid] = calculateLeaderboard(
+        allUsers,
+        records,
+        kpis,
+        settings,
+        selectedMonth,
+        selectedYear,
+        selectedPeriodId,
+        t.id,
+        teams,
+        profiles
+      );
+    }
+    return map;
+  }, [teams, itLeaderboardData, smmLeaderboardData, allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, profiles]);
 
   // Helpers
   const getMemberSummary = (userId: string): MemberPerformanceSummary | undefined => {
     return leaderboardData.rankings.find(
       (m) => m.userId === userId || m.userId === currentUser?.userId || m.userName === currentUser?.name
     );
+  };
+
+  const getKPIsForMember = (member?: Partial<UserProfile>): KPIConfig[] => {
+    return getKPIsForUser(kpis, member, teams);
   };
 
   const isPeriodLocked = (periodId: string, month?: string, year?: number, weekName?: string): boolean => {
@@ -256,6 +311,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     );
     return period?.status === 'locked';
   };
+
+  const actorPayload = useMemo(() => {
+    if (!currentUser) return null;
+    return {
+      id: currentUser.uid,
+      uid: currentUser.uid,
+      userId: currentUser.userId,
+      email: currentUser.email,
+      name: currentUser.name,
+      role: currentUser.role,
+      permissionOverride: currentUser.permissionOverride,
+    };
+  }, [currentUser]);
 
   // Actions
   const openWinnerModal = (targetModule?: 'pm' | 'sales') => {
@@ -286,17 +354,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const savePerformanceRecord = async (record: PerformanceRecord): Promise<boolean> => {
-    if (!currentUser) return false;
+    if (!actorPayload) return false;
     if (isPeriodLocked(record.periodId, record.month, record.year, record.weekName)) {
       addToast('error', 'Submission Rejected', 'This week is locked and performance submission is no longer allowed.');
       return false;
     }
     try {
-      const result = await DataService.saveRecord(record, {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      });
+      const result = await DataService.saveRecord(record, actorPayload);
 
       // Update state
       const updated = await DataService.getRecords();
@@ -318,16 +382,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const deletePerformanceRecord = async (recordId: string): Promise<boolean> => {
-    if (!currentUser) return false;
+    if (!actorPayload) return false;
     try {
-      // Optimistically update local records state
       setRecords((prev) => prev.filter((r) => r.id !== recordId && String(r.id).trim().toLowerCase() !== String(recordId).trim().toLowerCase()));
 
-      await DataService.deleteRecord(recordId, {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      });
+      await DataService.deleteRecord(recordId, actorPayload);
 
       const updated = await DataService.getRecords();
       setRecords(updated);
@@ -344,14 +403,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const purgeAllPerformanceRecords = async (): Promise<boolean> => {
-    if (!currentUser) return false;
+    if (!actorPayload) return false;
     try {
       setRecords([]);
-      await DataService.purgeAllPerformanceRecords({
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      });
+      await DataService.purgeAllPerformanceRecords(actorPayload);
       const updated = await DataService.getRecords();
       setRecords(updated);
       const updatedLogs = await DataService.getAuditLogs();
@@ -368,58 +423,81 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const saveKPIConfig = async (
     newKpis: KPIConfig[]
   ): Promise<{ success: boolean; message?: string }> => {
-    if (!currentUser) return { success: false, message: 'Not authenticated' };
+    if (!actorPayload) return { success: false, message: 'Not authenticated' };
 
     const validation = validateKPIWeights(newKpis);
     if (!validation.isValid) {
-      addToast('error', 'Invalid KPI Weights', 'Total KPI weight must equal 100%.');
-      return { success: false, message: 'Total KPI weight must equal 100%.' };
+      const msg = validation.invalidScopes?.length
+        ? `KPI weights must sum to 100% per active scope (${validation.invalidScopes.map((s) => `${s.scope}: ${s.total}%`).join(', ')}).`
+        : 'Total active KPI weight must equal 100%.';
+      addToast('error', 'Invalid KPI Weights', msg);
+      return { success: false, message: msg };
     }
 
     try {
-      await DataService.saveKPIs(newKpis, {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      });
+      await DataService.saveKPIs(newKpis, actorPayload);
       setKpis(newKpis);
       const updatedLogs = await DataService.getAuditLogs();
       setAuditLogs(updatedLogs);
-      addToast('success', 'KPI Settings Saved', 'Weights and targets have been updated.');
+      addToast('success', 'KPI Settings Saved', 'Weights, scoring methods, and targets have been updated.');
       return { success: true };
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      addToast('error', 'Failed to save KPIs');
-      return { success: false, message: 'Failed to update KPIs in database' };
+      addToast('error', 'Failed to save KPIs', e?.message);
+      return { success: false, message: e?.message || 'Failed to update KPIs in database' };
     }
   };
 
   const saveAppSettings = async (newSettings: AppSettings): Promise<boolean> => {
-    if (!currentUser) return false;
+    if (!actorPayload) return false;
     try {
-      await DataService.saveSettings(newSettings, {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      });
+      await DataService.saveSettings(newSettings, actorPayload);
       setSettings(newSettings);
       addToast('success', 'System Settings Updated');
       return true;
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      addToast('error', 'Failed to update settings');
+      addToast('error', 'Failed to update settings', e?.message);
+      return false;
+    }
+  };
+
+  const saveTeams = async (newTeams: TeamDefinition[]): Promise<boolean> => {
+    if (!actorPayload) return false;
+    try {
+      const updated = await DataService.saveTeamsConfig(newTeams, actorPayload);
+      setSettings(updated);
+      const updatedLogs = await DataService.getAuditLogs();
+      setAuditLogs(updatedLogs);
+      addToast('success', 'Teams Updated', `${newTeams.length} team(s) configured.`);
+      return true;
+    } catch (e: any) {
+      console.error(e);
+      addToast('error', 'Failed to save teams', e?.message);
+      return false;
+    }
+  };
+
+  const saveProfiles = async (newProfiles: ProfileDefinitionConfig[]): Promise<boolean> => {
+    if (!actorPayload) return false;
+    try {
+      const updated = await DataService.saveProfilesConfig(newProfiles, actorPayload);
+      setSettings(updated);
+      const updatedLogs = await DataService.getAuditLogs();
+      setAuditLogs(updatedLogs);
+      addToast('success', 'Profiles Updated', `${newProfiles.length} profile(s) configured.`);
+      return true;
+    } catch (e: any) {
+      console.error(e);
+      addToast('error', 'Failed to save profiles', e?.message);
       return false;
     }
   };
 
   const savePeriod = async (period: PerformancePeriod): Promise<boolean> => {
-    if (!currentUser) return false;
+    if (!actorPayload) return false;
     try {
-      await DataService.savePeriod(period, {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      });
+      await DataService.savePeriod(period, actorPayload);
       const updated = await DataService.getPeriods();
       setPeriods(updated);
       addToast('success', 'Period Saved', `${period.month} ${period.year} - ${period.weekName}`);
@@ -432,14 +510,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const deletePeriod = async (periodId: string): Promise<boolean> => {
-    if (!currentUser) return false;
+    if (!actorPayload) return false;
     try {
       const target = periods.find((p) => p.id === periodId);
-      const res = await DataService.deletePeriod(periodId, {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      });
+      const res = await DataService.deletePeriod(periodId, actorPayload);
       if (res.success) {
         const updated = await DataService.getPeriods();
         setPeriods(updated);
@@ -464,13 +538,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     periodId: string,
     status: 'active' | 'locked'
   ): Promise<boolean> => {
-    if (!currentUser) return false;
+    if (!actorPayload) return false;
     try {
-      await DataService.togglePeriodLock(periodId, status, {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      });
+      await DataService.togglePeriodLock(periodId, status, actorPayload);
       const updated = await DataService.getPeriods();
       setPeriods(updated);
       addToast(
@@ -493,10 +563,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         periods,
         records,
         settings,
+        teams,
+        profiles,
         auditLogs,
         leaderboardData,
         itLeaderboardData,
         smmLeaderboardData,
+        teamLeaderboards,
         isLoading,
         selectedMonth,
         setSelectedMonth,
@@ -529,6 +602,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         purgeAllPerformanceRecords,
         saveKPIConfig,
         saveAppSettings,
+        saveTeams,
+        saveProfiles,
         savePeriod,
         deletePeriod,
         togglePeriodLock,
@@ -537,6 +612,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         addToast,
         removeToast,
         getMemberSummary,
+        getKPIsForMember,
         isPeriodLocked,
       }}
     >

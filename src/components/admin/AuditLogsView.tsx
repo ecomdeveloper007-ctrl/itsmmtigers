@@ -21,6 +21,9 @@ import {
   ShieldAlert,
   Layers,
   ArrowRight,
+  Building2,
+  Briefcase,
+  ClipboardCheck,
 } from 'lucide-react';
 import { AuditLog } from '../../types';
 
@@ -41,7 +44,10 @@ export const AuditLogsView: React.FC = () => {
     const kpi = auditLogs.filter((l) => l.entityType === 'kpi').length;
     const period = auditLogs.filter((l) => l.entityType === 'period').length;
     const settings = auditLogs.filter((l) => l.entityType === 'settings').length;
-    return { total, performance, user, kpi, period, settings };
+    const team = auditLogs.filter((l) => l.entityType === 'team').length;
+    const profile = auditLogs.filter((l) => l.entityType === 'profile').length;
+    const evaluation = auditLogs.filter((l) => l.entityType === 'evaluation').length;
+    return { total, performance, user, kpi, period, settings, team, profile, evaluation };
   }, [auditLogs]);
 
   // Filtered logs
@@ -83,6 +89,12 @@ export const AuditLogsView: React.FC = () => {
         return <User className="w-4 h-4 text-blue-600" />;
       case 'period':
         return <Calendar className="w-4 h-4 text-teal-600" />;
+      case 'team':
+        return <Building2 className="w-4 h-4 text-indigo-600" />;
+      case 'profile':
+        return <Briefcase className="w-4 h-4 text-purple-600" />;
+      case 'evaluation':
+        return <ClipboardCheck className="w-4 h-4 text-[#598327]" />;
       case 'settings':
       default:
         return <Settings className="w-4 h-4 text-amber-600" />;
@@ -248,6 +260,9 @@ export const AuditLogsView: React.FC = () => {
           {[
             { id: 'all', label: 'All Events', count: counts.total },
             { id: 'performance', label: 'Submissions', count: counts.performance },
+            { id: 'evaluation', label: 'Evaluations', count: counts.evaluation },
+            { id: 'team', label: 'Teams', count: counts.team },
+            { id: 'profile', label: 'Profiles', count: counts.profile },
             { id: 'user', label: 'Users', count: counts.user },
             { id: 'period', label: 'Periods', count: counts.period },
             { id: 'kpi', label: 'KPIs', count: counts.kpi },

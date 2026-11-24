@@ -12,27 +12,71 @@ import {
 } from 'lucide-react';
 
 export const KPISummaryCards: React.FC = () => {
-  const { leaderboardData, settings, selectedTeam } = useApp();
+  const { leaderboardData, settings, selectedTeam, teams, profiles } = useApp();
   const { teamStats, revenueSummary } = leaderboardData;
 
+  const selectedTeamObj = teams.find(
+    (t) =>
+      t.id.toLowerCase() === selectedTeam.toLowerCase() ||
+      t.code.toLowerCase() === selectedTeam.toLowerCase()
+  );
+
   const teamPrefix =
-    selectedTeam === 'it' ? 'IT Team ' : selectedTeam === 'smm' ? 'SMM Team ' : 'Total ';
+    selectedTeam === 'all'
+      ? 'Total '
+      : selectedTeamObj
+      ? `${selectedTeamObj.name} `
+      : selectedTeam.toLowerCase() === 'it'
+      ? 'IT Team '
+      : selectedTeam.toLowerCase() === 'smm'
+      ? 'SMM Team '
+      : `${selectedTeam.toUpperCase()} `;
+
+  const teamProfiles = selectedTeamObj
+    ? profiles.filter(
+        (p) =>
+          p.isActive !== false &&
+          (p.teamId.toLowerCase() === selectedTeamObj.id.toLowerCase() ||
+            p.teamId.toLowerCase() === selectedTeamObj.code.toLowerCase())
+      )
+    : profiles.filter((p) => p.isActive !== false);
+
+  const profileCodesLabel =
+    teamProfiles.length > 0 ? teamProfiles.map((p) => p.code).join(', ') : '';
 
   const sym = settings.currencySymbol || '$';
 
+  const dynamicGroup =
+    selectedTeam !== 'all'
+      ? revenueSummary?.dynamicTeams?.find(
+          (g) =>
+            g.team.toLowerCase() === selectedTeam.toLowerCase() ||
+            (selectedTeamObj && g.team.toLowerCase() === selectedTeamObj.code.toLowerCase())
+        )
+      : undefined;
+
   const grossRevenue =
-    selectedTeam === 'it'
-      ? revenueSummary?.itTeam?.grossRevenue ?? revenueSummary?.itRevenue?.grossRevenue ?? teamStats?.totalRevenue ?? 0
-      : selectedTeam === 'smm'
-      ? revenueSummary?.smmTeam?.grossRevenue ?? revenueSummary?.smmRevenue?.grossRevenue ?? teamStats?.totalRevenue ?? 0
-      : revenueSummary?.totalGrossRevenue ?? revenueSummary?.grandTotal?.grossRevenue ?? teamStats?.totalRevenue ?? 0;
+    selectedTeam === 'all'
+      ? revenueSummary?.totalGrossRevenue ?? revenueSummary?.grandTotal?.grossRevenue ?? teamStats?.totalRevenue ?? 0
+      : dynamicGroup?.grossRevenue ??
+        (selectedTeam.toLowerCase() === 'it'
+          ? revenueSummary?.itTeam?.grossRevenue ?? revenueSummary?.itRevenue?.grossRevenue
+          : selectedTeam.toLowerCase() === 'smm'
+          ? revenueSummary?.smmTeam?.grossRevenue ?? revenueSummary?.smmRevenue?.grossRevenue
+          : undefined) ??
+        teamStats?.totalRevenue ??
+        0;
 
   const netRevenue =
-    selectedTeam === 'it'
-      ? revenueSummary?.itTeam?.netRevenue ?? revenueSummary?.itRevenue?.finalNetRevenue ?? Math.round(grossRevenue * 0.8)
-      : selectedTeam === 'smm'
-      ? revenueSummary?.smmTeam?.netRevenue ?? revenueSummary?.smmRevenue?.finalNetRevenue ?? Math.round(grossRevenue * 0.8)
-      : revenueSummary?.totalNetRevenue ?? revenueSummary?.grandTotal?.finalNetRevenue ?? Math.round(grossRevenue * 0.8);
+    selectedTeam === 'all'
+      ? revenueSummary?.totalNetRevenue ?? revenueSummary?.grandTotal?.finalNetRevenue ?? Math.round(grossRevenue * 0.8)
+      : dynamicGroup?.netRevenue ??
+        (selectedTeam.toLowerCase() === 'it'
+          ? revenueSummary?.itTeam?.netRevenue ?? revenueSummary?.itRevenue?.finalNetRevenue
+          : selectedTeam.toLowerCase() === 'smm'
+          ? revenueSummary?.smmTeam?.netRevenue ?? revenueSummary?.smmRevenue?.finalNetRevenue
+          : undefined) ??
+        Math.round(grossRevenue * 0.8);
 
   const feeAmount = Math.round((grossRevenue || 0) * 0.2);
 
@@ -41,11 +85,11 @@ export const KPISummaryCards: React.FC = () => {
       title: `${teamPrefix}Members`,
       value: teamStats?.totalMembers ?? 0,
       subtitle:
-        selectedTeam === 'it'
-          ? 'Active Tech Tigers (PR, WR, HW)'
-          : selectedTeam === 'smm'
-          ? 'Active Social Tigers (RR, DR)'
-          : 'Active Tiger Performers (5 Profiles)',
+        selectedTeam === 'all'
+          ? `Active Performers (${teamProfiles.length} Profiles)`
+          : profileCodesLabel
+          ? `Active Members (${profileCodesLabel})`
+          : selectedTeamObj?.description || 'Active Division Members',
       icon: Users,
       iconColor: 'text-[#436320]',
       iconBg: 'bg-[#f3f8ef] border-[#8cc540]/30',
@@ -54,10 +98,8 @@ export const KPISummaryCards: React.FC = () => {
       title: `${teamPrefix}Projects Closed`,
       value: teamStats?.totalProjects ?? 0,
       subtitle:
-        selectedTeam === 'it'
-          ? 'IT Solutions & Apps Delivered'
-          : selectedTeam === 'smm'
-          ? 'Client Campaigns Delivered'
+        selectedTeamObj
+          ? `${selectedTeamObj.name} Deliverables Closed`
           : 'Total Projects Delivered',
       icon: Briefcase,
       iconColor: 'text-blue-700',
@@ -75,19 +117,14 @@ export const KPISummaryCards: React.FC = () => {
     {
       title: `${teamPrefix}Upsells`,
       value: teamStats?.totalUpsells ?? 0,
-      subtitle:
-        selectedTeam === 'it'
-          ? 'Tech Addons & Maintenance Expansions'
-          : selectedTeam === 'smm'
-          ? 'Package & Retainer Expansions'
-          : 'Upsell Expansions',
+      subtitle: 'Account & Package Expansions',
       icon: TrendingUp,
       iconColor: 'text-purple-700',
       iconBg: 'bg-purple-50 border-purple-200',
     },
     {
       title: `${teamPrefix}Avg Rating`,
-      value: (teamStats?.avgClientRating ?? 0) > 0 ? `${(teamStats.avgClientRating).toFixed(2)} ★` : '0.0 ★',
+      value: (teamStats?.avgClientRating ?? 0) > 0 ? `${teamStats.avgClientRating.toFixed(2)} ★` : '0.0 ★',
       subtitle: 'Out of 5.0 Star Satisfaction',
       icon: Star,
       iconColor: 'text-amber-600',
@@ -128,16 +165,18 @@ export const KPISummaryCards: React.FC = () => {
             key={idx}
             className="relative rounded-2xl bg-white border border-[#e2ebd9] p-5 shadow-sm transition-all hover:translate-y-[-2px] hover:shadow-md"
           >
-            <div className="flex items-start justify-between">
-              <div className="space-y-1">
-                <span className="text-xs font-black text-[#555555] uppercase tracking-wider">
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1 min-w-0">
+                <span className="text-xs font-black text-[#555555] uppercase tracking-wider block truncate">
                   {card.title}
                 </span>
-                <p className="text-2xl font-black text-[#101010] tracking-tight">{card.value}</p>
-                <p className="text-[11px] text-[#666666] font-medium">{card.subtitle}</p>
+                <p className="text-2xl font-black text-[#101010] tracking-tight tabular-nums">
+                  {card.value}
+                </p>
+                <p className="text-[11px] text-[#666666] font-medium tabular-nums">{card.subtitle}</p>
               </div>
 
-              <div className={`p-2.5 rounded-xl border ${card.iconBg} ${card.iconColor}`}>
+              <div className={`p-2.5 rounded-xl border shrink-0 ${card.iconBg} ${card.iconColor}`}>
                 <Icon className="w-5 h-5" />
               </div>
             </div>

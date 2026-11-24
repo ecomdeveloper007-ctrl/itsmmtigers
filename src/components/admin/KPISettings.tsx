@@ -21,29 +21,53 @@ import {
   Copy,
   Divide,
   Calculator,
+  Plus,
+  Archive,
+  ArchiveRestore,
+  Edit3,
+  X,
+  Lock,
+  Power,
+  Building2,
 } from 'lucide-react';
-import { KPIConfig, AppSettings } from '../../types';
+import { KPIConfig, KPIScoringMethod, AppSettings } from '../../types';
 import {
   validateKPIWeights,
   DEFAULT_KPIS,
   DEFAULT_SETTINGS,
   sanitizeNumber,
+  isKPIActive,
+  isKPIArchived,
 } from '../../services/calculationService';
+import { usePermissions } from '../../context/PermissionContext';
 
 type SettingsTab = 'targets' | 'matrix' | 'weights' | 'rules';
 type TargetCadence = 'monthly' | 'weekly';
-type TargetTeamScope = 'all' | 'it' | 'smm';
+type TargetTeamScope = string;
+
+const SCORING_METHOD_OPTIONS: { value: KPIScoringMethod; label: string; desc: string }[] = [
+  { value: 'percentage_capped', label: 'Target % (Capped)', desc: 'Achieved / Target capped at max cap (e.g. 100%)' },
+  { value: 'percentage_uncapped', label: 'Target % (Uncapped)', desc: 'Achieved / Target without upper cap' },
+  { value: 'higher_is_better_linear', label: 'Higher is Better (Linear)', desc: 'Linear scaling up to target benchmark' },
+  { value: 'lower_is_better', label: 'Lower is Better (Cost/SLA)', desc: 'Higher score when value is at or below target' },
+  { value: 'rating_scale', label: 'Rating Scale (0–5 ★)', desc: 'Scale relative to max star rating' },
+  { value: 'binary_target', label: 'Binary (Pass / Fail)', desc: '100% if target met, 0% otherwise' },
+];
 
 export const KPISettings: React.FC = () => {
   const {
     kpis,
     settings,
+    teams,
+    profiles,
     selectedMonth,
     selectedYear,
     saveKPIConfig,
     saveAppSettings,
     addToast,
   } = useApp();
+  const { canManageKPIConfigs } = usePermissions();
+  const canEditKpis = canManageKPIConfigs();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('targets');
   const [localKpis, setLocalKpis] = useState<KPIConfig[]>(kpis);
@@ -57,6 +81,24 @@ export const KPISettings: React.FC = () => {
   const [targetYear, setTargetYear] = useState<number>(selectedYear || 2026);
   const [targetWeek, setTargetWeek] = useState<string>('Week 1');
   const [targetTeam, setTargetTeam] = useState<TargetTeamScope>('all');
+  const [targetProfile, setTargetProfile] = useState<string>('all');
+  const [showArchivedKpis, setShowArchivedKpis] = useState<boolean>(false);
+
+  // Create / Edit KPI Modal state
+  const [kpiModalOpen, setKpiModalOpen] = useState<boolean>(false);
+  const [editingKpiId, setEditingKpiId] = useState<string | null>(null);
+  const [kpiFormName, setKpiFormName] = useState<string>('');
+  const [kpiFormKey, setKpiFormKey] = useState<string>('');
+  const [kpiFormUnit, setKpiFormUnit] = useState<string>('Units');
+  const [kpiFormWeight, setKpiFormWeight] = useState<number>(10);
+  const [kpiFormDefaultTarget, setKpiFormDefaultTarget] = useState<number>(10);
+  const [kpiFormWeeklyTarget, setKpiFormWeeklyTarget] = useState<number>(2.5);
+  const [kpiFormScoringMethod, setKpiFormScoringMethod] = useState<KPIScoringMethod>('percentage_capped');
+  const [kpiFormDescription, setKpiFormDescription] = useState<string>('');
+  const [kpiFormAssignedTeams, setKpiFormAssignedTeams] = useState<string[]>([]);
+  const [kpiFormAssignedProfiles, setKpiFormAssignedProfiles] = useState<string[]>([]);
+  const [kpiFormIsCurrency, setKpiFormIsCurrency] = useState<boolean>(false);
+  const [kpiFormIsRating, setKpiFormIsRating] = useState<boolean>(false);
 
   useEffect(() => {
     setLocalKpis(kpis);
@@ -65,15 +107,22 @@ export const KPISettings: React.FC = () => {
 
   const validation = validateKPIWeights(localKpis);
 
-  // Get current active target for a KPI given the active scope in the UI
+  // Get current active target for a KPI given the active scope (Team + Profile + Period) in the UI
   const getCurrentScopeTarget = (kpi: KPIConfig): number => {
     const pt = kpi.periodTargets || {};
-    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam}` : '';
+    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam.toLowerCase()}` : '';
+    const profCode = targetProfile !== 'all' ? targetProfile.toUpperCase() : '';
 
     if (targetCadence === 'weekly') {
+      if (profCode && kpi.profileWeeklyTargets?.[profCode] !== undefined) {
+        return kpi.profileWeeklyTargets[profCode];
+      }
       const specificWeekKey = `week_${targetMonth}_${targetYear}_${targetWeek}${teamSuffix}`;
       if (pt[specificWeekKey] !== undefined) return pt[specificWeekKey];
 
+      if (targetTeam !== 'all' && kpi.teamWeeklyTargets?.[targetTeam.toLowerCase()] !== undefined) {
+        return kpi.teamWeeklyTargets[targetTeam.toLowerCase()];
+      }
       if (targetTeam === 'it' && kpi.itWeeklyTarget !== undefined && kpi.itWeeklyTarget > 0) {
         return kpi.itWeeklyTarget;
       }
@@ -85,10 +134,15 @@ export const KPISettings: React.FC = () => {
       }
       return kpi.isRating ? kpi.defaultTarget : Math.round((kpi.defaultTarget / 4) * 100) / 100;
     } else {
-      // Monthly
+      if (profCode && kpi.profileTargets?.[profCode] !== undefined) {
+        return kpi.profileTargets[profCode];
+      }
       const specificMonthKey = `month_${targetMonth}_${targetYear}${teamSuffix}`;
       if (pt[specificMonthKey] !== undefined) return pt[specificMonthKey];
 
+      if (targetTeam !== 'all' && kpi.teamTargets?.[targetTeam.toLowerCase()] !== undefined) {
+        return kpi.teamTargets[targetTeam.toLowerCase()];
+      }
       if (targetTeam === 'it' && kpi.itMonthlyTarget !== undefined && kpi.itMonthlyTarget > 0) {
         return kpi.itMonthlyTarget;
       }
@@ -99,10 +153,11 @@ export const KPISettings: React.FC = () => {
     }
   };
 
-  // Update target for current scope
+  // Update target for current scope (supports global, dynamic teams, and specific profiles)
   const handleScopeTargetChange = (kpiId: string, value: number) => {
     const cleanVal = sanitizeNumber(value);
-    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam}` : '';
+    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam.toLowerCase()}` : '';
+    const profCode = targetProfile !== 'all' ? targetProfile.toUpperCase() : '';
 
     setLocalKpis((prev) =>
       prev.map((kpi) => {
@@ -110,26 +165,45 @@ export const KPISettings: React.FC = () => {
 
         const currentPT = { ...(kpi.periodTargets || {}) };
 
+        if (profCode) {
+          if (targetCadence === 'weekly') {
+            return {
+              ...kpi,
+              profileWeeklyTargets: { ...(kpi.profileWeeklyTargets || {}), [profCode]: cleanVal },
+            };
+          }
+          return {
+            ...kpi,
+            profileTargets: { ...(kpi.profileTargets || {}), [profCode]: cleanVal },
+          };
+        }
+
         if (targetCadence === 'weekly') {
           const specificWeekKey = `week_${targetMonth}_${targetYear}_${targetWeek}${teamSuffix}`;
           currentPT[specificWeekKey] = cleanVal;
+          const nextTeamWeekly = { ...(kpi.teamWeeklyTargets || {}) };
+          if (targetTeam !== 'all') nextTeamWeekly[targetTeam.toLowerCase()] = cleanVal;
 
           return {
             ...kpi,
             weeklyTarget: targetTeam === 'all' ? cleanVal : kpi.weeklyTarget,
             itWeeklyTarget: targetTeam === 'it' ? cleanVal : kpi.itWeeklyTarget,
             smmWeeklyTarget: targetTeam === 'smm' ? cleanVal : kpi.smmWeeklyTarget,
+            teamWeeklyTargets: nextTeamWeekly,
             periodTargets: currentPT,
           };
         } else {
           const specificMonthKey = `month_${targetMonth}_${targetYear}${teamSuffix}`;
           currentPT[specificMonthKey] = cleanVal;
+          const nextTeamTargets = { ...(kpi.teamTargets || {}) };
+          if (targetTeam !== 'all') nextTeamTargets[targetTeam.toLowerCase()] = cleanVal;
 
           return {
             ...kpi,
             defaultTarget: targetTeam === 'all' ? cleanVal : kpi.defaultTarget,
             itMonthlyTarget: targetTeam === 'it' ? cleanVal : kpi.itMonthlyTarget,
             smmMonthlyTarget: targetTeam === 'smm' ? cleanVal : kpi.smmMonthlyTarget,
+            teamTargets: nextTeamTargets,
             periodTargets: currentPT,
           };
         }
@@ -229,8 +303,141 @@ export const KPISettings: React.FC = () => {
 
   const handleToggleActive = (id: string) => {
     setLocalKpis((prev) =>
-      prev.map((kpi) => (kpi.id === id ? { ...kpi, active: !kpi.active } : kpi))
+      prev.map((kpi) => {
+        if (kpi.id !== id) return kpi;
+        const nextActive = !isKPIActive(kpi);
+        return {
+          ...kpi,
+          active: nextActive,
+          status: nextActive ? 'active' : 'inactive',
+          updatedAt: new Date().toISOString(),
+        };
+      })
     );
+  };
+
+  const handleArchiveToggle = (id: string) => {
+    setLocalKpis((prev) =>
+      prev.map((kpi) => {
+        if (kpi.id !== id) return kpi;
+        const currentlyArchived = isKPIArchived(kpi);
+        return {
+          ...kpi,
+          status: currentlyArchived ? 'active' : 'archived',
+          active: currentlyArchived ? true : false,
+          archivedAt: currentlyArchived ? undefined : new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+      })
+    );
+  };
+
+  const openCreateKPIModal = () => {
+    setEditingKpiId(null);
+    setKpiFormName('');
+    setKpiFormKey('');
+    setKpiFormUnit('Units');
+    setKpiFormWeight(10);
+    setKpiFormDefaultTarget(10);
+    setKpiFormWeeklyTarget(2.5);
+    setKpiFormScoringMethod('percentage_capped');
+    setKpiFormDescription('');
+    setKpiFormAssignedTeams(targetTeam !== 'all' ? [targetTeam] : []);
+    setKpiFormAssignedProfiles(targetProfile !== 'all' ? [targetProfile] : []);
+    setKpiFormIsCurrency(false);
+    setKpiFormIsRating(false);
+    setKpiModalOpen(true);
+  };
+
+  const openEditKPIModal = (kpi: KPIConfig) => {
+    setEditingKpiId(kpi.id);
+    setKpiFormName(kpi.name);
+    setKpiFormKey(kpi.key);
+    setKpiFormUnit(kpi.unit);
+    setKpiFormWeight(kpi.weight);
+    setKpiFormDefaultTarget(kpi.defaultTarget);
+    setKpiFormWeeklyTarget(kpi.weeklyTarget ?? Math.round((kpi.defaultTarget / 4) * 100) / 100);
+    setKpiFormScoringMethod(kpi.scoringMethod || (kpi.isRating ? 'rating_scale' : 'percentage_capped'));
+    setKpiFormDescription(kpi.description || '');
+    setKpiFormAssignedTeams(kpi.assignedTeams || []);
+    setKpiFormAssignedProfiles(kpi.assignedProfiles || []);
+    setKpiFormIsCurrency(Boolean(kpi.isCurrency));
+    setKpiFormIsRating(Boolean(kpi.isRating));
+    setKpiModalOpen(true);
+  };
+
+  const handleSaveKPIModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!kpiFormName.trim()) {
+      addToast('error', 'KPI Name Required', 'Please provide a KPI name.');
+      return;
+    }
+    const cleanKey =
+      (kpiFormKey || kpiFormName)
+        .trim()
+        .replace(/[^a-zA-Z0-9]+(.)/g, (_, ch) => ch.toUpperCase())
+        .replace(/[^a-zA-Z0-9_]/g, '');
+
+    if (!cleanKey) {
+      addToast('error', 'Invalid KPI Key', 'Please enter a valid KPI identifier.');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    if (editingKpiId) {
+      setLocalKpis((prev) =>
+        prev.map((k) =>
+          k.id === editingKpiId
+            ? {
+                ...k,
+                name: kpiFormName.trim(),
+                unit: kpiFormUnit.trim() || 'Units',
+                weight: sanitizeNumber(kpiFormWeight),
+                defaultTarget: sanitizeNumber(kpiFormDefaultTarget),
+                weeklyTarget: sanitizeNumber(kpiFormWeeklyTarget),
+                scoringMethod: kpiFormScoringMethod,
+                description: kpiFormDescription.trim(),
+                assignedTeams: kpiFormAssignedTeams,
+                assignedProfiles: kpiFormAssignedProfiles,
+                isCurrency: kpiFormIsCurrency,
+                isRating: kpiFormIsRating || kpiFormScoringMethod === 'rating_scale',
+                updatedAt: now,
+              }
+            : k
+        )
+      );
+      addToast('success', 'KPI Updated', `Updated "${kpiFormName.trim()}". Click Save at bottom to commit.`);
+    } else {
+      if (localKpis.some((k) => k.key.toLowerCase() === cleanKey.toLowerCase())) {
+        addToast('error', 'Duplicate Key', `A KPI with key "${cleanKey}" already exists.`);
+        return;
+      }
+      const newKpi: KPIConfig = {
+        id: `kpi_${cleanKey.toLowerCase()}_${Date.now().toString(36)}`,
+        name: kpiFormName.trim(),
+        key: cleanKey,
+        weight: sanitizeNumber(kpiFormWeight),
+        defaultTarget: sanitizeNumber(kpiFormDefaultTarget),
+        weeklyTarget: sanitizeNumber(kpiFormWeeklyTarget),
+        unit: kpiFormUnit.trim() || 'Units',
+        min: 0,
+        max: kpiFormIsRating || kpiFormScoringMethod === 'rating_scale' ? 5 : undefined,
+        isCurrency: kpiFormIsCurrency,
+        isRating: kpiFormIsRating || kpiFormScoringMethod === 'rating_scale',
+        active: true,
+        status: 'active',
+        scoringMethod: kpiFormScoringMethod,
+        description: kpiFormDescription.trim(),
+        assignedTeams: kpiFormAssignedTeams,
+        assignedProfiles: kpiFormAssignedProfiles,
+        order: localKpis.length + 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setLocalKpis((prev) => [...prev, newKpi]);
+      addToast('success', 'KPI Added', `Added "${newKpi.name}". Adjust weights if needed and Save.`);
+    }
+    setKpiModalOpen(false);
   };
 
   // Reset to initial standard benchmarks
@@ -430,15 +637,32 @@ export const KPISettings: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 self-start md:self-auto">
-          <button
-            type="button"
-            onClick={handleResetDefaults}
-            className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-[#f8faf6] hover:bg-[#edf3e7] text-[#555555] hover:text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-[#888888]" />
-            <span>Reset Defaults</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto">
+          {canEditKpis && (
+            <>
+              <button
+                type="button"
+                onClick={openCreateKPIModal}
+                className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Custom KPI</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleResetDefaults}
+                className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-[#f8faf6] hover:bg-[#edf3e7] text-[#555555] hover:text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-[#888888]" />
+                <span>Reset Defaults</span>
+              </button>
+            </>
+          )}
+          {!canEditKpis && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+              <Lock className="w-3.5 h-3.5" /> Read-Only (Super Admin Only)
+            </span>
+          )}
         </div>
       </div>
 
@@ -469,7 +693,11 @@ export const KPISettings: React.FC = () => {
               <div className="flex items-center gap-2">
                 <h3 className="text-base font-black">
                   {validation.isValid
-                    ? 'Total KPI Weight: Exactly 100% (Balanced)'
+                    ? validation.invalidScopes !== undefined && localKpis.some((k) => (k.assignedTeams?.length || 0) > 0 || (k.assignedProfiles?.length || 0) > 0)
+                      ? 'Team & Profile KPI Weights: Balanced at 100%'
+                      : 'Total KPI Weight: Exactly 100% (Balanced)'
+                    : validation.invalidScopes && validation.invalidScopes.length > 0
+                    ? `Weight Mismatch in ${validation.invalidScopes.map((s) => `${s.scope}: ${s.total}%`).join(', ')}`
                     : `Total KPI Weight: ${validation.totalWeight}% (Must Equal 100%)`}
                 </h3>
                 <span
@@ -484,10 +712,12 @@ export const KPISettings: React.FC = () => {
               </div>
               <p className="text-xs mt-0.5 opacity-85 font-medium">
                 {validation.isValid
-                  ? 'All KPI scores will compute cleanly and reliably across weekly submissions and monthly leaderboards.'
+                  ? 'All active KPIs and team/profile scopes compute cleanly across submissions, leaderboards, and reports.'
+                  : validation.invalidScopes && validation.invalidScopes.length > 0
+                  ? 'Each team/profile scope must total 100% across its active applicable KPIs.'
                   : validation.totalWeight > 100
-                  ? `Over-allocated by ${validation.totalWeight - 100}%. Please reduce weights in the Weights tab before saving.`
-                  : `Under-allocated by ${100 - validation.totalWeight}%. Please allocate the remaining weight in the Weights tab.`}
+                  ? `Over-allocated by ${validation.totalWeight - 100}%. Please reduce weights before saving.`
+                  : `Under-allocated by ${100 - validation.totalWeight}%. Please allocate the remaining weight before saving.`}
               </p>
             </div>
           </div>
@@ -617,12 +847,12 @@ export const KPISettings: React.FC = () => {
                 </div>
               </div>
 
-              {/* Team Division Scope */}
-              <div className="flex items-center gap-2">
+              {/* Dynamic Team Division & Profile Scope */}
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold text-[#555555] uppercase tracking-wider">
                   Team Scope:
                 </span>
-                <div className="inline-flex p-1 rounded-xl bg-[#f8faf6] border border-[#e2ebd9]">
+                <div className="inline-flex flex-wrap p-1 rounded-xl bg-[#f8faf6] border border-[#e2ebd9] gap-1">
                   <button
                     type="button"
                     onClick={() => setTargetTeam('all')}
@@ -634,29 +864,39 @@ export const KPISettings: React.FC = () => {
                   >
                     🌟 All Teams
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setTargetTeam('it')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      targetTeam === 'it'
-                        ? 'bg-blue-50 text-blue-800 shadow-2xs font-black border border-blue-200'
-                        : 'text-[#666666] hover:text-[#101010]'
-                    }`}
-                  >
-                    💻 IT Team
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTargetTeam('smm')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      targetTeam === 'smm'
-                        ? 'bg-purple-50 text-purple-800 shadow-2xs font-black border border-purple-200'
-                        : 'text-[#666666] hover:text-[#101010]'
-                    }`}
-                  >
-                    📱 SMM Team
-                  </button>
+                  {teams
+                    .filter((t) => t.isActive)
+                    .map((team) => (
+                      <button
+                        key={team.id}
+                        type="button"
+                        onClick={() => setTargetTeam(team.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                          targetTeam.toLowerCase() === team.id.toLowerCase()
+                            ? 'bg-blue-50 text-blue-800 shadow-2xs font-black border border-blue-200'
+                            : 'text-[#666666] hover:text-[#101010]'
+                        }`}
+                      >
+                        {team.name}
+                      </button>
+                    ))}
                 </div>
+
+                <select
+                  value={targetProfile}
+                  onChange={(e) => setTargetProfile(e.target.value)}
+                  className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-1.5 text-xs font-bold text-[#436320] cursor-pointer"
+                  title="Optional profile-specific target override"
+                >
+                  <option value="all">All Profiles (Team/Global)</option>
+                  {profiles
+                    .filter((p) => p.isActive && (targetTeam === 'all' || p.teamId.toLowerCase() === targetTeam.toLowerCase()))
+                    .map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.code} — {p.name}
+                      </option>
+                    ))}
+                </select>
               </div>
             </div>
 
@@ -748,7 +988,10 @@ export const KPISettings: React.FC = () => {
                 <span>
                   Currently Editing:{' '}
                   <strong className="text-[#101010] font-bold">
-                    {targetTeam === 'it' ? 'IT Team' : targetTeam === 'smm' ? 'SMM Team' : 'All Teams'} -{' '}
+                    {targetTeam === 'all'
+                      ? 'All Teams'
+                      : teams.find((t) => t.id.toLowerCase() === targetTeam.toLowerCase())?.name || targetTeam.toUpperCase()}
+                    {targetProfile !== 'all' ? ` • ${targetProfile} Profile` : ''} -{' '}
                     {targetCadence === 'monthly'
                       ? `${targetMonth} ${targetYear} (Full Month)`
                       : `${targetMonth} ${targetYear} (${targetWeek})`}
@@ -795,7 +1038,22 @@ export const KPISettings: React.FC = () => {
 
           {/* KPI Target Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {localKpis.map((kpi) => {
+            {localKpis
+              .filter((k) => !isKPIArchived(k))
+              .filter((k) => {
+                if (targetTeam !== 'all' && k.assignedTeams && k.assignedTeams.length > 0) {
+                  if (!k.assignedTeams.some((t) => t.toLowerCase() === targetTeam.toLowerCase() || t.toLowerCase() === 'all')) {
+                    return false;
+                  }
+                }
+                if (targetProfile !== 'all' && k.assignedProfiles && k.assignedProfiles.length > 0) {
+                  if (!k.assignedProfiles.some((p) => p.toUpperCase() === targetProfile.toUpperCase() || p.toUpperCase() === 'ALL')) {
+                    return false;
+                  }
+                }
+                return true;
+              })
+              .map((kpi) => {
               const currentVal = getCurrentScopeTarget(kpi);
               const weeklyEst = kpi.isRating ? currentVal : Math.round((currentVal / 4) * 100) / 100;
               const monthlyEst = kpi.isRating ? currentVal : Math.round(currentVal * 4 * 100) / 100;
@@ -804,7 +1062,7 @@ export const KPISettings: React.FC = () => {
                 <div
                   key={kpi.id}
                   className={`p-5 rounded-3xl border transition-all ${
-                    kpi.active
+                    isKPIActive(kpi)
                       ? 'bg-white border-[#e2ebd9] shadow-sm'
                       : 'bg-[#f8faf6] border-[#e2ebd9] opacity-60'
                   }`}
@@ -918,12 +1176,17 @@ export const KPISettings: React.FC = () => {
 
                 <select
                   value={targetTeam}
-                  onChange={(e) => setTargetTeam(e.target.value as any)}
+                  onChange={(e) => setTargetTeam(e.target.value)}
                   className="bg-[#f8faf6] text-xs font-bold text-[#436320] rounded-xl px-3 py-2 border border-[#8cc540]/40 cursor-pointer"
                 >
                   <option value="all">🌟 All Teams</option>
-                  <option value="it">💻 IT Team</option>
-                  <option value="smm">📱 SMM Team</option>
+                  {teams
+                    .filter((t) => t.isActive)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.code})
+                      </option>
+                    ))}
                 </select>
               </div>
             </div>
@@ -1075,99 +1338,245 @@ export const KPISettings: React.FC = () => {
       {activeTab === 'weights' && (
         <div className="space-y-6">
           <div className="rounded-3xl border border-[#e2ebd9] bg-white p-6 space-y-4 shadow-sm">
-            <div className="flex items-center justify-between border-b border-[#e2ebd9] pb-3">
-              <h3 className="text-sm font-black text-[#101010] uppercase tracking-wider">
-                KPI Weight Breakdown (Must Total Exactly 100%)
-              </h3>
-              <span
-                className={`text-xs font-black px-2.5 py-0.5 rounded-full ${
-                  validation.isValid
-                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                    : 'bg-rose-100 text-rose-800 border border-rose-300'
-                }`}
-              >
-                Current Total: {validation.totalWeight}%
-              </span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#e2ebd9] pb-3">
+              <div>
+                <h3 className="text-sm font-black text-[#101010] uppercase tracking-wider">
+                  KPI Library, Weights, Assignments & Scoring Methods
+                </h3>
+                <p className="text-xs text-[#666666] mt-0.5">
+                  Assign KPIs to all teams or specific Teams & Profiles, configure scoring formulas, or archive legacy KPIs without losing history
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedKpis(!showArchivedKpis)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    showArchivedKpis
+                      ? 'bg-slate-800 text-white border-slate-800'
+                      : 'bg-[#f8faf6] text-[#555555] border-[#e2ebd9] hover:bg-[#edf3e7]'
+                  }`}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>
+                    {showArchivedKpis ? 'Hide Archived' : `Archived (${localKpis.filter((k) => isKPIArchived(k)).length})`}
+                  </span>
+                </button>
+                {canEditKpis && (
+                  <button
+                    type="button"
+                    onClick={openCreateKPIModal}
+                    className="px-3.5 py-1.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>New KPI</span>
+                  </button>
+                )}
+                <span
+                  className={`text-xs font-black px-2.5 py-1 rounded-full ${
+                    validation.isValid
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      : 'bg-rose-100 text-rose-800 border border-rose-300'
+                  }`}
+                >
+                  Total Weight: {validation.totalWeight}%
+                </span>
+              </div>
             </div>
 
             <div className="space-y-3">
-              {localKpis.map((kpi) => (
-                <div
-                  key={kpi.id}
-                  className={`p-4 rounded-2xl border transition-all ${
-                    kpi.active
-                      ? 'bg-[#f8faf6] border-[#e2ebd9]'
-                      : 'bg-[#f8faf6]/50 border-[#e2ebd9] opacity-60'
-                  }`}
-                >
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                    {/* KPI Name */}
-                    <div className="sm:col-span-5">
-                      <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
-                        KPI Name
-                      </label>
-                      <input
-                        type="text"
-                        value={kpi.name || ''}
-                        onChange={(e) => handleNameChange(kpi.id, e.target.value)}
-                        className="w-full bg-white border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
-                      />
-                    </div>
+              {localKpis
+                .filter((kpi) => showArchivedKpis || !isKPIArchived(kpi))
+                .map((kpi) => {
+                  const archived = isKPIArchived(kpi);
+                  const active = isKPIActive(kpi);
+                  return (
+                    <div
+                      key={kpi.id}
+                      className={`p-4 rounded-2xl border transition-all space-y-3 ${
+                        archived
+                          ? 'bg-slate-50 border-slate-200 opacity-75'
+                          : active
+                          ? 'bg-[#f8faf6] border-[#e2ebd9]'
+                          : 'bg-[#f8faf6]/50 border-[#e2ebd9] opacity-65'
+                      }`}
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                        {/* KPI Name */}
+                        <div className="sm:col-span-4">
+                          <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                            KPI Name <span className="font-mono text-[#888888]">({kpi.key})</span>
+                          </label>
+                          <input
+                            type="text"
+                            disabled={!canEditKpis || archived}
+                            value={kpi.name || ''}
+                            onChange={(e) => handleNameChange(kpi.id, e.target.value)}
+                            className="w-full bg-white border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 disabled:opacity-60"
+                          />
+                        </div>
 
-                    {/* Weight % */}
-                    <div className="sm:col-span-3">
-                      <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
-                        Weight (%)
-                      </label>
-                      <div className="relative">
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="1"
-                          value={kpi.weight ?? ''}
-                          onChange={(e) => handleWeightChange(kpi.id, Number(e.target.value))}
-                          className="w-full bg-white border border-[#e2ebd9] rounded-xl pl-3 pr-7 py-2 text-xs font-black text-[#436320] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 font-mono"
-                        />
-                        <Percent className="w-3.5 h-3.5 text-[#888888] absolute right-2.5 top-1/2 -translate-y-1/2" />
+                        {/* Weight % */}
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                            Weight (%)
+                          </label>
+                          <div className="relative">
+                            <input
+                              type="number"
+                              disabled={!canEditKpis || archived}
+                              min="0"
+                              max="100"
+                              step="1"
+                              value={kpi.weight ?? ''}
+                              onChange={(e) => handleWeightChange(kpi.id, Number(e.target.value))}
+                              className="w-full bg-white border border-[#e2ebd9] rounded-xl pl-3 pr-7 py-2 text-xs font-black text-[#436320] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 font-mono disabled:opacity-60"
+                            />
+                            <Percent className="w-3.5 h-3.5 text-[#888888] absolute right-2.5 top-1/2 -translate-y-1/2" />
+                          </div>
+                        </div>
+
+                        {/* Unit */}
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                            Unit
+                          </label>
+                          <input
+                            type="text"
+                            disabled={!canEditKpis || archived}
+                            value={kpi.unit || ''}
+                            onChange={(e) =>
+                              setLocalKpis((prev) =>
+                                prev.map((k) => (k.id === kpi.id ? { ...k, unit: e.target.value } : k))
+                              )
+                            }
+                            className="w-full bg-white border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#333333] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 disabled:opacity-60"
+                          />
+                        </div>
+
+                        {/* Scoring Method */}
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                            Scoring Method
+                          </label>
+                          <select
+                            disabled={!canEditKpis || archived}
+                            value={kpi.scoringMethod || (kpi.isRating ? 'rating_scale' : 'percentage_capped')}
+                            onChange={(e) =>
+                              setLocalKpis((prev) =>
+                                prev.map((k) =>
+                                  k.id === kpi.id
+                                    ? { ...k, scoringMethod: e.target.value as KPIScoringMethod }
+                                    : k
+                                )
+                              )
+                            }
+                            className="w-full bg-white border border-[#e2ebd9] rounded-xl px-2.5 py-2 text-[11px] font-bold text-[#101010] cursor-pointer disabled:opacity-60"
+                          >
+                            {SCORING_METHOD_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Status, Edit & Archive Controls */}
+                        <div className="sm:col-span-2 flex items-center justify-end gap-1.5 pt-3 sm:pt-4">
+                          {canEditKpis && !archived && (
+                            <button
+                              type="button"
+                              onClick={() => openEditKPIModal(kpi)}
+                              className="p-2 rounded-xl bg-white hover:bg-[#f0f4ec] text-[#555555] border border-[#e2ebd9] cursor-pointer"
+                              title="Edit KPI Teams, Profiles & Details"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canEditKpis && !archived && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleActive(kpi.id)}
+                              className={`px-2.5 py-2 rounded-xl text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 ${
+                                active
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-300 hover:bg-slate-200'
+                              }`}
+                              title={active ? 'Deactivate KPI' : 'Activate KPI'}
+                            >
+                              <Power className="w-3 h-3" />
+                              <span>{active ? 'Active' : 'Off'}</span>
+                            </button>
+                          )}
+                          {canEditKpis && (
+                            <button
+                              type="button"
+                              onClick={() => handleArchiveToggle(kpi.id)}
+                              className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+                                archived
+                                  ? 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
+                                  : 'bg-white text-[#888888] hover:text-amber-700 border-[#e2ebd9] hover:border-amber-300'
+                              }`}
+                              title={archived ? 'Restore Archived KPI' : 'Archive KPI (preserves historical records)'}
+                            >
+                              {archived ? (
+                                <ArchiveRestore className="w-3.5 h-3.5" />
+                              ) : (
+                                <Archive className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Assigned Teams & Profiles Summary Pills */}
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#e2ebd9]/70 text-[11px]">
+                        <span className="font-bold text-[#666666] flex items-center gap-1">
+                          <Building2 className="w-3 h-3 text-[#598327]" />
+                          Teams:
+                        </span>
+                        {!kpi.assignedTeams || kpi.assignedTeams.length === 0 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-[#e2ebd9] text-[#555555] font-semibold">
+                            All Teams
+                          </span>
+                        ) : (
+                          kpi.assignedTeams.map((tid) => {
+                            const tObj = teams.find((t) => t.id.toLowerCase() === tid.toLowerCase());
+                            return (
+                              <span
+                                key={tid}
+                                className="px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-800 font-bold"
+                              >
+                                {tObj?.name || tid.toUpperCase()}
+                              </span>
+                            );
+                          })
+                        )}
+
+                        <span className="font-bold text-[#666666] ml-2">Profiles:</span>
+                        {!kpi.assignedProfiles || kpi.assignedProfiles.length === 0 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-[#e2ebd9] text-[#555555] font-semibold">
+                            All Profiles
+                          </span>
+                        ) : (
+                          kpi.assignedProfiles.map((p) => (
+                            <span
+                              key={p}
+                              className="px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-bold"
+                            >
+                              {p}
+                            </span>
+                          ))
+                        )}
+                        {archived && (
+                          <span className="ml-auto px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 font-bold uppercase text-[10px]">
+                            Archived
+                          </span>
+                        )}
                       </div>
                     </div>
-
-                    {/* Unit */}
-                    <div className="sm:col-span-3">
-                      <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
-                        Measurement Unit
-                      </label>
-                      <input
-                        type="text"
-                        value={kpi.unit || ''}
-                        onChange={(e) =>
-                          setLocalKpis((prev) =>
-                            prev.map((k) => (k.id === kpi.id ? { ...k, unit: e.target.value } : k))
-                          )
-                        }
-                        className="w-full bg-white border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#333333] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
-                      />
-                    </div>
-
-                    {/* Active Toggle */}
-                    <div className="sm:col-span-1 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleActive(kpi.id)}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                          kpi.active
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100'
-                            : 'bg-slate-100 text-slate-500 border border-slate-300 hover:bg-slate-200'
-                        }`}
-                        title={kpi.active ? 'Disable KPI' : 'Enable KPI'}
-                      >
-                        {kpi.active ? 'Active' : 'Off'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
+                  );
+                })}
             </div>
           </div>
         </div>
@@ -1334,20 +1743,281 @@ export const KPISettings: React.FC = () => {
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={!validation.isValid || isSaving}
-          className={`inline-flex items-center gap-2 px-6 py-3 rounded-xl text-xs font-black transition-all shadow-md cursor-pointer ${
-            validation.isValid && !isSaving
-              ? 'bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-[#8cc540]/25 transform hover:scale-[1.02] active:scale-[0.98]'
-              : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
-          }`}
-        >
-          <Save className="w-4 h-4" />
-          <span>{isSaving ? 'Saving Changes...' : 'Save All Target & KPI Changes'}</span>
-        </button>
+        {canEditKpis && (
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={!validation.isValid || isSaving}
+            className={`inline-flex items-center gap-2 px-6 py-3 rounded-xl text-xs font-black transition-all shadow-md cursor-pointer ${
+              validation.isValid && !isSaving
+                ? 'bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-[#8cc540]/25 transform hover:scale-[1.02] active:scale-[0.98]'
+                : 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200'
+            }`}
+          >
+            <Save className="w-4 h-4" />
+            <span>{isSaving ? 'Saving Changes...' : 'Save All Target & KPI Changes'}</span>
+          </button>
+        )}
       </div>
+
+      {/* Create / Edit KPI Modal */}
+      {kpiModalOpen && (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-150"
+          onClick={() => setKpiModalOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-xl max-h-[calc(100vh-2rem)] bg-white border border-[#e2ebd9] rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex-shrink-0 flex items-center justify-between p-4 sm:p-5 border-b border-[#e2ebd9] bg-[#f8faf6]">
+              <div>
+                <h3 className="text-base font-black text-[#101010]">
+                  {editingKpiId ? 'Edit KPI Configuration' : 'Create New Dynamic KPI'}
+                </h3>
+                <p className="text-xs text-[#666666]">
+                  Configured KPIs automatically appear in Weekly Performance Submissions for matching Teams & Profiles.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKpiModalOpen(false)}
+                className="p-2 rounded-xl text-[#888888] hover:text-[#101010] hover:bg-[#edf3e7] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveKPIModal} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                      KPI Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Organic Traffic Growth"
+                      value={kpiFormName}
+                      onChange={(e) => setKpiFormName(e.target.value)}
+                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                      Metric Key {editingKpiId ? '(Locked)' : '(Auto / Custom)'}
+                    </label>
+                    <input
+                      type="text"
+                      disabled={Boolean(editingKpiId)}
+                      placeholder="e.g. organicTraffic"
+                      value={kpiFormKey}
+                      onChange={(e) => setKpiFormKey(e.target.value)}
+                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-mono text-[#101010] disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                      Weight (%)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={kpiFormWeight}
+                      onChange={(e) => setKpiFormWeight(Number(e.target.value))}
+                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                      Unit
+                    </label>
+                    <input
+                      type="text"
+                      value={kpiFormUnit}
+                      onChange={(e) => setKpiFormUnit(e.target.value)}
+                      placeholder="e.g. %, Leads, $"
+                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                      Monthly Target
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={kpiFormDefaultTarget}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setKpiFormDefaultTarget(v);
+                        setKpiFormWeeklyTarget(Math.round((v / 4) * 100) / 100);
+                      }}
+                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                      Weekly Target
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={kpiFormWeeklyTarget}
+                      onChange={(e) => setKpiFormWeeklyTarget(Number(e.target.value))}
+                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                    Scoring Method
+                  </label>
+                  <select
+                    value={kpiFormScoringMethod}
+                    onChange={(e) => setKpiFormScoringMethod(e.target.value as KPIScoringMethod)}
+                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                  >
+                    {SCORING_METHOD_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label} — {opt.desc}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Assign to Teams */}
+                <div>
+                  <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1.5">
+                    Assign to Teams (Leave all unchecked for All Teams)
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {teams
+                      .filter((t) => t.isActive)
+                      .map((team) => {
+                        const checked = kpiFormAssignedTeams.some(
+                          (x) => x.toLowerCase() === team.id.toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={team.id}
+                            type="button"
+                            onClick={() =>
+                              setKpiFormAssignedTeams((prev) =>
+                                checked
+                                  ? prev.filter((x) => x.toLowerCase() !== team.id.toLowerCase())
+                                  : [...prev, team.id]
+                              )
+                            }
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                              checked
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-[#f8faf6] text-[#555555] border-[#e2ebd9]'
+                            }`}
+                          >
+                            {team.name} ({team.code})
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+
+                {/* Assign to Profiles */}
+                <div>
+                  <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1.5">
+                    Assign to Profiles (Leave all unchecked for All Profiles)
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {profiles
+                      .filter((p) => p.isActive)
+                      .map((prof) => {
+                        const checked = kpiFormAssignedProfiles.some(
+                          (x) => x.toUpperCase() === prof.code.toUpperCase()
+                        );
+                        return (
+                          <button
+                            key={prof.code}
+                            type="button"
+                            onClick={() =>
+                              setKpiFormAssignedProfiles((prev) =>
+                                checked
+                                  ? prev.filter((x) => x.toUpperCase() !== prof.code.toUpperCase())
+                                  : [...prev, prof.code]
+                              )
+                            }
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                              checked
+                                ? 'bg-purple-600 text-white border-purple-600'
+                                : 'bg-[#f8faf6] text-[#555555] border-[#e2ebd9]'
+                            }`}
+                          >
+                            {prof.code} ({prof.name})
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                    Description / Evaluation Guidance
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Optional helper shown to submitters..."
+                    value={kpiFormDescription}
+                    onChange={(e) => setKpiFormDescription(e.target.value)}
+                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs text-[#101010]"
+                  />
+                </div>
+
+                <div className="flex items-center gap-4 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-[#101010] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={kpiFormIsCurrency}
+                      onChange={(e) => setKpiFormIsCurrency(e.target.checked)}
+                    />
+                    Format as Currency
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-[#101010] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={kpiFormIsRating}
+                      onChange={(e) => setKpiFormIsRating(e.target.checked)}
+                    />
+                    Star Rating Metric (0–5)
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex-shrink-0 flex items-center justify-end gap-3 p-4 sm:p-5 border-t border-[#e2ebd9] bg-[#f8faf6]">
+                <button
+                  type="button"
+                  onClick={() => setKpiModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-[#666666] hover:bg-[#edf3e7] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-sm cursor-pointer"
+                >
+                  {editingKpiId ? 'Apply Changes' : 'Add KPI to List'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

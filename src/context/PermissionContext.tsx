@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo } from 'react';
 import { AppRole, PermissionAction, SystemModule } from '../types/permissions';
-import { UserProfile } from '../types';
+import { UserProfile, TeamDefinition } from '../types';
 import { PermissionService } from '../services/permissionService';
 import { useAuth } from './AuthContext';
 import { DEFAULT_APP_ROLES } from '../data/defaultRoles';
@@ -23,6 +23,22 @@ interface PermissionContextType {
   deleteRole: (roleId: string) => Promise<boolean>;
   refreshRoles: () => Promise<void>;
   enforcePermission: (sectionId: string, action: PermissionAction) => void;
+  canManageTeamsAndProfiles: () => boolean;
+  canManageKPIConfigs: () => boolean;
+  getManagedTeams: (teams: TeamDefinition[]) => TeamDefinition[];
+  isTeamManagerFor: (
+    target: { teamId?: string; team?: string; department?: string; managerId?: string } | string | null | undefined,
+    teams: TeamDefinition[]
+  ) => boolean;
+  canManageEmployeeInScope: (
+    targetUser: { teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
+    teams: TeamDefinition[],
+    action?: PermissionAction
+  ) => boolean;
+  canSubmitForEmployee: (
+    targetUser: { uid?: string; userId?: string; teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
+    teams: TeamDefinition[]
+  ) => boolean;
 }
 
 const PermissionContext = createContext<PermissionContextType | undefined>(undefined);
@@ -169,6 +185,52 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
     [currentUser, roles]
   );
 
+  const canManageTeamsAndProfiles = useCallback((): boolean => {
+    return PermissionService.canManageTeamsAndProfiles(currentUser, roles);
+  }, [currentUser, roles]);
+
+  const canManageKPIConfigs = useCallback((): boolean => {
+    return PermissionService.canManageKPIConfigs(currentUser, roles);
+  }, [currentUser, roles]);
+
+  const getManagedTeams = useCallback(
+    (teams: TeamDefinition[]): TeamDefinition[] => {
+      return PermissionService.getManagedTeams(currentUser, teams);
+    },
+    [currentUser]
+  );
+
+  const isTeamManagerFor = useCallback(
+    (
+      target: { teamId?: string; team?: string; department?: string; managerId?: string } | string | null | undefined,
+      teams: TeamDefinition[]
+    ): boolean => {
+      return PermissionService.isTeamManagerFor(currentUser, target, teams);
+    },
+    [currentUser]
+  );
+
+  const canManageEmployeeInScope = useCallback(
+    (
+      targetUser: { teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
+      teams: TeamDefinition[],
+      action: PermissionAction = 'edit'
+    ): boolean => {
+      return PermissionService.canManageEmployeeInScope(currentUser, targetUser, teams, action, roles);
+    },
+    [currentUser, roles]
+  );
+
+  const canSubmitForEmployee = useCallback(
+    (
+      targetUser: { uid?: string; userId?: string; teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
+      teams: TeamDefinition[]
+    ): boolean => {
+      return PermissionService.canSubmitForEmployee(currentUser, targetUser, teams, roles);
+    },
+    [currentUser, roles]
+  );
+
   return (
     <PermissionContext.Provider
       value={{
@@ -184,6 +246,12 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
         deleteRole,
         refreshRoles: loadRoles,
         enforcePermission,
+        canManageTeamsAndProfiles,
+        canManageKPIConfigs,
+        getManagedTeams,
+        isTeamManagerFor,
+        canManageEmployeeInScope,
+        canSubmitForEmployee,
       }}
     >
       {children}

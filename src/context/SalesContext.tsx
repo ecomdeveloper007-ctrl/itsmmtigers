@@ -61,8 +61,8 @@ interface SalesContextType {
   setSelectedMemberId: (id: string) => void;
   selectedWeek: string; // 'all' | 'Week 1' | 'Week 2' ...
   setSelectedWeek: (week: string) => void;
-  selectedDepartment: 'all' | 'IT' | 'SMM';
-  setSelectedDepartment: (dept: 'all' | 'IT' | 'SMM') => void;
+  selectedDepartment: 'all' | string;
+  setSelectedDepartment: (dept: 'all' | string) => void;
   selectedProfile: 'all' | SalesProfileCode;
   setSelectedProfile: (prof: 'all' | SalesProfileCode) => void;
   selectedRewardLevel: string;
@@ -79,7 +79,9 @@ interface SalesContextType {
   salesDashboardSummary: SalesDashboardSummary;
   itDepartmentSummary: SalesDepartmentSummary;
   smmDepartmentSummary: SalesDepartmentSummary;
+  departmentSummaries: Record<string, SalesDepartmentSummary>;
   profileSummaries: Record<SalesProfileCode, SalesProfileSummary>;
+  addToast: (type: 'success' | 'error' | 'info' | 'warning', title: string, message?: string) => void;
 
   // Modals
   isSalesEntryModalOpen: boolean;
@@ -121,7 +123,7 @@ interface SalesContextType {
 const SalesContext = createContext<SalesContextType | undefined>(undefined);
 
 export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { selectedMonth, selectedYear, addToast } = useApp();
+  const { selectedMonth, selectedYear, addToast, teams, profiles } = useApp();
   const { currentUser } = useAuth();
 
   const [activeModule, setActiveModule] = useState<ActiveModule>('pm');
@@ -138,7 +140,7 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [selectedDate, setSelectedDate] = useState<string>('2026-09-07');
   const [selectedMemberId, setSelectedMemberId] = useState<string>('all');
   const [selectedWeek, setSelectedWeek] = useState<string>('all');
-  const [selectedDepartment, setSelectedDepartment] = useState<'all' | 'IT' | 'SMM'>('all');
+  const [selectedDepartment, setSelectedDepartment] = useState<'all' | string>('all');
   const [selectedProfile, setSelectedProfile] = useState<'all' | SalesProfileCode>('all');
   const [selectedRewardLevel, setSelectedRewardLevel] = useState<string>('all');
   const [salesSearchQuery, setSalesSearchQuery] = useState<string>('');
@@ -269,28 +271,39 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     selectedMemberId,
   ]);
 
-  // Compute Department Summaries
-  const itDepartmentSummary = useMemo(() => {
+  // Compute Department Summaries (IT, SMM, plus any dynamic teams)
+  const departmentSummaries = useMemo(() => {
     const currentRecs = salesRecords.filter((r) => {
       const matchMonth = r.month.toLowerCase() === selectedMonth.toLowerCase() && Number(r.year) === Number(selectedYear);
       if (!matchMonth) return false;
       if (selectedWeek !== 'all') return r.week === selectedWeek;
       return true;
     });
-    return getDepartmentPerformance(currentRecs, salesEmployees, 'IT', salesSettings);
-  }, [salesRecords, salesEmployees, selectedMonth, selectedYear, selectedWeek, salesSettings]);
+
+    const deptSet = new Set<string>(['IT', 'SMM']);
+    teams.filter((t) => t.isActive).forEach((t) => deptSet.add(t.code));
+    salesEmployees.forEach((e) => { if (e.department) deptSet.add(e.department); });
+    currentRecs.forEach((r) => { if (r.department) deptSet.add(r.department); });
+
+    const map: Record<string, SalesDepartmentSummary> = {};
+    deptSet.forEach((deptCode) => {
+      const teamProfiles = profiles
+        .filter((p) => p.isActive && (p.teamId.toUpperCase() === deptCode.toUpperCase() || (p.teamName || '').toUpperCase() === deptCode.toUpperCase()))
+        .map((p) => p.code);
+      map[deptCode] = getDepartmentPerformance(currentRecs, salesEmployees, deptCode, salesSettings, teamProfiles);
+    });
+    return map;
+  }, [salesRecords, salesEmployees, selectedMonth, selectedYear, selectedWeek, salesSettings, teams, profiles]);
+
+  const itDepartmentSummary = useMemo(() => {
+    return departmentSummaries['IT'] || getDepartmentPerformance([], salesEmployees, 'IT', salesSettings);
+  }, [departmentSummaries, salesEmployees, salesSettings]);
 
   const smmDepartmentSummary = useMemo(() => {
-    const currentRecs = salesRecords.filter((r) => {
-      const matchMonth = r.month.toLowerCase() === selectedMonth.toLowerCase() && Number(r.year) === Number(selectedYear);
-      if (!matchMonth) return false;
-      if (selectedWeek !== 'all') return r.week === selectedWeek;
-      return true;
-    });
-    return getDepartmentPerformance(currentRecs, salesEmployees, 'SMM', salesSettings);
-  }, [salesRecords, salesEmployees, selectedMonth, selectedYear, selectedWeek, salesSettings]);
+    return departmentSummaries['SMM'] || getDepartmentPerformance([], salesEmployees, 'SMM', salesSettings);
+  }, [departmentSummaries, salesEmployees, salesSettings]);
 
-  // Compute Profile Summaries
+  // Compute Profile Summaries (legacy 5 + custom configured profiles)
   const profileSummaries = useMemo(() => {
     const currentRecs = salesRecords.filter((r) => {
       const matchMonth = r.month.toLowerCase() === selectedMonth.toLowerCase() && Number(r.year) === Number(selectedYear);
@@ -298,13 +311,21 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       if (selectedWeek !== 'all') return r.week === selectedWeek;
       return true;
     });
-    const codes: SalesProfileCode[] = ['PR', 'WR', 'HW', 'DR', 'RR'];
+    const codeSet = new Set<SalesProfileCode>(['PR', 'WR', 'HW', 'DR', 'RR']);
+    profiles.filter((p) => p.isActive).forEach((p) => codeSet.add(p.code));
+    Object.keys(salesSettings.profiles || {}).forEach((c) => codeSet.add(c));
+    salesEmployees.forEach((e) => {
+      if (e.profileCode) codeSet.add(e.profileCode);
+      (e.assignedProfiles || []).forEach((c) => codeSet.add(c));
+    });
+    currentRecs.forEach((r) => { if (r.profileCode) codeSet.add(r.profileCode); });
+
     const res: Record<SalesProfileCode, SalesProfileSummary> = {} as any;
-    codes.forEach((code) => {
+    codeSet.forEach((code) => {
       res[code] = getProfilePerformance(currentRecs, salesEmployees, code, salesSettings);
     });
     return res;
-  }, [salesRecords, salesEmployees, selectedMonth, selectedYear, selectedWeek, salesSettings]);
+  }, [salesRecords, salesEmployees, selectedMonth, selectedYear, selectedWeek, salesSettings, profiles]);
 
   // Modal handlers
   const openSalesEntryModal = (
@@ -590,7 +611,9 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         salesDashboardSummary,
         itDepartmentSummary,
         smmDepartmentSummary,
+        departmentSummaries,
         profileSummaries,
+        addToast,
         isSalesEntryModalOpen,
         openSalesEntryModal,
         closeSalesEntryModal,

@@ -33,8 +33,10 @@ export const SalesEmployeesView: React.FC = () => {
     setSelectedEmployeeForDetail,
   } = useSales();
 
-  const { selectedMonth, selectedYear } = useApp();
-  const { currentUser } = useAuth();
+  const { selectedMonth, selectedYear, teams, profiles, addToast } = useApp();
+  const activeTeams = teams.filter((t) => t.isActive);
+  const activeProfiles = profiles.filter((p) => p.isActive);
+  const currSymbol = salesSettings.currencySymbol || '₹';
   const { hasPermission } = usePermissions();
 
   const canCreate = hasPermission('sales.members', 'create');
@@ -42,7 +44,7 @@ export const SalesEmployeesView: React.FC = () => {
   const canDelete = hasPermission('sales.members', 'delete');
 
   const [search, setSearch] = useState('');
-  const [deptFilter, setDeptFilter] = useState<'all' | 'IT' | 'SMM'>('all');
+  const [deptFilter, setDeptFilter] = useState<'all' | string>('all');
   const [profileFilter, setProfileFilter] = useState<'all' | SalesProfileCode>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [deletingEmployee, setDeletingEmployee] = useState<SalesEmployee | null>(null);
@@ -79,7 +81,7 @@ export const SalesEmployeesView: React.FC = () => {
   const handleDeleteClick = (e: React.MouseEvent, emp: SalesEmployee) => {
     e.stopPropagation();
     if (!canDelete) {
-      alert('Security Violation: You do not have permission to delete sales members.');
+      addToast('error', 'Unauthorized Action', 'Security Violation: You do not have permission to delete sales members.');
       return;
     }
     setDeletingEmployee(emp);
@@ -150,8 +152,11 @@ export const SalesEmployeesView: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
           >
             <option value="all">All Departments</option>
-            <option value="IT">IT Sales</option>
-            <option value="SMM">SMM Sales</option>
+            {activeTeams.map((team) => (
+              <option key={team.id} value={team.code}>
+                {team.name}
+              </option>
+            ))}
           </select>
 
           <select
@@ -160,11 +165,14 @@ export const SalesEmployeesView: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
           >
             <option value="all">All Profiles</option>
-            <option value="PR">PR (IT Solutions)</option>
-            <option value="WR">WR (IT Web Arch)</option>
-            <option value="HW">HW (IT Cloud Infra)</option>
-            <option value="DR">DR (SMM Direct Response)</option>
-            <option value="RR">RR (SMM Retainers)</option>
+            {Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)])).map((code) => {
+              const prof = activeProfiles.find((p) => p.code === code);
+              return (
+                <option key={code} value={code}>
+                  {code} ({prof?.fullName || prof?.name || code})
+                </option>
+              );
+            })}
           </select>
 
           <select
@@ -281,8 +289,8 @@ export const SalesEmployeesView: React.FC = () => {
                       </div>
                       <div className="text-right">
                         <span className="text-[10px] font-bold text-[#666666] block">Order Value</span>
-                        <span className="font-black text-xs text-[#436320]">
-                          ${(totalOrderValue || 0).toLocaleString()}
+                        <span className="font-black text-xs text-[#436320] tabular-nums">
+                          {currSymbol}{(totalOrderValue || 0).toLocaleString()}
                         </span>
                       </div>
                     </div>

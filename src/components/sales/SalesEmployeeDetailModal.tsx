@@ -51,6 +51,8 @@ export const SalesEmployeeDetailModal: React.FC = () => {
   const canEditRecord = hasPermission('sales.performance_records', 'edit');
   const canDeleteRecord = hasPermission('sales.performance_records', 'delete');
 
+  const currSymbol = salesSettings.currencySymbol || '₹';
+  const [isConfirmingDeleteEmp, setIsConfirmingDeleteEmp] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deletingRecordId, setDeletingRecordId] = useState<string | null>(null);
   const [isDeletingRec, setIsDeletingRec] = useState<boolean>(false);
@@ -70,23 +72,22 @@ export const SalesEmployeeDetailModal: React.FC = () => {
       Number(r.year) === Number(selectedYear)
   );
 
-  const handleDelete = async () => {
+  const handleConfirmDeleteEmployee = async () => {
     if (!canDeleteMember) {
       addToast('error', 'Unauthorized', 'You do not have permission to delete sales members.');
       return;
     }
-    if (confirm(`Are you sure you want to delete ${emp.name} from the Sales system? All sales profile mappings will be removed.`)) {
-      setIsDeleting(true);
-      try {
-        const success = await deleteSalesEmployee(emp.id);
-        if (success) {
-          setSelectedEmployeeForDetail(null);
-        }
-      } catch (err) {
-        addToast('error', 'Delete Failed', 'Could not delete sales employee.');
-      } finally {
-        setIsDeleting(false);
+    setIsDeleting(true);
+    try {
+      const success = await deleteSalesEmployee(emp.id);
+      if (success) {
+        setIsConfirmingDeleteEmp(false);
+        setSelectedEmployeeForDetail(null);
       }
+    } catch {
+      addToast('error', 'Delete Failed', 'Could not delete sales employee.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -163,15 +164,35 @@ export const SalesEmployeeDetailModal: React.FC = () => {
               </button>
             )}
             {canDeleteMember && (
-              <button
-                onClick={handleDelete}
-                disabled={isDeleting}
-                className="px-3 py-1.5 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 flex items-center gap-1.5 cursor-pointer"
-                title="Delete Sales Member"
-              >
-                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                <span>{isDeleting ? 'Deleting...' : 'Delete'}</span>
-              </button>
+              !isConfirmingDeleteEmp ? (
+                <button
+                  onClick={() => setIsConfirmingDeleteEmp(true)}
+                  disabled={isDeleting}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 flex items-center gap-1.5 cursor-pointer"
+                  title="Delete Sales Member"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                  <span>Delete</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-xl text-xs">
+                  <span className="font-bold text-rose-700">Delete?</span>
+                  <button
+                    onClick={handleConfirmDeleteEmployee}
+                    disabled={isDeleting}
+                    className="px-2 py-0.5 rounded bg-rose-600 text-white font-black hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+                  >
+                    {isDeleting ? '...' : 'Yes'}
+                  </button>
+                  <button
+                    onClick={() => setIsConfirmingDeleteEmp(false)}
+                    disabled={isDeleting}
+                    className="px-1.5 py-0.5 rounded font-bold text-slate-600 hover:bg-slate-200/60 cursor-pointer"
+                  >
+                    No
+                  </button>
+                </div>
+              )
             )}
             <button
               onClick={() => setSelectedEmployeeForDetail(null)}
@@ -297,7 +318,7 @@ export const SalesEmployeeDetailModal: React.FC = () => {
                     </div>
                     <div className="bg-white p-2 rounded-xl border border-amber-200">
                       <span className="text-[10px] text-amber-700 block">Order Value</span>
-                      <span className="font-bold text-amber-900">${(rec.orderValue || 0).toLocaleString()}</span>
+                      <span className="font-bold text-amber-900 tabular-nums">{currSymbol}{(rec.orderValue || 0).toLocaleString()}</span>
                     </div>
                   </div>
 

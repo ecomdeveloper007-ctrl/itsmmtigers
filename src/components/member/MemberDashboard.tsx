@@ -16,34 +16,54 @@ import {
   CheckCircle,
   Clock,
   Sparkles,
-  ShieldAlert,
   Camera,
+  Target,
 } from 'lucide-react';
-import { PerformanceRecord } from '../../types';
+import { KPIConfig } from '../../types';
 import { EditProfileModal } from '../common/EditProfileModal';
 import { MultiModulePerformanceCard } from '../common/MultiModulePerformanceCard';
+import {
+  getEffectiveKPITarget,
+  resolveUserProfileCode,
+  resolveUserTeam,
+  resolveUserTeamId,
+} from '../../services/calculationService';
+
+const LEGACY_KEYS = new Set([
+  'projectClosed',
+  'revenueGenerated',
+  'upsells',
+  'clientRating',
+  'followupsCompleted',
+  'repeatClients',
+]);
 
 export const MemberDashboard: React.FC = () => {
-  const { currentUser, isSuperAdmin } = useAuth();
+  const { currentUser } = useAuth();
   const [isEditProfileOpen, setIsEditProfileOpen] = useState<boolean>(false);
   const {
     records,
-    periods,
-    kpis,
     settings,
+    teams,
+    profiles,
     selectedMonth,
     selectedYear,
     openDataEntryModal,
     getMemberSummary,
+    getKPIsForMember,
     isPeriodLocked,
   } = useApp();
 
   if (!currentUser) return null;
 
-  // Get current user's computed score and summary
   const summary = getMemberSummary(currentUser.uid) || getMemberSummary(currentUser.userId);
+  const memberKPIs = getKPIsForMember(currentUser);
+  const totalKPIWeight = memberKPIs.reduce((sum, k) => sum + (Number(k.weight) || 0), 0);
+  const resolvedTeam = resolveUserTeam(currentUser, teams);
+  const resolvedTeamId = resolveUserTeamId(currentUser, teams);
+  const resolvedTeamObj = teams.find((t) => t.id === resolvedTeamId);
+  const resolvedProfile = resolveUserProfileCode(currentUser, teams, profiles);
 
-  // Filter records submitted by current user for current month/year
   const userRecords = records
     .filter(
       (r) =>
@@ -53,8 +73,30 @@ export const MemberDashboard: React.FC = () => {
     )
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-  const kpiMap = Object.fromEntries(kpis.map((k) => [k.key, k]));
   const sym = settings.currencySymbol || '$';
+
+  const getKpiTheme = (kpi: KPIConfig) => {
+    switch (kpi.key) {
+      case 'revenueGenerated':
+        return { icon: DollarSign, iconCls: 'text-[#598327]', textCls: 'text-[#436320]', barCls: 'bg-[#8cc540]' };
+      case 'projectClosed':
+        return { icon: Briefcase, iconCls: 'text-blue-600', textCls: 'text-blue-700', barCls: 'bg-blue-500' };
+      case 'upsells':
+        return { icon: TrendingUp, iconCls: 'text-purple-600', textCls: 'text-purple-700', barCls: 'bg-purple-500' };
+      case 'clientRating':
+        return { icon: Star, iconCls: 'text-amber-500 fill-amber-500', textCls: 'text-amber-600', barCls: 'bg-amber-500' };
+      case 'followupsCompleted':
+        return { icon: Users, iconCls: 'text-indigo-600', textCls: 'text-indigo-700', barCls: 'bg-indigo-500' };
+      case 'repeatClients':
+        return { icon: Repeat, iconCls: 'text-emerald-600', textCls: 'text-emerald-700', barCls: 'bg-emerald-500' };
+      default:
+        return kpi.isCurrency
+          ? { icon: DollarSign, iconCls: 'text-[#598327]', textCls: 'text-[#436320]', barCls: 'bg-[#8cc540]' }
+          : kpi.isRating || kpi.scoringMethod === 'rating_scale'
+          ? { icon: Star, iconCls: 'text-amber-500 fill-amber-500', textCls: 'text-amber-600', barCls: 'bg-amber-500' }
+          : { icon: Target, iconCls: 'text-emerald-600', textCls: 'text-emerald-700', barCls: 'bg-emerald-500' };
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -74,6 +116,7 @@ export const MemberDashboard: React.FC = () => {
                 }
                 alt={currentUser.name}
                 className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover ring-2 ring-[#8cc540] shadow-sm"
+                referrerPolicy="no-referrer"
               />
               <button
                 type="button"
@@ -96,11 +139,8 @@ export const MemberDashboard: React.FC = () => {
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-xl sm:text-2xl font-black text-[#101010]">{currentUser.name}</h1>
-                <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[#f3f8ef] text-[#436320] font-black border border-[#8cc540]/30 uppercase tracking-wider">
-                  {currentUser.department || 'Tiger Performer'}
-                </span>
-                <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#101010] text-white font-bold uppercase">
-                  {currentUser.profileCode || 'PR'} Profile
+                <span className="text-xs font-bold text-[#436320]">
+                  {resolvedTeamObj?.name || currentUser.department || resolvedTeam} · {resolvedProfile} Profile
                 </span>
                 <button
                   type="button"
@@ -117,7 +157,7 @@ export const MemberDashboard: React.FC = () => {
               <div className="flex items-center gap-2 mt-2">
                 <span className="text-xs font-bold text-[#555555]">
                   Status Band:{' '}
-                  <span className="text-[#436320] font-black px-2 py-0.5 rounded-md bg-[#f3f8ef] border border-[#8cc540]/40">
+                  <span className="text-[#436320] font-black">
                     {summary?.performanceBand || 'Good'}
                   </span>
                 </span>
@@ -125,25 +165,24 @@ export const MemberDashboard: React.FC = () => {
             </div>
           </div>
 
-          {/* Quick Action Button */}
           <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
             <button
+              type="button"
               onClick={() => openDataEntryModal()}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db438] text-[#101010] shadow-sm transition-all cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db438] text-[#101010] shadow-sm transition-all cursor-pointer whitespace-nowrap shrink-0"
             >
               <PlusCircle className="w-4 h-4" />
-              + Enter Weekly Performance
+              <span>+ Enter Weekly Performance</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Cross-Module Performance Tracker (For members with roles/records in PM & Sales) */}
+      {/* Cross-Module Performance Tracker */}
       <MultiModulePerformanceCard user={currentUser} />
 
       {/* Main Scorecard / KPI Summary Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: My Current Rank */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
         <div className="p-5 rounded-2xl bg-white border border-[#e2ebd9] shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black text-[#555555] uppercase tracking-wider">
@@ -158,19 +197,18 @@ export const MemberDashboard: React.FC = () => {
               {summary ? `#${summary.rank}` : 'N/A'}
             </span>
             {summary?.rank === 1 && (
-              <span className="text-xs font-black text-[#436320] bg-[#8cc540]/20 px-2 py-0.5 rounded-full">🥇 Gold Leader</span>
+              <span className="text-xs font-black text-[#436320]">🥇 Gold Leader</span>
             )}
             {summary?.rank === 2 && (
-              <span className="text-xs font-black text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full">🥈 Silver</span>
+              <span className="text-xs font-black text-slate-700">🥈 Silver</span>
             )}
             {summary?.rank === 3 && (
-              <span className="text-xs font-black text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">🥉 Bronze</span>
+              <span className="text-xs font-black text-amber-800">🥉 Bronze</span>
             )}
           </div>
           <p className="text-[11px] text-[#666666] font-medium">Based on monthly weighted score</p>
         </div>
 
-        {/* Card 2: Final Score */}
         <div className="p-5 rounded-2xl bg-white border border-[#e2ebd9] shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black text-[#555555] uppercase tracking-wider">
@@ -186,10 +224,11 @@ export const MemberDashboard: React.FC = () => {
             </span>
             <span className="text-xs font-bold text-[#888888]">/ 100</span>
           </div>
-          <p className="text-[11px] text-[#666666] font-medium">Calculated across 6 KPI weights</p>
+          <p className="text-[11px] text-[#666666] font-medium">
+            Calculated across {memberKPIs.length} configured KPI{memberKPIs.length === 1 ? '' : 's'}
+          </p>
         </div>
 
-        {/* Card 3: Overall Achievement % */}
         <div className="p-5 rounded-2xl bg-white border border-[#e2ebd9] shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black text-[#555555] uppercase tracking-wider">
@@ -204,10 +243,9 @@ export const MemberDashboard: React.FC = () => {
               {summary?.achievementPercentage ? summary.achievementPercentage.toFixed(1) : '0.0'}%
             </span>
           </div>
-          <p className="text-[11px] text-[#666666] font-medium">Capped at 100% per metric</p>
+          <p className="text-[11px] text-[#666666] font-medium">Capped at {settings.achievementCap || 100}% per metric</p>
         </div>
 
-        {/* Card 4: Submissions Logged */}
         <div className="p-5 rounded-2xl bg-white border border-[#e2ebd9] shadow-sm space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black text-[#555555] uppercase tracking-wider">
@@ -224,184 +262,87 @@ export const MemberDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Detailed KPI Progress Bars against Targets */}
+      {/* Dynamic KPI Progress Bars against Configured Targets */}
       <div className="rounded-3xl bg-white border border-[#e2ebd9] p-6 shadow-sm space-y-5">
         <div className="border-b border-[#e2ebd9] pb-3 flex items-center justify-between">
           <div>
-            <h3 className="text-base font-black text-[#101010]">KPI Target Performance & Progress</h3>
+            <h3 className="text-base font-black text-[#101010]">KPI Target Performance &amp; Progress</h3>
             <p className="text-xs text-[#666666] font-medium">
-              Visual breakdown of actual results against monthly benchmark targets
+              Visual breakdown of actual results against {resolvedTeamObj?.name || resolvedTeam} ({resolvedProfile}) targets
             </p>
           </div>
-          <span className="text-xs font-black text-[#436320] px-2.5 py-1 rounded-full bg-[#f3f8ef] border border-[#8cc540]/30">
-            Total Weight: 100%
+          <span className="text-xs font-black text-[#436320] tabular-nums">
+            Total Weight: {totalKPIWeight}%
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Revenue Generated */}
-          <div className="p-4 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <DollarSign className="w-4 h-4 text-[#598327]" />
-                <span className="text-xs font-black text-[#101010]">Revenue Generated (Weight: 30%)</span>
-              </div>
-              <span className="text-xs font-black text-[#436320]">
-                {sym}{(summary?.revenueGenerated ?? 0).toLocaleString()} / {sym}
-                {Number(summary?.breakdown?.['kpi_revenue']?.target ?? 10000).toLocaleString()}
-              </span>
-            </div>
-            <div className="w-full h-3 bg-[#e8efe2] rounded-full overflow-hidden p-0.5 border border-[#e2ebd9]">
-              <div
-                className="h-full bg-[#8cc540] rounded-full transition-all duration-500"
-                style={{
-                  width: `${Math.min(summary?.breakdown?.['kpi_revenue']?.achievementPercentage || 0, 100)}%`,
-                }}
-              ></div>
-            </div>
-            <div className="flex justify-between text-[11px] text-[#666666] font-medium">
-              <span>Progress: {summary?.breakdown?.['kpi_revenue']?.achievementPercentage?.toFixed(1) || '0.0'}%</span>
-              <span className="text-[#436320] font-black">
-                Score: {summary?.breakdown?.['kpi_revenue']?.score?.toFixed(2) || '0.00'} / 30
-              </span>
-            </div>
+        {memberKPIs.length === 0 ? (
+          <div className="p-6 text-center text-xs text-[#666666] bg-[#f8faf6] rounded-2xl border border-[#e2ebd9]">
+            No KPIs are currently assigned to {resolvedTeamObj?.name || resolvedTeam} / {resolvedProfile}.
           </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {memberKPIs.map((kpi) => {
+              const theme = getKpiTheme(kpi);
+              const Icon = theme.icon;
+              const kpiBreak = summary?.breakdown?.[kpi.id];
+              const actual = kpiBreak?.actual ?? summary?.dynamicMetricTotals?.[kpi.key] ?? 0;
+              const target =
+                kpiBreak?.target ??
+                getEffectiveKPITarget(kpi, {
+                  month: selectedMonth,
+                  year: selectedYear,
+                  team: resolvedTeam,
+                  teamId: resolvedTeamId,
+                  profileCode: resolvedProfile,
+                });
+              const achPct = kpiBreak?.achievementPercentage ?? 0;
+              const score = kpiBreak?.score ?? 0;
+              const isCurrency = Boolean(kpi.isCurrency || kpi.unit === '$' || kpi.key === 'revenueGenerated');
+              const isRating = Boolean(kpi.isRating || kpi.scoringMethod === 'rating_scale' || kpi.key === 'clientRating');
+              const maxScale = kpi.max && kpi.max > 0 ? kpi.max : 5;
 
-          {/* Projects Closed */}
-          <div className="p-4 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Briefcase className="w-4 h-4 text-blue-600" />
-                <span className="text-xs font-black text-[#101010]">Projects Closed (Weight: 20%)</span>
-              </div>
-              <span className="text-xs font-black text-blue-700">
-                {summary?.projectClosed || 0} / {summary?.breakdown?.['kpi_projects']?.target ?? 25} Projects
-              </span>
-            </div>
-            <div className="w-full h-3 bg-[#e8efe2] rounded-full overflow-hidden p-0.5 border border-[#e2ebd9]">
-              <div
-                className="h-full bg-blue-500 rounded-full transition-all duration-500"
-                style={{
-                  width: `${Math.min(summary?.breakdown?.['kpi_projects']?.achievementPercentage || 0, 100)}%`,
-                }}
-              ></div>
-            </div>
-            <div className="flex justify-between text-[11px] text-[#666666] font-medium">
-              <span>Progress: {summary?.breakdown?.['kpi_projects']?.achievementPercentage?.toFixed(1) || '0.0'}%</span>
-              <span className="text-blue-700 font-black">
-                Score: {summary?.breakdown?.['kpi_projects']?.score?.toFixed(2) || '0.00'} / 20
-              </span>
-            </div>
-          </div>
+              const actualLabel = isCurrency
+                ? `${sym}${actual.toLocaleString()}`
+                : isRating
+                ? `${actual > 0 ? actual.toFixed(1) : '0'} ★`
+                : `${actual}`;
+              const targetLabel = isCurrency
+                ? `${sym}${Number(target).toLocaleString()}`
+                : isRating
+                ? `${Number(target).toFixed(1)} ★`
+                : `${target} ${kpi.unit || ''}`.trim();
 
-          {/* Upsells */}
-          <div className="p-4 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-purple-600" />
-                <span className="text-xs font-black text-[#101010]">Upsells (Weight: 15%)</span>
-              </div>
-              <span className="text-xs font-black text-purple-700">
-                {summary?.upsells || 0} / {summary?.breakdown?.['kpi_upsells']?.target ?? 10} Upsells
-              </span>
-            </div>
-            <div className="w-full h-3 bg-[#e8efe2] rounded-full overflow-hidden p-0.5 border border-[#e2ebd9]">
-              <div
-                className="h-full bg-purple-500 rounded-full transition-all duration-500"
-                style={{
-                  width: `${Math.min(summary?.breakdown?.['kpi_upsells']?.achievementPercentage || 0, 100)}%`,
-                }}
-              ></div>
-            </div>
-            <div className="flex justify-between text-[11px] text-[#666666] font-medium">
-              <span>Progress: {summary?.breakdown?.['kpi_upsells']?.achievementPercentage?.toFixed(1) || '0.0'}%</span>
-              <span className="text-purple-700 font-black">
-                Score: {summary?.breakdown?.['kpi_upsells']?.score?.toFixed(2) || '0.00'} / 15
-              </span>
-            </div>
+              return (
+                <div key={kpi.id} className="p-4 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-2 tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Icon className={`w-4 h-4 shrink-0 ${theme.iconCls}`} />
+                      <span className="text-xs font-black text-[#101010] truncate">
+                        {kpi.name} (Weight: {kpi.weight}%)
+                      </span>
+                    </div>
+                    <span className={`text-xs font-black shrink-0 ${theme.textCls}`}>
+                      {actualLabel} / {isRating ? `${maxScale}.0 ★` : targetLabel}
+                    </span>
+                  </div>
+                  <div className="w-full h-3 bg-[#e8efe2] rounded-full overflow-hidden p-0.5 border border-[#e2ebd9]">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${theme.barCls}`}
+                      style={{ width: `${Math.min(achPct, 100)}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-[11px] text-[#666666] font-medium">
+                    <span>Progress: {achPct.toFixed(1)}%</span>
+                    <span className={`font-black ${theme.textCls}`}>
+                      Score: {score.toFixed(2)} / {kpi.weight}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
-
-          {/* Client Rating */}
-          <div className="p-4 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
-                <span className="text-xs font-black text-[#101010]">Client Rating (Weight: 10%)</span>
-              </div>
-              <span className="text-xs font-black text-amber-600">
-                {summary?.clientRating ? `${summary.clientRating.toFixed(1)} ★` : '0 ★'} / 5.0 ★
-              </span>
-            </div>
-            <div className="w-full h-3 bg-[#e8efe2] rounded-full overflow-hidden p-0.5 border border-[#e2ebd9]">
-              <div
-                className="h-full bg-amber-500 rounded-full transition-all duration-500"
-                style={{
-                  width: `${Math.min(summary?.breakdown?.['kpi_rating']?.achievementPercentage || 0, 100)}%`,
-                }}
-              ></div>
-            </div>
-            <div className="flex justify-between text-[11px] text-[#666666] font-medium">
-              <span>Progress: {summary?.breakdown?.['kpi_rating']?.achievementPercentage?.toFixed(1) || '0.0'}%</span>
-              <span className="text-amber-600 font-black">
-                Score: {summary?.breakdown?.['kpi_rating']?.score?.toFixed(2) || '0.00'} / 10
-              </span>
-            </div>
-          </div>
-
-          {/* Follow-ups */}
-          <div className="p-4 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-indigo-600" />
-                <span className="text-xs font-black text-[#101010]">Follow-ups Completed (Weight: 10%)</span>
-              </div>
-              <span className="text-xs font-black text-indigo-700">
-                {summary?.followupsCompleted || 0} / {summary?.breakdown?.['kpi_followup']?.target ?? 50}
-              </span>
-            </div>
-            <div className="w-full h-3 bg-[#e8efe2] rounded-full overflow-hidden p-0.5 border border-[#e2ebd9]">
-              <div
-                className="h-full bg-indigo-500 rounded-full transition-all duration-500"
-                style={{
-                  width: `${Math.min(summary?.breakdown?.['kpi_followup']?.achievementPercentage || 0, 100)}%`,
-                }}
-              ></div>
-            </div>
-            <div className="flex justify-between text-[11px] text-[#666666] font-medium">
-              <span>Progress: {summary?.breakdown?.['kpi_followup']?.achievementPercentage?.toFixed(1) || '0.0'}%</span>
-              <span className="text-indigo-700 font-black">
-                Score: {summary?.breakdown?.['kpi_followup']?.score?.toFixed(2) || '0.00'} / 10
-              </span>
-            </div>
-          </div>
-
-          {/* Repeat Clients */}
-          <div className="p-4 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Repeat className="w-4 h-4 text-emerald-600" />
-                <span className="text-xs font-black text-[#101010]">Repeat Clients (Weight: 15%)</span>
-              </div>
-              <span className="text-xs font-black text-emerald-700">
-                {summary?.repeatClients || 0} / {summary?.breakdown?.['kpi_repeat']?.target ?? 10} Clients
-              </span>
-            </div>
-            <div className="w-full h-3 bg-[#e8efe2] rounded-full overflow-hidden p-0.5 border border-[#e2ebd9]">
-              <div
-                className="h-full bg-emerald-500 rounded-full transition-all duration-500"
-                style={{
-                  width: `${Math.min(summary?.breakdown?.['kpi_repeat']?.achievementPercentage || 0, 100)}%`,
-                }}
-              ></div>
-            </div>
-            <div className="flex justify-between text-[11px] text-[#666666] font-medium">
-              <span>Progress: {summary?.breakdown?.['kpi_repeat']?.achievementPercentage?.toFixed(1) || '0.0'}%</span>
-              <span className="text-emerald-700 font-black">
-                Score: {summary?.breakdown?.['kpi_repeat']?.score?.toFixed(2) || '0.00'} / 15
-              </span>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Data Entry History Table */}
@@ -410,12 +351,13 @@ export const MemberDashboard: React.FC = () => {
           <div>
             <h3 className="text-base font-black text-[#101010]">My Submitted Weekly Performance History</h3>
             <p className="text-xs text-[#666666] font-medium">
-              View your weekly logs and edit allowed records
+              Historical logs retain their original team, profile, and KPI snapshot associations
             </p>
           </div>
           <button
+            type="button"
             onClick={() => openDataEntryModal()}
-            className="px-3.5 py-1.5 rounded-xl text-xs font-black bg-[#8cc540] text-[#101010] hover:bg-[#7db438] transition-colors cursor-pointer"
+            className="px-3.5 py-1.5 rounded-xl text-xs font-black bg-[#8cc540] text-[#101010] hover:bg-[#7db438] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             + Log New Week
           </button>
@@ -425,7 +367,7 @@ export const MemberDashboard: React.FC = () => {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[#e2ebd9] bg-[#f5f5f5] text-[11px] font-black text-[#555555] uppercase tracking-wider">
-                <th className="py-3.5 px-4">Period / Week</th>
+                <th className="py-3.5 px-4">Period / Scope</th>
                 <th className="py-3.5 px-4">Projects</th>
                 <th className="py-3.5 px-4">Revenue</th>
                 <th className="py-3.5 px-4">Upsells</th>
@@ -436,18 +378,41 @@ export const MemberDashboard: React.FC = () => {
                 <th className="py-3.5 px-4 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#e4ece0] text-xs">
+            <tbody className="divide-y divide-[#e4ece0] text-xs tabular-nums">
               {userRecords.map((rec) => {
                 const locked = isPeriodLocked(rec.periodId, rec.month, rec.year, rec.weekName);
                 const canEdit = !locked;
+                const customSnaps = (rec.kpiSnapshot || []).filter((s) => !LEGACY_KEYS.has(s.key));
+                const customMetricsEntries =
+                  customSnaps.length > 0
+                    ? customSnaps.map((s) => `${s.name}: ${s.actual}${s.unit ? ` ${s.unit}` : ''}`)
+                    : Object.entries(rec.metrics || {})
+                        .filter(([k]) => !LEGACY_KEYS.has(k) && !k.startsWith('kpi_'))
+                        .map(([k, v]) => `${k}: ${v}`);
+
                 return (
                   <tr key={rec.id} className="hover:bg-[#f3f8ef]/60 transition-colors">
-                    <td className="py-3.5 px-4 font-bold text-[#101010] whitespace-nowrap">
-                      {rec.weekName} ({rec.month} {rec.year})
+                    <td className="py-3.5 px-4 font-bold text-[#101010]">
+                      <div className="whitespace-nowrap">
+                        {rec.weekName} ({rec.month} {rec.year})
+                      </div>
+                      {(rec.teamName || rec.profileCode) && (
+                        <div className="text-[10px] text-[#666666] font-medium mt-0.5">
+                          {[rec.teamName || rec.department, rec.profileCode ? `${rec.profileCode} Profile` : '']
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      )}
+                      {customMetricsEntries.length > 0 && (
+                        <div className="text-[10px] text-[#436320] font-semibold mt-0.5">
+                          {customMetricsEntries.join(' · ')}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 font-bold text-[#101010]">{rec.projectClosed}</td>
                     <td className="py-3.5 px-4 font-black text-[#436320]">
-                      {sym}{(rec.revenueGenerated ?? 0).toLocaleString()}
+                      {sym}
+                      {(rec.revenueGenerated ?? 0).toLocaleString()}
                     </td>
                     <td className="py-3.5 px-4 font-bold text-purple-700">{rec.upsells}</td>
                     <td className="py-3.5 px-4 font-bold text-amber-600">
@@ -468,6 +433,7 @@ export const MemberDashboard: React.FC = () => {
                     </td>
                     <td className="py-3.5 px-4 text-right whitespace-nowrap">
                       <button
+                        type="button"
                         onClick={() => openDataEntryModal(rec, rec.periodId)}
                         disabled={!canEdit}
                         className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-black transition-colors cursor-pointer ${
@@ -490,13 +456,14 @@ export const MemberDashboard: React.FC = () => {
         {userRecords.length === 0 && (
           <div className="text-center py-10 text-[#666666]">
             <Clock className="w-10 h-10 mx-auto mb-2 opacity-30 text-[#8cc540]" />
-            <p className="text-sm font-bold text-[#101010]">No performance logs found for {selectedMonth} {selectedYear}.</p>
-            <p className="text-xs text-[#888888] mt-1">Click "+ Log New Week" to record your progress.</p>
+            <p className="text-sm font-bold text-[#101010]">
+              No performance logs found for {selectedMonth} {selectedYear}.
+            </p>
+            <p className="text-xs text-[#888888] mt-1">Click &quot;+ Log New Week&quot; to record your progress.</p>
           </div>
         )}
       </div>
 
-      {/* Edit Profile & Photo Modal */}
       {isEditProfileOpen && (
         <EditProfileModal
           isOpen={isEditProfileOpen}
@@ -506,4 +473,3 @@ export const MemberDashboard: React.FC = () => {
     </div>
   );
 };
-

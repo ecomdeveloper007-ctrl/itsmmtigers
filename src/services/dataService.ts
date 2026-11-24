@@ -24,8 +24,19 @@ import {
   AppSettings,
   UserRole,
   UserStatus,
+  TeamDefinition,
+  ProfileDefinitionConfig,
 } from '../types';
-import { DEFAULT_KPIS, DEFAULT_SETTINGS, sanitizeNumber } from './calculationService';
+import {
+  DEFAULT_KPIS,
+  DEFAULT_SETTINGS,
+  sanitizeNumber,
+  resolveTeamsList,
+  resolveUserTeam,
+  resolveUserTeamId,
+} from './calculationService';
+import { PermissionService } from './permissionService';
+import { isUserSuperAdmin } from '../utils/salesAuthUtils';
 
 // Fallback Local Storage Keys for resilience & speed
 const LS_KEYS = {
@@ -142,10 +153,15 @@ export class DataService {
         continue;
       }
 
-      const resolvedTeam: 'IT' | 'SMM' | 'Operations' | 'Leadership' =
-        raw.team || (raw.department?.toLowerCase().includes('it') ? 'IT' : 'SMM');
+      const resolvedTeam: string =
+        (raw.team && raw.team.trim()) ||
+        (raw.teamId && raw.teamId.trim().toUpperCase()) ||
+        (raw.department?.toLowerCase().includes('it') ? 'IT' : 'SMM');
+      const resolvedTeamId: string =
+        (raw.teamId && raw.teamId.trim().toLowerCase()) ||
+        resolvedTeam.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
       const resolvedProfile: ProfileCode =
-        raw.profileCode || (resolvedTeam === 'IT' ? 'PR' : 'RR');
+        raw.profileCode || (resolvedTeam.toUpperCase() === 'IT' ? 'PR' : 'RR');
 
       const item: UserProfile = {
         uid,
@@ -155,16 +171,21 @@ export class DataService {
         password: (raw.password || '').trim() || 'tiger2026',
         role: raw.role || 'team_member',
         status: raw.status || 'active',
-        department: raw.department || (resolvedTeam === 'IT' ? 'IT Team' : 'SMM Team'),
+        department: raw.department || (resolvedTeam.toUpperCase() === 'IT' ? 'IT Team' : `${resolvedTeam} Team`),
         team: resolvedTeam,
+        teamId: resolvedTeamId,
         profileCode: resolvedProfile,
+        managerId: raw.managerId,
+        managerName: raw.managerName,
         avatarUrl:
           raw.avatarUrl ||
           'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
         joiningDate: raw.joiningDate || new Date().toISOString().split('T')[0],
         moduleAssignment: raw.moduleAssignment || (raw.department?.toLowerCase().includes('sales') ? 'sales' : 'both'),
-        salesDepartment: raw.salesDepartment || (resolvedTeam === 'IT' ? 'IT' : 'SMM'),
-        salesProfileCode: raw.salesProfileCode || (resolvedProfile as any) || (resolvedTeam === 'IT' ? 'PR' : 'DR'),
+        salesDepartment: raw.salesDepartment || resolvedTeam,
+        salesProfileCode: raw.salesProfileCode || resolvedProfile || (resolvedTeam.toUpperCase() === 'IT' ? 'PR' : 'DR'),
+        salesAssignedProfiles: raw.salesAssignedProfiles,
+        permissionOverride: raw.permissionOverride,
         createdAt: raw.createdAt || new Date().toISOString(),
         updatedAt: raw.updatedAt || new Date().toISOString(),
         registrationNotes: raw.registrationNotes,
@@ -278,6 +299,9 @@ export class DataService {
     this.unmarkDeletedUserId(uid);
     if (user.email) this.unmarkDeletedUserId(user.email);
 
+    const resolvedTeam = (user.team && user.team.trim()) || (user.department?.toLowerCase().includes('it') ? 'IT' : 'SMM');
+    const resolvedTeamId = (user.teamId && user.teamId.trim().toLowerCase()) || resolvedTeam.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
+
     const cleanUser: UserProfile = {
       ...user,
       uid,
@@ -287,18 +311,19 @@ export class DataService {
       password: (user.password || '').trim() || 'tiger2026',
       status: user.status || 'active',
       role: user.role || 'team_member',
-      department: user.department || 'IT Team',
-      team: user.team || (user.department?.toLowerCase().includes('it') ? 'IT' : 'SMM'),
+      department: user.department || `${resolvedTeam} Team`,
+      team: resolvedTeam,
+      teamId: resolvedTeamId,
       profileCode:
         user.profileCode ||
-        (user.team === 'IT' || user.department?.toLowerCase().includes('it') ? 'PR' : 'RR'),
+        (resolvedTeam.toUpperCase() === 'IT' ? 'PR' : 'RR'),
       avatarUrl:
         user.avatarUrl ||
         'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
       joiningDate: user.joiningDate || new Date().toISOString().split('T')[0],
       moduleAssignment: user.moduleAssignment || 'both',
-      salesDepartment: user.salesDepartment || (user.team === 'IT' ? 'IT' : 'SMM'),
-      salesProfileCode: user.salesProfileCode || (user.profileCode as any) || (user.team === 'IT' ? 'PR' : 'DR'),
+      salesDepartment: user.salesDepartment || resolvedTeam,
+      salesProfileCode: user.salesProfileCode || user.profileCode || (resolvedTeam.toUpperCase() === 'IT' ? 'PR' : 'DR'),
       createdAt: user.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -362,7 +387,10 @@ export class DataService {
     department: string,
     profileCode: ProfileCode,
     actor: { id: string; name: string; role: UserRole },
-    team?: 'IT' | 'SMM'
+    team?: string,
+    teamId?: string,
+    managerId?: string,
+    managerName?: string
   ): Promise<UserProfile | null> {
     const users = getFromStorage<UserProfile[]>(LS_KEYS.USERS, INITIAL_USERS);
     const idx = users.findIndex(
@@ -370,8 +398,10 @@ export class DataService {
     );
     if (idx < 0) return null;
 
-    const resolvedTeam: 'IT' | 'SMM' =
-      team || (['PR', 'WR', 'HW'].includes(profileCode) ? 'IT' : 'SMM');
+    const resolvedTeam: string =
+      (team && team.trim()) || (['PR', 'WR', 'HW'].includes(profileCode.toUpperCase()) ? 'IT' : 'SMM');
+    const resolvedTeamId: string =
+      (teamId && teamId.trim().toLowerCase()) || resolvedTeam.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
 
     const prevUser = { ...users[idx] };
     const updatedUser: UserProfile = {
@@ -379,6 +409,9 @@ export class DataService {
       department: department.trim(),
       profileCode,
       team: resolvedTeam,
+      teamId: resolvedTeamId,
+      ...(managerId !== undefined ? { managerId } : {}),
+      ...(managerName !== undefined ? { managerName } : {}),
       updatedAt: new Date().toISOString(),
     };
 
@@ -400,7 +433,7 @@ export class DataService {
         entityType: 'user',
         entityId: updatedUser.uid,
         details: `Updated ${updatedUser.name} department to "${updatedUser.department}" (Profile: ${profileCode}, Team: ${resolvedTeam})`,
-        newValue: { department: updatedUser.department, profileCode, team: resolvedTeam },
+        newValue: { department: updatedUser.department, profileCode, team: resolvedTeam, teamId: resolvedTeamId },
         oldValue: { department: prevUser.department, profileCode: prevUser.profileCode, team: prevUser.team },
       });
     } catch (err) {
@@ -831,17 +864,32 @@ export class DataService {
 
   public static async saveKPIs(
     kpis: KPIConfig[],
-    actor: { id: string; name: string; role: UserRole }
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
   ): Promise<void> {
+    if (!PermissionService.canManageKPIConfigs({ ...actor, uid: actor.uid || actor.id })) {
+      throw new Error('403 Forbidden: Only authorized administrators can modify KPI configurations.');
+    }
+
+    const normalized = kpis.map((k, idx) => {
+      const status = k.status || (k.active ? 'active' : 'inactive');
+      return {
+        ...k,
+        status,
+        active: status === 'active',
+        order: k.order ?? idx + 1,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
     try {
-      for (const kpi of kpis) {
+      for (const kpi of normalized) {
         await setDoc(doc(db, 'kpiSettings', kpi.id), kpi);
       }
     } catch (e) {
       console.warn('Firestore saveKPIs error:', e);
     }
 
-    saveToStorage(LS_KEYS.KPIS, kpis);
+    saveToStorage(LS_KEYS.KPIS, normalized);
 
     await this.logAudit({
       userId: actor.id,
@@ -850,8 +898,8 @@ export class DataService {
       action: 'KPI Configuration Updated',
       entityType: 'kpi',
       entityId: 'kpi_all',
-      details: `Updated KPI weights & targets (Total weight: ${kpis.filter((k) => k.active).reduce((s, k) => s + k.weight, 0)}%)`,
-      newValue: kpis,
+      details: `Updated KPI configurations (${normalized.filter((k) => k.active).length} active, ${normalized.filter((k) => k.status === 'archived').length} archived)`,
+      newValue: normalized,
     });
   }
 
@@ -1065,10 +1113,19 @@ export class DataService {
         continue;
       }
 
+      const sanitizedMetrics: Record<string, number> | undefined = raw.metrics
+        ? Object.fromEntries(
+            Object.entries(raw.metrics).map(([k, v]) => [k, sanitizeNumber(v)])
+          )
+        : undefined;
+
       const item: PerformanceRecord = {
         id: recId,
         userId: raw.userId || '',
         userName: raw.userName || 'Team Member',
+        teamId: raw.teamId,
+        teamName: raw.teamName,
+        department: raw.department,
         profileCode: raw.profileCode,
         periodId: raw.periodId || '',
         month: raw.month || 'August',
@@ -1080,6 +1137,8 @@ export class DataService {
         clientRating: sanitizeNumber(raw.clientRating, true),
         followupsCompleted: sanitizeNumber(raw.followupsCompleted),
         repeatClients: sanitizeNumber(raw.repeatClients),
+        ...(sanitizedMetrics ? { metrics: sanitizedMetrics } : {}),
+        ...(raw.kpiSnapshot ? { kpiSnapshot: raw.kpiSnapshot } : {}),
         notes: raw.notes || '',
         submittedBy: raw.submittedBy || 'system',
         createdAt: raw.createdAt || new Date().toISOString(),
@@ -1227,6 +1286,9 @@ export class DataService {
               id: recId,
               userId: cloudRecord.userId || ids[0] || '',
               userName: cloudRecord.userName || userName || 'Team Member',
+              teamId: cloudRecord.teamId,
+              teamName: cloudRecord.teamName,
+              department: cloudRecord.department,
               profileCode: cloudRecord.profileCode,
               periodId: cloudRecord.periodId || periodId,
               month: cloudRecord.month || periodContext?.month || 'August',
@@ -1238,6 +1300,8 @@ export class DataService {
               clientRating: sanitizeNumber(cloudRecord.clientRating, true),
               followupsCompleted: sanitizeNumber(cloudRecord.followupsCompleted),
               repeatClients: sanitizeNumber(cloudRecord.repeatClients),
+              ...(cloudRecord.metrics ? { metrics: cloudRecord.metrics } : {}),
+              ...(cloudRecord.kpiSnapshot ? { kpiSnapshot: cloudRecord.kpiSnapshot } : {}),
               notes: cloudRecord.notes || '',
               submittedBy: cloudRecord.submittedBy || 'system',
               createdAt: cloudRecord.createdAt || new Date().toISOString(),
@@ -1256,9 +1320,49 @@ export class DataService {
 
   public static async saveRecord(
     record: PerformanceRecord,
-    actor: { id: string; name: string; role: UserRole }
+    actor: {
+      id: string;
+      uid?: string;
+      userId?: string;
+      email?: string;
+      name: string;
+      role: UserRole;
+      permissionOverride?: any;
+    }
   ): Promise<{ record: PerformanceRecord; isUpdate: boolean }> {
-    // 0. Backend Week Lock Validation:
+    // 0a. Authorization Verification (Super Admin, Admin w/ permission, self-submission, or Team Manager for target employee)
+    if (actor.id !== 'csv_import' && actor.id !== 'system') {
+      const [settings, users] = await Promise.all([this.getSettings(), this.getUsers()]);
+      const resolvedTeams = resolveTeamsList(settings.teams, users);
+      const targetUser = users.find(
+        (u) =>
+          u.uid === record.userId ||
+          u.userId === record.userId ||
+          u.name.toLowerCase() === (record.userName || '').toLowerCase()
+      ) || {
+        uid: record.userId,
+        userId: record.userId,
+        teamId: record.teamId,
+        team: record.teamName,
+        department: record.department,
+      };
+      const actorUser = {
+        uid: actor.uid || actor.id,
+        userId: actor.userId,
+        email: actor.email,
+        name: actor.name,
+        role: actor.role,
+        permissionOverride: actor.permissionOverride,
+      } as UserProfile;
+
+      if (!PermissionService.canSubmitForEmployee(actorUser, targetUser, resolvedTeams)) {
+        throw new Error(
+          '403 Forbidden: You do not have permission to submit or edit performance for this employee.'
+        );
+      }
+    }
+
+    // 0b. Backend Week Lock Validation:
     // Reject creation or update if the target period/week is locked in the existing week lock system
     const periods = await this.getPeriods();
     const targetPeriod = periods.find(
@@ -1306,6 +1410,12 @@ export class DataService {
     this.unmarkDeletedRecordId(targetId);
 
     // Sanitize all numeric fields automatically to guarantee 0 for empty/NaN
+    const sanitizedMetrics: Record<string, number> | undefined = record.metrics
+      ? Object.fromEntries(
+          Object.entries(record.metrics).map(([k, v]) => [k, sanitizeNumber(v)])
+        )
+      : undefined;
+
     const cleanRecord: PerformanceRecord = {
       ...record,
       id: targetId,
@@ -1315,6 +1425,7 @@ export class DataService {
       clientRating: sanitizeNumber(record.clientRating, true),
       followupsCompleted: sanitizeNumber(record.followupsCompleted),
       repeatClients: sanitizeNumber(record.repeatClients),
+      ...(sanitizedMetrics ? { metrics: sanitizedMetrics } : {}),
       updatedAt: new Date().toISOString(),
       createdAt: originalCreatedAt,
     };
@@ -1472,8 +1583,15 @@ export class DataService {
 
   public static async saveSettings(
     settings: AppSettings,
-    actor: { id: string; name: string; role: UserRole }
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
   ): Promise<void> {
+    if (
+      !isUserSuperAdmin({ ...actor, uid: actor.uid || actor.id }) &&
+      !PermissionService.checkUserPermission({ ...actor, uid: actor.uid || actor.id } as unknown as UserProfile, 'admin.settings', 'edit')
+    ) {
+      throw new Error('403 Forbidden: You do not have permission to modify global application settings.');
+    }
+
     try {
       await setDoc(doc(db, 'settings', 'global'), settings);
     } catch (e) {
@@ -1492,6 +1610,62 @@ export class DataService {
       details: `Updated settings: Currency=${settings.currency}, Cap=${settings.achievementCap}%, Decimals=${settings.scoreDecimalPlaces}`,
       newValue: settings,
     });
+  }
+
+  public static async saveTeamsConfig(
+    teams: TeamDefinition[],
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
+  ): Promise<AppSettings> {
+    if (!PermissionService.canManageTeamsAndProfiles({ ...actor, uid: actor.uid || actor.id })) {
+      throw new Error('403 Forbidden: Only Super Admin or authorized administrators can manage Teams.');
+    }
+    const current = await this.getSettings();
+    const updated: AppSettings = { ...current, teams };
+    try {
+      await setDoc(doc(db, 'settings', 'global'), updated, { merge: true });
+    } catch (e) {
+      console.warn('Firestore saveTeamsConfig error:', e);
+    }
+    saveToStorage(LS_KEYS.SETTINGS, updated);
+    await this.logAudit({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'Teams Configuration Updated',
+      entityType: 'settings',
+      entityId: 'teams',
+      details: `Updated ${teams.length} team(s) (${teams.filter((t) => t.isActive).length} active).`,
+      newValue: teams,
+    });
+    return updated;
+  }
+
+  public static async saveProfilesConfig(
+    profiles: ProfileDefinitionConfig[],
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
+  ): Promise<AppSettings> {
+    if (!PermissionService.canManageTeamsAndProfiles({ ...actor, uid: actor.uid || actor.id })) {
+      throw new Error('403 Forbidden: Only Super Admin or authorized administrators can manage Profiles.');
+    }
+    const current = await this.getSettings();
+    const updated: AppSettings = { ...current, profiles };
+    try {
+      await setDoc(doc(db, 'settings', 'global'), updated, { merge: true });
+    } catch (e) {
+      console.warn('Firestore saveProfilesConfig error:', e);
+    }
+    saveToStorage(LS_KEYS.SETTINGS, updated);
+    await this.logAudit({
+      userId: actor.id,
+      userName: actor.name,
+      userRole: actor.role,
+      action: 'Profiles Configuration Updated',
+      entityType: 'settings',
+      entityId: 'profiles',
+      details: `Updated ${profiles.length} profile(s) (${profiles.filter((p) => p.isActive).length} active).`,
+      newValue: profiles,
+    });
+    return updated;
   }
 
   // ================= AUDIT LOGS =================
@@ -1539,10 +1713,24 @@ export class DataService {
     users: UserProfile[],
     kpis: KPIConfig[]
   ): string {
+    const standardKeys = new Set([
+      'projectClosed',
+      'revenueGenerated',
+      'upsells',
+      'clientRating',
+      'followupsCompleted',
+      'repeatClients',
+    ]);
+    const customKpis = (kpis || []).filter(
+      (k) => !standardKeys.has(k.key) && k.status !== 'archived'
+    );
+
     const headers = [
       'Record ID',
       'Team Member Name',
       'User ID',
+      'Team',
+      'Profile',
       'Month',
       'Year',
       'Week',
@@ -1552,26 +1740,39 @@ export class DataService {
       'Client Rating',
       'Follow-up Completed',
       'Repeat Clients',
+      ...customKpis.map((k) => `${k.name} (${k.key})`),
       'Notes',
       'Submitted At',
     ];
 
-    const rows = records.map((rec) => [
-      `"${rec.id}"`,
-      `"${rec.userName}"`,
-      `"${rec.userId}"`,
-      `"${rec.month}"`,
-      rec.year,
-      `"${rec.weekName}"`,
-      rec.projectClosed,
-      rec.revenueGenerated,
-      rec.upsells,
-      rec.clientRating,
-      rec.followupsCompleted,
-      rec.repeatClients,
-      `"${(rec.notes || '').replace(/"/g, '""')}"`,
-      `"${rec.createdAt}"`,
-    ]);
+    const rows = records.map((rec) => {
+      const matchedUser = users.find((u) => u.uid === rec.userId || u.userId === rec.userId);
+      const teamLabel = rec.teamName || matchedUser?.team || '';
+      const profileLabel = rec.profileCode || matchedUser?.profileCode || '';
+      const customVals = customKpis.map((k) => {
+        const v = rec.metrics?.[k.key] ?? rec.metrics?.[k.id] ?? 0;
+        return sanitizeNumber(v);
+      });
+      return [
+        `"${rec.id}"`,
+        `"${rec.userName}"`,
+        `"${rec.userId}"`,
+        `"${teamLabel}"`,
+        `"${profileLabel}"`,
+        `"${rec.month}"`,
+        rec.year,
+        `"${rec.weekName}"`,
+        rec.projectClosed,
+        rec.revenueGenerated,
+        rec.upsells,
+        rec.clientRating,
+        rec.followupsCompleted,
+        rec.repeatClients,
+        ...customVals,
+        `"${(rec.notes || '').replace(/"/g, '""')}"`,
+        `"${rec.createdAt}"`,
+      ];
+    });
 
     return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
   }
@@ -1579,7 +1780,9 @@ export class DataService {
   public static parseAndValidateCSV(
     csvText: string,
     users: UserProfile[],
-    periods: PerformancePeriod[]
+    periods: PerformancePeriod[],
+    kpis: KPIConfig[] = [],
+    teams: TeamDefinition[] = []
   ): {
     validRecords: PerformanceRecord[];
     invalidRows: { rowNumber: number; reason: string; raw: string }[];
@@ -1607,17 +1810,93 @@ export class DataService {
     let missingConvertedCount = 0;
     let duplicateCount = 0;
 
-    // Parse header
+    const splitCsvLine = (line: string): string[] => {
+      const result: string[] = [];
+      let current = '';
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') {
+            current += '"';
+            i++;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if (ch === ',' && !inQuotes) {
+          result.push(current.trim());
+          current = '';
+        } else {
+          current += ch;
+        }
+      }
+      result.push(current.trim());
+      return result;
+    };
+
+    // Parse header to support both legacy 13-col exports and extended Team/Profile/Custom KPI exports
+    const rawHeaders = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
     const headerLine = lines[0].toLowerCase();
-    const isStandardHeader = headerLine.includes('team member') || headerLine.includes('user') || headerLine.includes('project');
+    const isStandardHeader =
+      headerLine.includes('team member') ||
+      headerLine.includes('user') ||
+      headerLine.includes('project');
+
+    const findColIndex = (patterns: string[], fallback: number): number => {
+      if (!isStandardHeader) return fallback;
+      const idx = rawHeaders.findIndex((h) => patterns.some((p) => h === p || h.includes(p)));
+      return idx >= 0 ? idx : -1;
+    };
+
+    const hasTeamProfileCols =
+      isStandardHeader && rawHeaders.includes('team') && rawHeaders.includes('profile');
+
+    const colMap = {
+      recordId: findColIndex(['record id'], 0),
+      name: findColIndex(['team member name', 'member name', 'name'], 1),
+      userId: findColIndex(['user id', 'userid'], 2),
+      team: hasTeamProfileCols ? findColIndex(['team'], -1) : -1,
+      profile: hasTeamProfileCols ? findColIndex(['profile'], -1) : -1,
+      month: findColIndex(['month'], hasTeamProfileCols ? 5 : 3),
+      year: findColIndex(['year'], hasTeamProfileCols ? 6 : 4),
+      week: findColIndex(['week'], hasTeamProfileCols ? 7 : 5),
+      projects: findColIndex(['project closed', 'projects'], hasTeamProfileCols ? 8 : 6),
+      revenue: findColIndex(['revenue generated', 'revenue'], hasTeamProfileCols ? 9 : 7),
+      upsells: findColIndex(['upsells', 'upsell'], hasTeamProfileCols ? 10 : 8),
+      rating: findColIndex(['client rating', 'rating'], hasTeamProfileCols ? 11 : 9),
+      followups: findColIndex(['follow-up', 'followup'], hasTeamProfileCols ? 12 : 10),
+      repeat: findColIndex(['repeat clients', 'repeat'], hasTeamProfileCols ? 13 : 11),
+      notes: findColIndex(['notes'], hasTeamProfileCols ? rawHeaders.length - 2 : 12),
+    };
+
+    const standardKeys = new Set([
+      'projectClosed',
+      'revenueGenerated',
+      'upsells',
+      'clientRating',
+      'followupsCompleted',
+      'repeatClients',
+    ]);
+    const customKpis = (kpis || []).filter((k) => !standardKeys.has(k.key) && k.status !== 'archived');
+    const customKpiCols: { kpi: KPIConfig; idx: number }[] = [];
+    if (isStandardHeader) {
+      rawHeaders.forEach((h, idx) => {
+        const matchedKpi = customKpis.find(
+          (k) => h.includes(`(${k.key.toLowerCase()})`) || h === k.name.toLowerCase() || h === k.key.toLowerCase()
+        );
+        if (matchedKpi) {
+          customKpiCols.push({ kpi: matchedKpi, idx });
+        }
+      });
+    }
 
     const startIndex = isStandardHeader ? 1 : 0;
     const existingIds = new Set<string>();
+    const resolvedTeams = resolveTeamsList(teams, users);
 
     for (let i = startIndex; i < lines.length; i++) {
       const line = lines[i];
-      // Simple CSV split with quote support
-      const cols = line.split(',').map((c) => c.replace(/^"|"$/g, '').trim());
+      const cols = splitCsvLine(line);
 
       if (cols.length < 5) {
         invalidRows.push({
@@ -1628,21 +1907,23 @@ export class DataService {
         continue;
       }
 
-      // Column matching heuristic
-      // Format: RecordID, Name, UserId, Month, Year, Week, Projects, Revenue, Upsells, Rating, Followups, Repeat, Notes
-      let recId = cols[0];
-      let nameOrId = cols[1] || cols[0];
-      let userId = cols[2] || '';
-      let month = cols[3] || 'August';
-      let year = Number(cols[4]) || 2026;
-      let weekName = cols[5] || 'Week 1';
-      let projectsRaw = cols[6];
-      let revenueRaw = cols[7];
-      let upsellsRaw = cols[8];
-      let ratingRaw = cols[9];
-      let followupsRaw = cols[10];
-      let repeatRaw = cols[11];
-      let notes = cols[12] || '';
+      const getCol = (idx: number, def = '') => (idx >= 0 && idx < cols.length ? cols[idx] : def);
+
+      const recId = getCol(colMap.recordId >= 0 ? colMap.recordId : 0);
+      const nameOrId = getCol(colMap.name >= 0 ? colMap.name : 1) || cols[0];
+      const userId = getCol(colMap.userId >= 0 ? colMap.userId : 2);
+      const csvTeam = getCol(colMap.team);
+      const csvProfile = getCol(colMap.profile);
+      const month = getCol(colMap.month >= 0 ? colMap.month : 3, 'September');
+      const year = Number(getCol(colMap.year >= 0 ? colMap.year : 4)) || 2026;
+      const weekName = getCol(colMap.week >= 0 ? colMap.week : 5, 'Week 1');
+      const projectsRaw = getCol(colMap.projects);
+      const revenueRaw = getCol(colMap.revenue);
+      const upsellsRaw = getCol(colMap.upsells);
+      const ratingRaw = getCol(colMap.rating);
+      const followupsRaw = getCol(colMap.followups);
+      const repeatRaw = getCol(colMap.repeat);
+      const notes = getCol(colMap.notes);
 
       // Find user
       const matchedUser = users.find(
@@ -1689,6 +1970,18 @@ export class DataService {
       const followups = sanitizeNumber(followupsRaw);
       const repeat = sanitizeNumber(repeatRaw);
 
+      const metrics: Record<string, number> = {
+        projectClosed: projects,
+        revenueGenerated: revenue,
+        upsells,
+        clientRating: rating,
+        followupsCompleted: followups,
+        repeatClients: repeat,
+      };
+      for (const { kpi, idx } of customKpiCols) {
+        metrics[kpi.key] = sanitizeNumber(getCol(idx));
+      }
+
       const finalId = recId && recId.startsWith('rec_') ? recId : `rec_imp_${Date.now()}_${i}`;
 
       if (existingIds.has(finalId)) {
@@ -1696,10 +1989,23 @@ export class DataService {
       }
       existingIds.add(finalId);
 
+      const effectiveTeamId = resolveUserTeamId(
+        csvTeam ? { team: csvTeam, teamId: csvTeam } : matchedUser,
+        resolvedTeams
+      );
+      const matchedTeamObj = resolvedTeams.find((t) => t.id === effectiveTeamId);
+      const effectiveTeamName =
+        csvTeam || matchedTeamObj?.name || resolveUserTeam(matchedUser, resolvedTeams);
+      const effectiveProfile = (csvProfile || matchedUser.profileCode || '').toUpperCase() || undefined;
+
       validRecords.push({
         id: finalId,
         userId: matchedUser.uid,
         userName: matchedUser.name,
+        teamId: effectiveTeamId,
+        teamName: effectiveTeamName,
+        department: matchedUser.department || effectiveTeamName,
+        profileCode: effectiveProfile,
         periodId,
         month,
         year,
@@ -1710,6 +2016,7 @@ export class DataService {
         clientRating: rating,
         followupsCompleted: followups,
         repeatClients: repeat,
+        metrics,
         notes,
         submittedBy: 'csv_import',
         createdAt: new Date().toISOString(),

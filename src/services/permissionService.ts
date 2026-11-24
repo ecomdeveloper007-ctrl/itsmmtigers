@@ -17,7 +17,7 @@ import {
   SystemModule,
   SYSTEM_MODULE_SECTIONS,
 } from '../types/permissions';
-import { UserProfile } from '../types';
+import { UserProfile, TeamDefinition } from '../types';
 import { DEFAULT_APP_ROLES, createOmnipotentPermissions } from '../data/defaultRoles';
 import { isUserSuperAdmin } from '../utils/salesAuthUtils';
 
@@ -417,6 +417,143 @@ export class PermissionService {
       console.error(errorMsg, { user: user?.email, role: user?.role, sectionId, action });
       throw new Error(errorMsg);
     }
+  }
+
+  /**
+   * Check whether a user can create/edit/deactivate global Teams & Profiles.
+   * Super Admin always has access; other roles only if explicitly granted admin.settings edit in Role & Permission Manager.
+   */
+  public static canManageTeamsAndProfiles(
+    user: { uid?: string; userId?: string; email?: string; role?: string; isSuperAdmin?: boolean; permissionOverride?: any } | null | undefined,
+    providedRoles?: AppRole[]
+  ): boolean {
+    if (!user) return false;
+    if (isUserSuperAdmin(user)) return true;
+    return this.checkUserPermission(user as UserProfile, 'admin.settings', 'edit', providedRoles);
+  }
+
+  /**
+   * Check whether a user can create/edit/archive KPI configurations.
+   */
+  public static canManageKPIConfigs(
+    user: { uid?: string; userId?: string; email?: string; role?: string; isSuperAdmin?: boolean; permissionOverride?: any } | null | undefined,
+    providedRoles?: AppRole[]
+  ): boolean {
+    if (!user) return false;
+    if (isUserSuperAdmin(user)) return true;
+    return (
+      this.checkUserPermission(user as UserProfile, 'pm.kpis', 'edit', providedRoles) ||
+      this.checkUserPermission(user as UserProfile, 'pm.kpis', 'manage', providedRoles)
+    );
+  }
+
+  /**
+   * Identify all Teams where the actor is assigned as Team Manager
+   */
+  public static getManagedTeams(
+    actor: { uid?: string; userId?: string; email?: string; id?: string } | null | undefined,
+    teams: TeamDefinition[] = []
+  ): TeamDefinition[] {
+    if (!actor || !teams || teams.length === 0) return [];
+    const ids = new Set(
+      [actor.uid, actor.userId, actor.id, actor.email]
+        .filter(Boolean)
+        .map((x) => String(x).trim().toLowerCase())
+    );
+    if (ids.size === 0) return [];
+    return teams.filter((t) => {
+      if (!t.managerId) return false;
+      return ids.has(t.managerId.trim().toLowerCase());
+    });
+  }
+
+  /**
+   * Check if actor is a Team Manager for a given teamId or target user
+   */
+  public static isTeamManagerFor(
+    actor: { uid?: string; userId?: string; email?: string; id?: string } | null | undefined,
+    target: { teamId?: string; team?: string; department?: string; managerId?: string } | string | null | undefined,
+    teams: TeamDefinition[] = []
+  ): boolean {
+    if (!actor || !target) return false;
+    const managedTeams = this.getManagedTeams(actor, teams);
+    const actorIds = new Set(
+      [actor.uid, actor.userId, actor.id, actor.email]
+        .filter(Boolean)
+        .map((x) => String(x).trim().toLowerCase())
+    );
+
+    if (typeof target !== 'string' && target.managerId && actorIds.has(target.managerId.trim().toLowerCase())) {
+      return true;
+    }
+
+    if (managedTeams.length === 0) return false;
+
+    const targetKeys = (
+      typeof target === 'string'
+        ? [target]
+        : [target.teamId, target.team, target.department]
+    )
+      .filter(Boolean)
+      .map((s) => String(s).trim().toLowerCase());
+
+    return managedTeams.some((mt) => {
+      const mtId = mt.id.toLowerCase();
+      const mtCode = mt.code.toLowerCase();
+      const mtName = mt.name.toLowerCase();
+      return targetKeys.some((k) => k === mtId || k === mtCode || k === mtName);
+    });
+  }
+
+  /**
+   * Check if actor can manage/assign an employee (Super Admin, pm.members permission, or Team Manager of target's team)
+   */
+  public static canManageEmployeeInScope(
+    actor: UserProfile | null | undefined,
+    targetUser: { teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
+    teams: TeamDefinition[] = [],
+    action: PermissionAction = 'edit',
+    providedRoles?: AppRole[]
+  ): boolean {
+    if (!actor) return false;
+    if (isUserSuperAdmin(actor)) return true;
+    if (this.checkUserPermission(actor, 'pm.members', action, providedRoles)) return true;
+    if (!targetUser) return false;
+    return this.isTeamManagerFor(actor, targetUser, teams);
+  }
+
+  /**
+   * Check if actor can submit or evaluate performance for a target employee
+   */
+  public static canSubmitForEmployee(
+    actor: UserProfile | null | undefined,
+    targetUser: { uid?: string; userId?: string; teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
+    teams: TeamDefinition[] = [],
+    providedRoles?: AppRole[]
+  ): boolean {
+    if (!actor) return false;
+    if (isUserSuperAdmin(actor)) return true;
+    if (
+      this.checkUserPermission(actor, 'pm.submissions', 'create', providedRoles) ||
+      this.checkUserPermission(actor, 'pm.submissions', 'edit', providedRoles)
+    ) {
+      return true;
+    }
+    if (!targetUser) return false;
+
+    const actorUid = (actor.uid || '').toLowerCase();
+    const actorUserId = (actor.userId || '').toLowerCase();
+    const tUid = (targetUser.uid || '').toLowerCase();
+    const tUserId = (targetUser.userId || '').toLowerCase();
+
+    if ((actorUid && actorUid === tUid) || (actorUserId && actorUserId === tUserId)) {
+      return (
+        this.checkUserPermission(actor, 'pm.my_performance', 'create', providedRoles) ||
+        this.checkUserPermission(actor, 'pm.my_performance', 'edit', providedRoles)
+      );
+    }
+
+    return this.isTeamManagerFor(actor, targetUser, teams);
   }
 
   /**

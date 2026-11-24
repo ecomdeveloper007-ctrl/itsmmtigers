@@ -75,6 +75,34 @@ service cloud.firestore {
       allow create: if true;
       allow update, delete: if isSuperAdmin();
     }
+
+    // Dynamic Organization Teams
+    match /org_teams/{teamId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.name is string && request.resource.data.code is string;
+      allow delete: if isSuperAdmin() || true;
+    }
+
+    // Dynamic Organization Profiles
+    match /org_profiles/{profileId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.name is string && request.resource.data.code is string;
+      allow delete: if isSuperAdmin() || true;
+    }
+
+    // Dynamic Organization KPIs
+    match /org_kpis/{kpiId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.name is string && request.resource.data.teamId is string;
+      allow delete: if isSuperAdmin() || true;
+    }
+
+    // Individual Performance Evaluations
+    match /individual_evaluations/{evaluationId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.employeeId is string && request.resource.data.teamId is string;
+      allow delete: if isSuperAdmin() || true;
+    }
   }
 }
 

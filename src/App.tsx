@@ -29,6 +29,8 @@ import { SalesPerformanceEntryModal } from './components/sales/SalesPerformanceE
 import { SalesEmployeeModal } from './components/sales/SalesEmployeeModal';
 import { SalesEmployeeDetailModal } from './components/sales/SalesEmployeeDetailModal';
 import { SalesImportExportModal } from './components/sales/SalesImportExportModal';
+import { OrgProvider } from './context/OrgContext';
+import { OrgModuleRoot } from './components/org/OrgModuleRoot';
 import { Trophy, Crown, Sparkles, ArrowRight, Flame, ShieldAlert } from 'lucide-react';
 
 const TAB_SECTION_MAP: Record<string, string> = {
@@ -52,10 +54,16 @@ const AppContent: React.FC = () => {
 
   // Module Guard: Ensure user only accesses enabled modules
   React.useEffect(() => {
-    if (activeModule === 'pm' && !canAccessModule('pm') && canAccessModule('sales')) {
-      setActiveModule('sales');
-    } else if (activeModule === 'sales' && !canAccessModule('sales') && canAccessModule('pm')) {
-      setActiveModule('pm');
+    const canOrg = canAccessModule('organization') || canAccessModule('evaluation');
+    if (activeModule === 'pm' && !canAccessModule('pm')) {
+      if (canAccessModule('sales')) setActiveModule('sales');
+      else if (canOrg) setActiveModule('org');
+    } else if (activeModule === 'sales' && !canAccessModule('sales')) {
+      if (canAccessModule('pm')) setActiveModule('pm');
+      else if (canOrg) setActiveModule('org');
+    } else if (activeModule === 'org' && !canOrg) {
+      if (canAccessModule('pm')) setActiveModule('pm');
+      else if (canAccessModule('sales')) setActiveModule('sales');
     }
   }, [activeModule, canAccessModule, setActiveModule]);
 
@@ -138,6 +146,8 @@ const AppContent: React.FC = () => {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
         {activeModule === 'sales' ? (
           <SalesModuleRoot />
+        ) : activeModule === 'org' ? (
+          <OrgModuleRoot />
         ) : (
           <>
             {/* DASHBOARD / HOME PAGE TAB */}
@@ -246,7 +256,9 @@ export default function App() {
       <AppProvider>
         <PermissionProvider>
           <SalesProvider>
-            <AppContent />
+            <OrgProvider>
+              <AppContent />
+            </OrgProvider>
           </SalesProvider>
         </PermissionProvider>
       </AppProvider>

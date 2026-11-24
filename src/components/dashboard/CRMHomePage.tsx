@@ -33,33 +33,29 @@ import {
 export const CRMHomePage: React.FC = () => {
   const { currentUser, isAdmin, isTeamMember } = useAuth();
   const {
-    activeTab,
     setActiveTab,
     setActiveModule,
     openWinnerModal,
     openDataEntryModal,
     leaderboardData,
     selectedTeam,
+    teams,
     records,
     periods,
     settings,
     selectedMonth,
     selectedYear,
-    isPeriodLocked,
   } = useApp();
 
   const { canAccessModule, canAccessSection } = usePermissions();
   const { salesDashboardSummary, setSalesActiveTab, openSalesEntryModal, salesRecords } = useSales();
 
-  // Tab or view mode within home page (Executive Overview vs Detailed Analytics)
   const [analyticsViewExpanded, setAnalyticsViewExpanded] = useState<boolean>(true);
 
-  // 1. DYNAMICALLY RESOLVE LATEST AVAILABLE MONTH & YEAR (Requirement #9)
   const latestPeriodInfo = useMemo(() => {
     if (selectedMonth && selectedYear) {
       return { month: selectedMonth, year: selectedYear };
     }
-    // Inspect both PM records/periods and Sales records
     const pmLatest = getLatestMonthAndYear([...records, ...periods]);
     const salesLatest = getLatestMonthAndYear(salesRecords);
 
@@ -71,15 +67,17 @@ export const CRMHomePage: React.FC = () => {
     if (pmLatest) return pmLatest;
     if (salesLatest) return salesLatest;
 
-    // Fallback to active selection
     return { month: selectedMonth || 'September', year: selectedYear || 2026 };
   }, [records, periods, salesRecords, selectedMonth, selectedYear]);
 
-  // Top performers from existing leaderboard calculations
   const { winner, top3, rankings, averageScore: rawAverageScore, teamStats, revenueSummary } = leaderboardData;
-  const currentChampion = (winner && winner.weeksSubmitted > 0) ? winner : (top3.length > 0 && top3[0].weeksSubmitted > 0 ? top3[0] : undefined);
+  const currentChampion =
+    winner && winner.weeksSubmitted > 0
+      ? winner
+      : top3.length > 0 && top3[0].weeksSubmitted > 0
+      ? top3[0]
+      : undefined;
 
-  // Safely compute Team Average score from leaderboard calculations
   const averageScore = useMemo(() => {
     if (rawAverageScore !== undefined && rawAverageScore !== null && rawAverageScore !== '') {
       return rawAverageScore;
@@ -98,47 +96,68 @@ export const CRMHomePage: React.FC = () => {
     return '0.00';
   }, [rawAverageScore, teamStats, rankings]);
 
-  // Accurate project delivery and revenue stats for active cycle and division
+  const selectedTeamObj = useMemo(
+    () =>
+      teams.find(
+        (t) =>
+          t.id.toLowerCase() === selectedTeam.toLowerCase() ||
+          t.code.toLowerCase() === selectedTeam.toLowerCase()
+      ),
+    [teams, selectedTeam]
+  );
+
   const totalProjectsClosed = useMemo(() => {
     return teamStats?.totalProjects ?? 0;
   }, [teamStats]);
 
   const grossPmRevenue = useMemo(() => {
-    if (selectedTeam === 'it') {
+    if (selectedTeam === 'all') {
+      return revenueSummary?.totalGrossRevenue ?? revenueSummary?.grandTotal?.grossRevenue ?? teamStats?.totalRevenue ?? 0;
+    }
+    const dynamicGroup = revenueSummary?.dynamicTeams?.find(
+      (g) =>
+        g.team.toLowerCase() === selectedTeam.toLowerCase() ||
+        (selectedTeamObj && g.team.toLowerCase() === selectedTeamObj.code.toLowerCase())
+    );
+    if (dynamicGroup) return dynamicGroup.grossRevenue ?? 0;
+    if (selectedTeam.toLowerCase() === 'it') {
       return revenueSummary?.itTeam?.grossRevenue ?? revenueSummary?.itRevenue?.grossRevenue ?? teamStats?.totalRevenue ?? 0;
     }
-    if (selectedTeam === 'smm') {
+    if (selectedTeam.toLowerCase() === 'smm') {
       return revenueSummary?.smmTeam?.grossRevenue ?? revenueSummary?.smmRevenue?.grossRevenue ?? teamStats?.totalRevenue ?? 0;
     }
-    return revenueSummary?.totalGrossRevenue ?? revenueSummary?.grandTotal?.grossRevenue ?? teamStats?.totalRevenue ?? 0;
-  }, [selectedTeam, revenueSummary, teamStats]);
+    return teamStats?.totalRevenue ?? 0;
+  }, [selectedTeam, selectedTeamObj, revenueSummary, teamStats]);
 
   const netPmRevenue = useMemo(() => {
-    if (selectedTeam === 'it') {
+    if (selectedTeam === 'all') {
+      return revenueSummary?.totalNetRevenue ?? revenueSummary?.grandTotal?.finalNetRevenue ?? Math.round(grossPmRevenue * 0.8);
+    }
+    const dynamicGroup = revenueSummary?.dynamicTeams?.find(
+      (g) =>
+        g.team.toLowerCase() === selectedTeam.toLowerCase() ||
+        (selectedTeamObj && g.team.toLowerCase() === selectedTeamObj.code.toLowerCase())
+    );
+    if (dynamicGroup) return dynamicGroup.netRevenue ?? dynamicGroup.finalNetRevenue ?? Math.round(grossPmRevenue * 0.8);
+    if (selectedTeam.toLowerCase() === 'it') {
       return revenueSummary?.itTeam?.netRevenue ?? revenueSummary?.itRevenue?.finalNetRevenue ?? Math.round(grossPmRevenue * 0.8);
     }
-    if (selectedTeam === 'smm') {
+    if (selectedTeam.toLowerCase() === 'smm') {
       return revenueSummary?.smmTeam?.netRevenue ?? revenueSummary?.smmRevenue?.finalNetRevenue ?? Math.round(grossPmRevenue * 0.8);
     }
-    return revenueSummary?.totalNetRevenue ?? revenueSummary?.grandTotal?.finalNetRevenue ?? Math.round(grossPmRevenue * 0.8);
-  }, [selectedTeam, revenueSummary, grossPmRevenue]);
+    return Math.round(grossPmRevenue * 0.8);
+  }, [selectedTeam, selectedTeamObj, revenueSummary, grossPmRevenue]);
 
   const activeMembersCount = rankings.length;
-
-  // User display name
   const userName = currentUser?.name?.split(' ')[0] || currentUser?.name || 'Leader';
 
   return (
     <div className="space-y-8 animate-in fade-in duration-300">
-      {/* =========================================================================
-          1. CREATIVE HERO SECTION (Requirement #3)
-          Uses existing brand tokens: #8cc540, #101010, #f3f8ef, #e2ebd9
-         ========================================================================= */}
+      {/* 1. HERO SECTION */}
       <section
         id="crm-hero-section"
         className="relative rounded-3xl bg-gradient-to-br from-white via-[#f3f8ef] to-[#eef6e9] border border-[#e2ebd9] p-6 sm:p-8 lg:p-10 shadow-sm overflow-hidden"
       >
-        {/* Subtle abstract geometric accents using existing brand colors */}
         <div
           aria-hidden="true"
           className="absolute -top-24 -right-24 w-96 h-96 rounded-full bg-gradient-to-br from-[#8cc540]/15 to-transparent blur-2xl pointer-events-none"
@@ -155,43 +174,44 @@ export const CRMHomePage: React.FC = () => {
         </div>
 
         <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-          {/* Left Column: Greeting and Key Value Proposition */}
           <div className="lg:col-span-8 space-y-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-[#8cc540]/20 text-[#3a5818] border border-[#8cc540]/40">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#555555] font-semibold">
+              <span className="inline-flex items-center gap-1.5 font-black text-[#3a5818]">
                 <Sparkles className="w-3.5 h-3.5 text-[#598327]" />
-                Performance & Team Recognition CRM
+                Performance &amp; Team Recognition CRM
               </span>
-
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-white/80 text-[#555555] border border-[#e2ebd9]">
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 font-bold">
                 <Calendar className="w-3.5 h-3.5 text-[#598327]" />
                 {latestPeriodInfo.month} {latestPeriodInfo.year}
               </span>
-
               {currentUser?.role && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-[#101010] text-white">
-                  <UserCheck className="w-3 h-3 text-[#8cc540]" />
-                  {currentUser.role.replace(/_/g, ' ')}
-                </span>
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-bold text-[#101010] capitalize">
+                    <UserCheck className="w-3.5 h-3.5 text-[#598327]" />
+                    {currentUser.role.replace(/_/g, ' ')}
+                  </span>
+                </>
               )}
             </div>
 
             <div>
               <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-[#101010] tracking-tight">
-                Welcome Back, {userName} 👋
+                Welcome Back, {userName}
               </h1>
               <p className="mt-2 text-sm sm:text-base text-[#555555] max-w-2xl font-medium leading-relaxed">
                 Track your team&apos;s performance, recognize achievements, and drive growth with live KPI benchmarks and weighted champion rewards.
               </p>
             </div>
 
-            {/* Quick Action Shortcuts */}
             <div className="flex flex-wrap items-center gap-3 pt-2">
               {canAccessSection('pm.leaderboard') && (
                 <button
+                  type="button"
                   id="hero-btn-view-leaderboard"
                   onClick={() => setActiveTab('leaderboard')}
-                  className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-md shadow-[#8cc540]/25 flex items-center gap-2 cursor-pointer transition-all transform hover:scale-[1.02] active:scale-[0.98]"
+                  className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-md shadow-[#8cc540]/25 flex items-center gap-2 cursor-pointer transition-all whitespace-nowrap shrink-0"
                 >
                   <Trophy className="w-4 h-4 text-[#101010]" />
                   <span>View Full Leaderboard</span>
@@ -201,9 +221,10 @@ export const CRMHomePage: React.FC = () => {
 
               {isTeamMember && (
                 <button
+                  type="button"
                   id="hero-btn-submit-performance"
                   onClick={() => openDataEntryModal()}
-                  className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#101010] hover:bg-[#252525] text-white shadow-md shadow-[#101010]/20 flex items-center gap-2 cursor-pointer transition-all transform hover:scale-[1.02] active:scale-[0.98]"
+                  className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#101010] hover:bg-[#252525] text-white shadow-md shadow-[#101010]/20 flex items-center gap-2 cursor-pointer transition-all whitespace-nowrap shrink-0"
                 >
                   <PlusCircle className="w-4 h-4 text-[#8cc540]" />
                   <span>Submit My Performance</span>
@@ -212,9 +233,10 @@ export const CRMHomePage: React.FC = () => {
 
               {canAccessModule('sales') && (
                 <button
+                  type="button"
                   id="hero-btn-sales-record"
                   onClick={() => openSalesEntryModal()}
-                  className="px-4 py-2.5 rounded-xl text-xs font-bold bg-white text-[#101010] border border-[#e2ebd9] hover:border-[#8cc540] hover:bg-[#f3f8ef] flex items-center gap-2 cursor-pointer transition-all shadow-xs transform hover:scale-[1.02] active:scale-[0.98]"
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold bg-white text-[#101010] border border-[#e2ebd9] hover:border-[#8cc540] hover:bg-[#f3f8ef] flex items-center gap-2 cursor-pointer transition-all shadow-xs whitespace-nowrap shrink-0"
                 >
                   <TrendingUp className="w-4 h-4 text-[#598327]" />
                   <span>+ Sales Record</span>
@@ -223,9 +245,10 @@ export const CRMHomePage: React.FC = () => {
 
               {isAdmin && (
                 <button
+                  type="button"
                   id="hero-btn-announce-winner"
                   onClick={() => openWinnerModal('pm')}
-                  className="px-4 py-2.5 rounded-xl text-xs font-bold bg-white text-[#3d591d] border border-[#8cc540]/40 hover:bg-[#8cc540]/10 flex items-center gap-2 cursor-pointer transition-all shadow-xs transform hover:scale-[1.02] active:scale-[0.98]"
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold bg-white text-[#3d591d] border border-[#8cc540]/40 hover:bg-[#8cc540]/10 flex items-center gap-2 cursor-pointer transition-all shadow-xs whitespace-nowrap shrink-0"
                 >
                   <Crown className="w-4 h-4 text-amber-500" />
                   <span>Announce Winner</span>
@@ -243,19 +266,17 @@ export const CRMHomePage: React.FC = () => {
                     <Zap className="w-4 h-4 text-[#74a831]" />
                   </div>
                   <div>
-                    <h3 className="text-xs font-black text-[#101010]">Active Rhythm</h3>
+                    <h3 className="text-xs font-black text-[#101010]">Active Cycle</h3>
                     <p className="text-[11px] text-[#666666]">
                       {latestPeriodInfo.month} {latestPeriodInfo.year}
                     </p>
                   </div>
                 </div>
-                <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-[#8cc540]/15 text-[#3a5818] border border-[#8cc540]/30">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#8cc540] animate-pulse" />
-                  Live Sync
+                <span className="text-[10px] font-black text-[#3a5818] uppercase tracking-wider">
+                  Live Data
                 </span>
               </div>
 
-              {/* Reigning Champion Spotlight Teaser */}
               {currentChampion ? (
                 <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[#f3f8ef] border border-[#8cc540]/30">
                   <div className="relative">
@@ -266,6 +287,7 @@ export const CRMHomePage: React.FC = () => {
                       }
                       alt={currentChampion.userName}
                       className="w-11 h-11 rounded-xl object-cover ring-2 ring-[#8cc540] shadow-sm"
+                      referrerPolicy="no-referrer"
                     />
                     <span className="absolute -top-1.5 -right-1.5 text-xs">👑</span>
                   </div>
@@ -277,7 +299,7 @@ export const CRMHomePage: React.FC = () => {
                     <div className="font-bold text-xs text-[#101010] truncate">
                       {currentChampion.userName}
                     </div>
-                    <div className="text-[11px] text-[#666666] font-medium">
+                    <div className="text-[11px] text-[#666666] font-medium tabular-nums">
                       {currentChampion.finalScoreDisplay} / 100
                     </div>
                   </div>
@@ -288,8 +310,7 @@ export const CRMHomePage: React.FC = () => {
                 </div>
               )}
 
-              {/* Fast stats row */}
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-2 pt-1 tabular-nums">
                 <div className="p-2 rounded-xl bg-white border border-[#e4ece0] text-center">
                   <div className="text-[10px] text-[#777777] font-semibold">Active Roster</div>
                   <div className="text-sm font-black text-[#101010] mt-0.5">{activeMembersCount} Members</div>
@@ -307,10 +328,7 @@ export const CRMHomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* =========================================================================
-          2. PERFORMANCE SNAPSHOT (Requirement #5)
-          Uses existing data & calculations dynamically
-         ========================================================================= */}
+      {/* 2. PERFORMANCE SNAPSHOT */}
       <section id="crm-performance-snapshot" className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -330,7 +348,6 @@ export const CRMHomePage: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {/* Card 1: Active Period */}
           <div className="p-5 rounded-2xl bg-white border border-[#e4ece0] shadow-xs hover:border-[#8cc540]/60 transition-all">
             <div className="flex items-center justify-between text-xs text-[#777777] font-semibold">
               <span>Operational Period</span>
@@ -345,36 +362,35 @@ export const CRMHomePage: React.FC = () => {
             </div>
           </div>
 
-          {/* Card 2: Project Delivery Velocity */}
           <div className="p-5 rounded-2xl bg-white border border-[#e4ece0] shadow-xs hover:border-[#8cc540]/60 transition-all">
             <div className="flex items-center justify-between text-xs text-[#777777] font-semibold">
               <span>Projects Completed</span>
               <Briefcase className="w-4 h-4 text-[#598327]" />
             </div>
-            <div className="text-xl font-black text-[#101010] mt-2">
+            <div className="text-xl font-black text-[#101010] mt-2 tabular-nums">
               {totalProjectsClosed} Deliveries
             </div>
-            <div className="text-xs text-[#666666] font-medium mt-1">
+            <div className="text-xs text-[#666666] font-medium mt-1 tabular-nums">
               Gross: {settings.currencySymbol || '$'}
               {grossPmRevenue.toLocaleString()}
               {netPmRevenue > 0 && (
                 <span className="text-[#436320] font-bold ml-1.5">
-                  (Net: {settings.currencySymbol || '$'}{netPmRevenue.toLocaleString()})
+                  (Net: {settings.currencySymbol || '$'}
+                  {netPmRevenue.toLocaleString()})
                 </span>
               )}
             </div>
           </div>
 
-          {/* Card 3: Sales Performance Snapshot */}
           <div className="p-5 rounded-2xl bg-white border border-[#e4ece0] shadow-xs hover:border-[#8cc540]/60 transition-all">
             <div className="flex items-center justify-between text-xs text-[#777777] font-semibold">
               <span>Sales Pipeline</span>
               <TrendingUp className="w-4 h-4 text-[#598327]" />
             </div>
-            <div className="text-xl font-black text-[#101010] mt-2">
+            <div className="text-xl font-black text-[#101010] mt-2 tabular-nums">
               ₹{(salesDashboardSummary?.totalOrderValue ?? 0).toLocaleString()}
             </div>
-            <div className="text-xs text-[#436320] font-bold mt-1 flex items-center justify-between">
+            <div className="text-xs text-[#436320] font-bold mt-1 flex items-center justify-between tabular-nums">
               <span>Conv: {salesDashboardSummary?.overallConversionRate?.toFixed(1) ?? '0.0'}%</span>
               <span className="text-[#888888] font-normal">
                 {salesDashboardSummary?.totalConversions ?? 0} Won Deals
@@ -384,10 +400,7 @@ export const CRMHomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* =========================================================================
-          3. MAIN MODULE CARDS (Requirement #4)
-          Sales Division & Project Management Division with Live Summaries
-         ========================================================================= */}
+      {/* 3. MAIN MODULE CARDS */}
       <section id="crm-main-modules" className="space-y-4">
         <div>
           <h2 className="text-lg font-black text-[#101010] tracking-tight flex items-center gap-2">
@@ -407,7 +420,7 @@ export const CRMHomePage: React.FC = () => {
                 <div className="w-12 h-12 rounded-2xl bg-[#f3f8ef] border border-[#8cc540]/40 flex items-center justify-center text-[#598327] group-hover:scale-105 transition-transform">
                   <TrendingUp className="w-6 h-6 text-[#74a831]" />
                 </div>
-                <span className="px-3 py-1 rounded-full text-xs font-black bg-[#f3f8ef] text-[#3a5818] border border-[#8cc540]/30">
+                <span className="text-xs font-black text-[#3a5818] uppercase tracking-wider">
                   Sales Module
                 </span>
               </div>
@@ -417,12 +430,11 @@ export const CRMHomePage: React.FC = () => {
                   Sales Performance Division
                 </h3>
                 <p className="text-xs text-[#666666] mt-1 leading-relaxed">
-                  Track client reachouts, qualified conversions, follow-up benchmarks, and profile-based order values across IT &amp; SMM sales representatives.
+                  Track client reachouts, qualified conversions, follow-up benchmarks, and profile-based order values across sales representatives.
                 </p>
               </div>
 
-              {/* Performance summary data */}
-              <div className="p-4 rounded-2xl bg-[#f5f5f5] border border-[#e4ece0] grid grid-cols-3 gap-3 text-center">
+              <div className="p-4 rounded-2xl bg-[#f5f5f5] border border-[#e4ece0] grid grid-cols-3 gap-3 text-center tabular-nums">
                 <div>
                   <div className="text-[10px] font-bold text-[#777777] uppercase">Total Revenue</div>
                   <div className="text-sm font-black text-[#101010] mt-0.5">
@@ -445,17 +457,18 @@ export const CRMHomePage: React.FC = () => {
             </div>
 
             <div className="pt-6 border-t border-[#f0f4ec] mt-6 flex items-center justify-between">
-              <span className="text-xs text-[#666666] font-medium">
+              <span className="text-xs text-[#666666] font-medium tabular-nums">
                 {salesDashboardSummary?.totalEmployees ?? 0} Sales Team Members
               </span>
 
               {canAccessModule('sales') ? (
                 <button
+                  type="button"
                   onClick={() => {
                     setActiveModule('sales');
                     setSalesActiveTab('sales-dashboard');
                   }}
-                  className="px-4 py-2 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-md shadow-[#8cc540]/25 flex items-center gap-1.5 cursor-pointer transition-all"
+                  className="px-4 py-2 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-md shadow-[#8cc540]/25 flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap shrink-0"
                 >
                   <span>Open Sales Dashboard</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -476,7 +489,7 @@ export const CRMHomePage: React.FC = () => {
                 <div className="w-12 h-12 rounded-2xl bg-[#f3f8ef] border border-[#8cc540]/40 flex items-center justify-center text-[#598327] group-hover:scale-105 transition-transform">
                   <Briefcase className="w-6 h-6 text-[#74a831]" />
                 </div>
-                <span className="px-3 py-1 rounded-full text-xs font-black bg-[#8cc540]/15 text-[#3a5818] border border-[#8cc540]/30">
+                <span className="text-xs font-black text-[#3a5818] uppercase tracking-wider">
                   Project Management
                 </span>
               </div>
@@ -486,12 +499,11 @@ export const CRMHomePage: React.FC = () => {
                   Project Management Division
                 </h3>
                 <p className="text-xs text-[#666666] mt-1 leading-relaxed">
-                  Monitor sprint delivery velocity, weighted project closures, client satisfaction ratings, and 20% platform fee revenue breakdowns for IT &amp; SMM engineers.
+                  Monitor delivery velocity, weighted project closures, client satisfaction ratings, and team KPI revenue breakdowns across active departments.
                 </p>
               </div>
 
-              {/* Performance summary data */}
-              <div className="p-4 rounded-2xl bg-[#f3f8ef] border border-[#8cc540]/30 grid grid-cols-2 gap-3 text-center">
+              <div className="p-4 rounded-2xl bg-[#f3f8ef] border border-[#8cc540]/30 grid grid-cols-2 gap-3 text-center tabular-nums">
                 <div>
                   <div className="text-[10px] font-bold text-[#598327] uppercase">Projects Closed</div>
                   <div className="text-sm font-black text-[#101010] mt-0.5">
@@ -501,27 +513,28 @@ export const CRMHomePage: React.FC = () => {
                 <div>
                   <div className="text-[10px] font-bold text-[#598327] uppercase">Net Revenue</div>
                   <div className="text-sm font-black text-[#101010] mt-0.5">
-                    {settings.currencySymbol || '$'}{netPmRevenue.toLocaleString()}
+                    {settings.currencySymbol || '$'}
+                    {netPmRevenue.toLocaleString()}
                   </div>
                 </div>
               </div>
             </div>
 
             <div className="pt-6 border-t border-[#f0f4ec] mt-6 flex items-center justify-between">
-              <span className="text-xs text-[#666666] font-medium">
+              <span className="text-xs text-[#666666] font-medium tabular-nums">
                 {activeMembersCount} Active Contributors
               </span>
 
               <button
+                type="button"
                 onClick={() => {
                   setActiveModule('pm');
                   setActiveTab('dashboard');
                   setAnalyticsViewExpanded(true);
-                  // Scroll smoothly to detailed section
                   const el = document.getElementById('division-deep-dive-section');
                   if (el) el.scrollIntoView({ behavior: 'smooth' });
                 }}
-                className="px-4 py-2 rounded-xl text-xs font-black bg-[#101010] hover:bg-[#252525] text-white shadow-md shadow-[#101010]/20 flex items-center gap-1.5 cursor-pointer transition-all"
+                className="px-4 py-2 rounded-xl text-xs font-black bg-[#101010] hover:bg-[#252525] text-white shadow-md shadow-[#101010]/20 flex items-center gap-1.5 cursor-pointer transition-all whitespace-nowrap shrink-0"
               >
                 <span>Open PM Dashboard</span>
                 <ChevronRight className="w-3.5 h-3.5 text-[#8cc540]" />
@@ -531,11 +544,8 @@ export const CRMHomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* =========================================================================
-          4. TEAM RECOGNITION & LEADERBOARD PREVIEW (Requirements #6 & #7)
-         ========================================================================= */}
+      {/* 4. TEAM RECOGNITION & LEADERBOARD PREVIEW */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Team Recognition / Reigning Champion Spotlight (Requirement #6) */}
         <div className="lg:col-span-6 space-y-3">
           <div className="flex items-center justify-between">
             <div>
@@ -550,10 +560,11 @@ export const CRMHomePage: React.FC = () => {
 
             {isAdmin && (
               <button
+                type="button"
                 onClick={() => openWinnerModal('pm')}
-                className="px-3 py-1.5 rounded-lg text-xs font-bold text-[#3d591d] bg-[#f3f8ef] hover:bg-[#8cc540]/20 border border-[#8cc540]/30 transition-all cursor-pointer"
+                className="px-3 py-1.5 rounded-lg text-xs font-bold text-[#3d591d] bg-[#f3f8ef] hover:bg-[#8cc540]/20 border border-[#8cc540]/30 transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
-                🏆 Celebrate
+                Celebrate
               </button>
             )}
           </div>
@@ -569,6 +580,7 @@ export const CRMHomePage: React.FC = () => {
                     }
                     alt={currentChampion.userName}
                     className="w-24 h-24 rounded-2xl object-cover ring-4 ring-[#8cc540] shadow-xl"
+                    referrerPolicy="no-referrer"
                   />
                   <span className="absolute -top-3 -right-2 px-2 py-0.5 rounded-full text-[10px] font-black bg-[#8cc540] text-[#101010] shadow uppercase flex items-center gap-1">
                     <Crown className="w-3 h-3 fill-[#101010]" />
@@ -585,18 +597,16 @@ export const CRMHomePage: React.FC = () => {
                     {currentChampion.userName}
                   </h3>
                   <p className="text-xs text-[#666666] font-medium">
-                    {currentChampion.department || 'Tiger Performer'} • {latestPeriodInfo.month} {latestPeriodInfo.year}
+                    {currentChampion.teamName || currentChampion.department || 'Performer'} · {latestPeriodInfo.month}{' '}
+                    {latestPeriodInfo.year}
                   </p>
-                  <div className="pt-2">
-                    <span className="inline-block px-3 py-1 rounded-full text-xs font-black bg-[#8cc540]/15 text-[#3a5818] border border-[#8cc540]/40">
-                      {currentChampion.performanceBand || 'High Performance Leader'}
-                    </span>
+                  <div className="pt-1 text-xs font-black text-[#3a5818]">
+                    {currentChampion.performanceBand || 'High Performance Leader'}
                   </div>
                 </div>
               </div>
 
-              {/* Champion KPI breakdown */}
-              <div className="grid grid-cols-3 gap-3 p-3.5 rounded-2xl bg-[#f5f5f5] border border-[#e4ece0] text-center">
+              <div className="grid grid-cols-3 gap-3 p-3.5 rounded-2xl bg-[#f5f5f5] border border-[#e4ece0] text-center tabular-nums">
                 <div>
                   <div className="text-[10px] font-bold text-[#777777] uppercase">Final Score</div>
                   <div className="text-base sm:text-lg font-black text-[#101010] mt-0.5">
@@ -625,7 +635,8 @@ export const CRMHomePage: React.FC = () => {
                   <span>Weighted Scoring Verified</span>
                 </div>
                 <button
-                  onClick={openWinnerModal}
+                  type="button"
+                  onClick={() => openWinnerModal('pm')}
                   className="font-bold text-[#101010] hover:text-[#598327] flex items-center gap-1 cursor-pointer transition-colors"
                 >
                   <span>Podium Details</span>
@@ -644,7 +655,7 @@ export const CRMHomePage: React.FC = () => {
           )}
         </div>
 
-        {/* Right: Compact Leaderboard Preview (Requirement #7) */}
+        {/* Right: Compact Leaderboard Preview */}
         <div className="lg:col-span-6 space-y-3">
           <div className="flex items-center justify-between">
             <div>
@@ -659,8 +670,9 @@ export const CRMHomePage: React.FC = () => {
 
             {canAccessSection('pm.leaderboard') && (
               <button
+                type="button"
                 onClick={() => setActiveTab('leaderboard')}
-                className="px-3 py-1.5 rounded-lg text-xs font-black text-[#101010] bg-[#8cc540] hover:bg-[#7db734] transition-all cursor-pointer flex items-center gap-1 shadow-xs"
+                className="px-3 py-1.5 rounded-lg text-xs font-black text-[#101010] bg-[#8cc540] hover:bg-[#7db734] transition-all cursor-pointer flex items-center gap-1 shadow-xs whitespace-nowrap shrink-0"
               >
                 <span>Full Board</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -685,7 +697,7 @@ export const CRMHomePage: React.FC = () => {
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <span className="text-base font-black w-6 text-center text-[#101010]">
+                        <span className="text-base font-black w-6 text-center text-[#101010] tabular-nums">
                           {rankIcons[idx] || `${idx + 1}`}
                         </span>
 
@@ -696,6 +708,7 @@ export const CRMHomePage: React.FC = () => {
                           }
                           alt={member.userName}
                           className="w-10 h-10 rounded-xl object-cover ring-1 ring-[#e2ebd9]"
+                          referrerPolicy="no-referrer"
                         />
 
                         <div className="min-w-0">
@@ -703,12 +716,12 @@ export const CRMHomePage: React.FC = () => {
                             {member.userName}
                           </div>
                           <div className="text-[11px] text-[#666666] truncate">
-                            {member.department || member.performanceBand}
+                            {member.teamName || member.department || member.performanceBand}
                           </div>
                         </div>
                       </div>
 
-                      <div className="text-right pl-3 shrink-0">
+                      <div className="text-right pl-3 shrink-0 tabular-nums">
                         <div className="text-sm font-black text-[#101010]">
                           {member.finalScoreDisplay}
                         </div>
@@ -723,6 +736,7 @@ export const CRMHomePage: React.FC = () => {
 
                 {canAccessSection('pm.leaderboard') && (
                   <button
+                    type="button"
                     onClick={() => setActiveTab('leaderboard')}
                     className="w-full mt-2 py-2.5 rounded-xl border border-dashed border-[#8cc540]/50 text-xs font-bold text-[#436320] hover:bg-[#f3f8ef] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                   >
@@ -736,8 +750,9 @@ export const CRMHomePage: React.FC = () => {
                 <p>No leaderboard rankings recorded for this period yet.</p>
                 {isTeamMember && (
                   <button
+                    type="button"
                     onClick={() => openDataEntryModal()}
-                    className="px-3 py-1.5 rounded-lg bg-[#8cc540] text-[#101010] font-bold text-xs"
+                    className="px-3 py-1.5 rounded-lg bg-[#8cc540] text-[#101010] font-bold text-xs cursor-pointer"
                   >
                     Submit Performance
                   </button>
@@ -748,22 +763,18 @@ export const CRMHomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* =========================================================================
-          DETAILED DIVISION ANALYTICS (Preserving Full Existing Functionality)
-         ========================================================================= */}
+      {/* DETAILED DIVISION ANALYTICS */}
       <section id="division-deep-dive-section" className="space-y-6 pt-4 border-t border-[#e2ebd9]">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#8cc540]/15 text-[#3a5818] border border-[#8cc540]/40 text-xs font-black uppercase tracking-wider">
+            <div className="inline-flex items-center gap-1.5 text-xs font-black text-[#3a5818] uppercase tracking-wider">
               <BarChart3 className="w-3.5 h-3.5 text-[#74a831]" />
-              Detailed Division Analytics
+              <span>Detailed Division Analytics</span>
             </div>
             <h2 className="text-xl sm:text-2xl font-black text-[#101010] mt-1 tracking-tight">
-              {selectedTeam === 'it'
-                ? '💻 IT Team Scorecards & Analytics'
-                : selectedTeam === 'smm'
-                ? '📱 SMM Team Scorecards & Analytics'
-                : '🌟 All Divisions Unified Analytics'}
+              {selectedTeamObj
+                ? `${selectedTeamObj.name} Scorecards & Analytics`
+                : 'All Divisions Unified Analytics'}
             </h2>
             <p className="text-xs text-[#666666]">
               Interactive filters, KPI benchmarks, profile-wise revenue splits, and comprehensive tables
@@ -771,8 +782,9 @@ export const CRMHomePage: React.FC = () => {
           </div>
 
           <button
+            type="button"
             onClick={() => setAnalyticsViewExpanded(!analyticsViewExpanded)}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white text-[#101010] border border-[#e2ebd9] hover:border-[#8cc540] transition-colors cursor-pointer self-start sm:self-auto flex items-center gap-1.5 shadow-xs"
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white text-[#101010] border border-[#e2ebd9] hover:border-[#8cc540] transition-colors cursor-pointer self-start sm:self-auto flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
           >
             <span>{analyticsViewExpanded ? 'Collapse Analytics' : 'Expand Analytics'}</span>
             <ChevronRight
@@ -783,31 +795,21 @@ export const CRMHomePage: React.FC = () => {
 
         {analyticsViewExpanded && (
           <div className="space-y-8 animate-in fade-in duration-200">
-            {/* Team Division Selector Bar (IT Team / SMM Team / All Teams) */}
             <TeamDashboardSwitcher />
 
-            {/* If in All Teams view, render comparative battleground overview */}
             {selectedTeam === 'all' && <TeamComparisonCard />}
 
-            {/* KPI Summary Cards for selected division */}
             <KPISummaryCards />
 
-            {/* Profile-Wise Revenue and -20% Platform Fee Audit */}
             <ProfileRevenueAnalysisCard />
 
-            {/* Performance Analytics Charts for selected division */}
             <PerformanceCharts />
 
-            {/* Comprehensive Leaderboard Table */}
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-lg font-bold text-[#101010] tracking-tight">
-                    {selectedTeam === 'it'
-                      ? '💻 IT Team Member Rankings'
-                      : selectedTeam === 'smm'
-                      ? '📱 SMM Team Member Rankings'
-                      : '🌟 All Team Member Rankings'}
+                    {selectedTeamObj ? `${selectedTeamObj.name} Rankings` : 'All Team Member Rankings'}
                   </h3>
                   <p className="text-xs text-[#666666]">
                     Comprehensive division leaderboard with multi-tier tie-breakers

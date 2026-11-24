@@ -7,21 +7,19 @@ import {
   FileText,
   Printer,
   Download,
-  Trophy,
-  Crown,
-  Medal,
-  DollarSign,
-  Briefcase,
-  TrendingUp,
-  Star,
-  Users,
-  Repeat,
-  CheckCircle,
-  TrendingDown,
   Layers,
 } from 'lucide-react';
 import { DataService } from '../../services/dataService';
-import { ALL_PROFILES, ProfileCode } from '../../types';
+import { ALL_PROFILES, KPIScoreBreakdown } from '../../types';
+
+const LEGACY_KEYS = new Set([
+  'projectClosed',
+  'revenueGenerated',
+  'upsells',
+  'clientRating',
+  'followupsCompleted',
+  'repeatClients',
+]);
 
 export const MonthlyReportView: React.FC = () => {
   const { allUsers } = useAuth();
@@ -33,12 +31,14 @@ export const MonthlyReportView: React.FC = () => {
     settings,
     records,
     kpis,
+    teams,
+    profiles,
     addToast,
-    selectedTeam,
   } = useApp();
-  const { winner, top3, rankings, teamStats, revenueSummary } = leaderboardData;
+  const { winner, rankings, teamStats, revenueSummary } = leaderboardData;
 
   const sym = settings.currencySymbol || '$';
+  const activeTeams = teams.filter((t) => t.isActive !== false);
 
   const handlePrint = () => {
     window.print();
@@ -69,6 +69,25 @@ export const MonthlyReportView: React.FC = () => {
     }
   };
 
+  const dynamicGroups = revenueSummary?.dynamicTeams || [
+    ...(revenueSummary?.itTeam ? [revenueSummary.itTeam] : []),
+    ...(revenueSummary?.smmTeam ? [revenueSummary.smmTeam] : []),
+  ];
+
+  const visibleGroups = dynamicGroups.filter((g) => {
+    const teamDef = activeTeams.find(
+      (t) => t.code.toLowerCase() === g.team.toLowerCase() || t.id.toLowerCase() === g.team.toLowerCase()
+    );
+    return Boolean(teamDef) || (g.grossRevenue ?? 0) > 0 || (g.memberCount ?? 0) > 0;
+  });
+
+  const grandMembers =
+    revenueSummary?.grandTotal?.memberCount ??
+    visibleGroups.reduce((sum, g) => sum + (g.activeMembers ?? g.memberCount ?? 0), 0);
+  const grandProjects =
+    revenueSummary?.grandTotal?.projectCount ??
+    visibleGroups.reduce((sum, g) => sum + (g.totalProjects ?? g.projectCount ?? 0), 0);
+
   return (
     <div className="space-y-6">
       {/* Action Header */}
@@ -78,29 +97,34 @@ export const MonthlyReportView: React.FC = () => {
             <span className="p-2 rounded-xl bg-[#8cc540]/20 text-[#436320] border border-[#8cc540]/40">
               <FileText className="w-5 h-5" />
             </span>
-            <h2 className="text-lg font-black text-[#101010]">Monthly Rewards & Recognition Report</h2>
+            <h2 className="text-lg font-black text-[#101010]">Monthly Rewards &amp; Recognition Report</h2>
           </div>
           <p className="text-xs text-[#666666] mt-1 font-medium">
-            Official Performance & Winner Audit Document for <strong className="text-[#101010]">{selectedMonth} {selectedYear}</strong>
+            Official Performance &amp; Winner Audit Document for{' '}
+            <strong className="text-[#101010]">
+              {selectedMonth} {selectedYear}
+            </strong>
           </p>
         </div>
 
         <div className="flex items-center gap-3">
           {hasPermission('pm.reports', 'export') && (
             <button
+              type="button"
               onClick={handleExportCSV}
-              className="px-3.5 py-2 rounded-xl text-xs font-black bg-[#f5f5f5] hover:bg-[#eaeaea] text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-3.5 py-2 rounded-xl text-xs font-black bg-[#f5f5f5] hover:bg-[#eaeaea] text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Download className="w-4 h-4 text-[#436320]" />
-              Export CSV Data
+              <span>Export CSV Data</span>
             </button>
           )}
           <button
+            type="button"
             onClick={handlePrint}
-            className="px-4 py-2 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db438] text-[#101010] flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+            className="px-4 py-2 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db438] text-[#101010] flex items-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap shrink-0"
           >
             <Printer className="w-4 h-4" />
-            Print Report / PDF
+            <span>Print Report / PDF</span>
           </button>
         </div>
       </div>
@@ -117,10 +141,10 @@ export const MonthlyReportView: React.FC = () => {
             </div>
             <div>
               <h1 className="text-xl sm:text-2xl font-black tracking-wider uppercase text-[#101010]">
-                IT SMM TIGERS
+                {settings.applicationName || 'IT SMM TIGERS'}
               </h1>
               <p className="text-xs font-black text-[#436320] uppercase tracking-widest print:text-black">
-                Monthly Performance, Rewards & Recognition Report
+                Monthly Performance, Rewards &amp; Recognition Report
               </p>
             </div>
           </div>
@@ -133,7 +157,7 @@ export const MonthlyReportView: React.FC = () => {
               Generated: <strong className="text-[#101010] print:text-black">{new Date().toLocaleDateString()}</strong>
             </p>
             <p className="text-[#436320] print:text-green-700 font-bold mt-0.5">
-              Status: Verified & Audited
+              Status: Verified &amp; Audited
             </p>
           </div>
         </div>
@@ -150,6 +174,7 @@ export const MonthlyReportView: React.FC = () => {
                   }
                   alt={winner.userName}
                   className="w-full h-full rounded-xl object-cover"
+                  referrerPolicy="no-referrer"
                 />
               </div>
 
@@ -160,13 +185,14 @@ export const MonthlyReportView: React.FC = () => {
                 <h2 className="text-2xl sm:text-3xl font-black text-[#101010] mt-1">
                   {winner.userName}
                 </h2>
-                <p className="text-xs text-[#666666] print:text-gray-600 font-medium">
-                  {winner.weeksSubmitted} week(s) evaluated • Overall Achievement: {winner.achievementPercentage.toFixed(1)}%
+                <p className="text-xs text-[#666666] print:text-gray-600 font-medium tabular-nums">
+                  {winner.teamName || winner.team} · {winner.profileCode || 'PR'} Profile · {winner.weeksSubmitted} week(s) evaluated · Overall Achievement:{' '}
+                  {winner.achievementPercentage.toFixed(1)}%
                 </p>
               </div>
             </div>
 
-            <div className="text-center sm:text-right px-6 py-3 rounded-xl bg-white print:bg-gray-100 border border-[#e2ebd9] print:border-gray-300 shadow-sm">
+            <div className="text-center sm:text-right px-6 py-3 rounded-xl bg-white print:bg-gray-100 border border-[#e2ebd9] print:border-gray-300 shadow-sm tabular-nums">
               <span className="text-[11px] font-black text-[#555555] uppercase tracking-wider block">
                 Final Score
               </span>
@@ -186,25 +212,28 @@ export const MonthlyReportView: React.FC = () => {
           const feeAmount = revenueSummary?.totalPlatformFee ?? revenueSummary?.grandTotal?.platformFeeAmount ?? Math.round(grossRev * 0.2);
           const netRev = revenueSummary?.totalNetRevenue ?? revenueSummary?.grandTotal?.finalNetRevenue ?? Math.round(grossRev * 0.8);
           return (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-center tabular-nums">
               <div className="p-3.5 rounded-xl bg-[#f8faf6] print:bg-gray-100 border border-[#e2ebd9] print:border-gray-300">
                 <span className="text-[10px] text-[#666666] print:text-gray-600 uppercase font-black">Gross Revenue</span>
                 <p className="text-base sm:text-lg font-black text-[#101010]">
-                  {sym}{(grossRev || 0).toLocaleString()}
+                  {sym}
+                  {(grossRev || 0).toLocaleString()}
                 </p>
                 <span className="text-[9px] text-[#888888] font-medium">Before Fee</span>
               </div>
               <div className="p-3.5 rounded-xl bg-rose-50 print:bg-red-50 border border-rose-200 print:border-red-300">
                 <span className="text-[10px] text-rose-800 print:text-red-700 uppercase font-black">Platform Fee (-20%)</span>
                 <p className="text-base sm:text-lg font-black text-rose-700 print:text-red-600">
-                  -{sym}{(feeAmount || 0).toLocaleString()}
+                  -{sym}
+                  {(feeAmount || 0).toLocaleString()}
                 </p>
                 <span className="text-[9px] text-rose-600 font-medium">20% Deduction</span>
               </div>
               <div className="p-3.5 rounded-xl bg-[#f3f8ef] print:bg-emerald-50 border-2 border-[#8cc540] print:border-emerald-700">
                 <span className="text-[10px] text-[#436320] print:text-emerald-800 uppercase font-black">Month-End Net</span>
                 <p className="text-base sm:text-lg font-black text-[#436320] print:text-emerald-700">
-                  {sym}{(netRev || 0).toLocaleString()}
+                  {sym}
+                  {(netRev || 0).toLocaleString()}
                 </p>
                 <span className="text-[9px] text-[#436320] font-black">Final Settlement</span>
               </div>
@@ -232,7 +261,7 @@ export const MonthlyReportView: React.FC = () => {
         {/* Profile-Wise Month-End Revenue Breakdown Audit Table */}
         {revenueSummary && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2">
                 <Layers className="w-4 h-4 text-[#436320] print:text-black" />
                 <h3 className="text-sm font-black text-[#101010] print:text-black uppercase tracking-wider">
@@ -258,138 +287,107 @@ export const MonthlyReportView: React.FC = () => {
                     <th className="py-2.5 px-4 text-right font-black">Month-End Net ({sym})</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#e2ebd9] print:divide-gray-300">
-                  {/* IT Profiles: PR, WR, HW */}
-                  {(['PR', 'WR', 'HW'] as const).map((pCode) => {
-                    const item = revenueSummary.profiles?.[pCode] || revenueSummary.profileBreakdown?.[pCode] || {
-                      memberCount: 0,
-                      projectCount: 0,
-                      grossRevenue: 0,
-                      platformFee: 0,
-                      netRevenue: 0,
-                    };
-                    const info = ALL_PROFILES[pCode] || { title: `${pCode} Profile` };
-                    return (
-                      <tr key={pCode} className="hover:bg-[#f8faf6] print:hover:bg-transparent">
-                        <td className="py-2 px-4 text-blue-700 print:text-blue-700 font-black">IT Team</td>
-                        <td className="py-2 px-4 font-black">
-                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 print:bg-blue-100 print:text-blue-800 border border-blue-200">
-                            {pCode}
-                          </span>
-                        </td>
-                        <td className="py-2 px-4 text-[#101010] print:text-black font-semibold">{info?.title || `${pCode} Profile`}</td>
-                        <td className="py-2 px-4 text-center text-[#555555] font-bold">{item.memberCount ?? 0}</td>
-                        <td className="py-2 px-4 text-center text-[#555555] font-bold">{item.projectCount ?? 0}</td>
-                        <td className="py-2 px-4 text-right text-[#101010] font-bold">
-                          {sym}{(item.grossRevenue ?? 0).toLocaleString()}
-                        </td>
-                        <td className="py-2 px-4 text-right text-rose-700 font-bold">
-                          -{sym}{(item.platformFee ?? 0).toLocaleString()}
-                        </td>
-                        <td className="py-2 px-4 text-right text-[#436320] font-black">
-                          {sym}{(item.netRevenue ?? 0).toLocaleString()}
-                        </td>
-                      </tr>
+                <tbody className="divide-y divide-[#e2ebd9] print:divide-gray-300 tabular-nums">
+                  {visibleGroups.map((group) => {
+                    const teamDef = activeTeams.find(
+                      (t) => t.code.toLowerCase() === group.team.toLowerCase() || t.id.toLowerCase() === group.team.toLowerCase()
                     );
-                  })}
-                  {/* IT Subtotal */}
-                  <tr className="bg-[#f8faf6] print:bg-gray-100 font-black border-t border-b border-[#e2ebd9] print:border-gray-400">
-                    <td colSpan={3} className="py-2 px-4 text-[#101010] uppercase text-[11px]">
-                      💻 Subtotal — IT Division (PR + WR + HW)
-                    </td>
-                    <td className="py-2 px-4 text-center text-[#101010]">
-                      {revenueSummary.itTeam?.activeMembers ?? revenueSummary.itRevenue?.memberCount ?? 0}
-                    </td>
-                    <td className="py-2 px-4 text-center text-[#101010]">
-                      {revenueSummary.itTeam?.totalProjects ?? revenueSummary.itRevenue?.projectCount ?? 0}
-                    </td>
-                    <td className="py-2 px-4 text-right text-[#101010] font-black">
-                      {sym}{(revenueSummary.itTeam?.grossRevenue ?? revenueSummary.itRevenue?.grossRevenue ?? 0).toLocaleString()}
-                    </td>
-                    <td className="py-2 px-4 text-right text-rose-700 font-black">
-                      -{sym}{(revenueSummary.itTeam?.platformFee ?? revenueSummary.itRevenue?.platformFeeAmount ?? 0).toLocaleString()}
-                    </td>
-                    <td className="py-2 px-4 text-right text-[#436320] font-black text-sm">
-                      {sym}{(revenueSummary.itTeam?.netRevenue ?? revenueSummary.itRevenue?.finalNetRevenue ?? 0).toLocaleString()}
-                    </td>
-                  </tr>
+                    const isIT = group.team.toUpperCase() === 'IT';
+                    const isSMM = group.team.toUpperCase() === 'SMM';
+                    const teamTextCls = isIT ? 'text-blue-700' : isSMM ? 'text-purple-700' : 'text-emerald-700';
+                    const badgeCls = isIT
+                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                      : isSMM
+                      ? 'bg-purple-50 text-purple-800 border-purple-200'
+                      : 'bg-emerald-50 text-emerald-800 border-emerald-200';
+                    const groupProfiles = group.profiles || [];
+                    const codesLabel = groupProfiles.map((p) => p.profileCode).join(' + ');
 
-                  {/* SMM Profiles: RR, DR */}
-                  {(['RR', 'DR'] as const).map((pCode) => {
-                    const item = revenueSummary.profiles?.[pCode] || revenueSummary.profileBreakdown?.[pCode] || {
-                      memberCount: 0,
-                      projectCount: 0,
-                      grossRevenue: 0,
-                      platformFee: 0,
-                      netRevenue: 0,
-                    };
-                    const info = ALL_PROFILES[pCode] || { title: `${pCode} Profile` };
                     return (
-                      <tr key={pCode} className="hover:bg-[#f8faf6] print:hover:bg-transparent">
-                        <td className="py-2 px-4 text-purple-700 print:text-purple-700 font-black">SMM Team</td>
-                        <td className="py-2 px-4 font-black">
-                          <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-800 print:bg-purple-100 print:text-purple-800 border border-purple-200">
-                            {pCode}
-                          </span>
-                        </td>
-                        <td className="py-2 px-4 text-[#101010] print:text-black font-semibold">{info?.title || `${pCode} Profile`}</td>
-                        <td className="py-2 px-4 text-center text-[#555555] font-bold">{item.memberCount ?? 0}</td>
-                        <td className="py-2 px-4 text-center text-[#555555] font-bold">{item.projectCount ?? 0}</td>
-                        <td className="py-2 px-4 text-right text-[#101010] font-bold">
-                          {sym}{(item.grossRevenue ?? 0).toLocaleString()}
-                        </td>
-                        <td className="py-2 px-4 text-right text-rose-700 font-bold">
-                          -{sym}{(item.platformFee ?? 0).toLocaleString()}
-                        </td>
-                        <td className="py-2 px-4 text-right text-[#436320] font-black">
-                          {sym}{(item.netRevenue ?? 0).toLocaleString()}
-                        </td>
-                      </tr>
+                      <React.Fragment key={group.team}>
+                        {groupProfiles.map((item) => {
+                          const pCode = item.profileCode;
+                          const profDef = profiles.find((p) => p.code.toUpperCase() === pCode.toUpperCase());
+                          const legacyInfo = ALL_PROFILES[pCode];
+                          return (
+                            <tr key={`${group.team}_${pCode}`} className="hover:bg-[#f8faf6] print:hover:bg-transparent">
+                              <td className={`py-2 px-4 font-black ${teamTextCls}`}>
+                                {teamDef?.name || group.teamName}
+                              </td>
+                              <td className="py-2 px-4 font-black">
+                                <span className={`px-2 py-0.5 rounded border ${badgeCls}`}>{pCode}</span>
+                              </td>
+                              <td className="py-2 px-4 text-[#101010] print:text-black font-semibold">
+                                {profDef?.fullName || profDef?.name || legacyInfo?.title || `${pCode} Profile`}
+                              </td>
+                              <td className="py-2 px-4 text-center text-[#555555] font-bold">
+                                {item.memberCount ?? 0}
+                              </td>
+                              <td className="py-2 px-4 text-center text-[#555555] font-bold">
+                                {item.projectCount ?? 0}
+                              </td>
+                              <td className="py-2 px-4 text-right text-[#101010] font-bold">
+                                {sym}
+                                {(item.grossRevenue ?? 0).toLocaleString()}
+                              </td>
+                              <td className="py-2 px-4 text-right text-rose-700 font-bold">
+                                -{sym}
+                                {(item.platformFee ?? item.platformFeeAmount ?? 0).toLocaleString()}
+                              </td>
+                              <td className="py-2 px-4 text-right text-[#436320] font-black">
+                                {sym}
+                                {(item.netRevenue ?? item.finalNetRevenue ?? 0).toLocaleString()}
+                              </td>
+                            </tr>
+                          );
+                        })}
+
+                        <tr className="bg-[#f8faf6] print:bg-gray-100 font-black border-t border-b border-[#e2ebd9] print:border-gray-400">
+                          <td colSpan={3} className="py-2 px-4 text-[#101010] uppercase text-[11px]">
+                            Subtotal — {teamDef?.name || group.teamName}
+                            {codesLabel ? ` (${codesLabel})` : ''}
+                          </td>
+                          <td className="py-2 px-4 text-center text-[#101010]">
+                            {group.activeMembers ?? group.memberCount ?? 0}
+                          </td>
+                          <td className="py-2 px-4 text-center text-[#101010]">
+                            {group.totalProjects ?? group.projectCount ?? 0}
+                          </td>
+                          <td className="py-2 px-4 text-right text-[#101010] font-black">
+                            {sym}
+                            {(group.grossRevenue ?? 0).toLocaleString()}
+                          </td>
+                          <td className="py-2 px-4 text-right text-rose-700 font-black">
+                            -{sym}
+                            {(group.platformFee ?? group.platformFeeAmount ?? 0).toLocaleString()}
+                          </td>
+                          <td className="py-2 px-4 text-right text-[#436320] font-black text-sm">
+                            {sym}
+                            {(group.netRevenue ?? group.finalNetRevenue ?? 0).toLocaleString()}
+                          </td>
+                        </tr>
+                      </React.Fragment>
                     );
                   })}
-                  {/* SMM Subtotal */}
-                  <tr className="bg-[#f8faf6] print:bg-gray-100 font-black border-t border-b border-[#e2ebd9] print:border-gray-400">
-                    <td colSpan={3} className="py-2 px-4 text-[#101010] uppercase text-[11px]">
-                      📱 Subtotal — SMM Division (RR + DR)
-                    </td>
-                    <td className="py-2 px-4 text-center text-[#101010]">
-                      {revenueSummary.smmTeam?.activeMembers ?? revenueSummary.smmRevenue?.memberCount ?? 0}
-                    </td>
-                    <td className="py-2 px-4 text-center text-[#101010]">
-                      {revenueSummary.smmTeam?.totalProjects ?? revenueSummary.smmRevenue?.projectCount ?? 0}
-                    </td>
-                    <td className="py-2 px-4 text-right text-[#101010] font-black">
-                      {sym}{(revenueSummary.smmTeam?.grossRevenue ?? revenueSummary.smmRevenue?.grossRevenue ?? 0).toLocaleString()}
-                    </td>
-                    <td className="py-2 px-4 text-right text-rose-700 font-black">
-                      -{sym}{(revenueSummary.smmTeam?.platformFee ?? revenueSummary.smmRevenue?.platformFeeAmount ?? 0).toLocaleString()}
-                    </td>
-                    <td className="py-2 px-4 text-right text-[#436320] font-black text-sm">
-                      {sym}{(revenueSummary.smmTeam?.netRevenue ?? revenueSummary.smmRevenue?.finalNetRevenue ?? 0).toLocaleString()}
-                    </td>
-                  </tr>
 
                   {/* Grand Total All Teams */}
                   <tr className="bg-[#f3f8ef] print:bg-gray-200 font-black text-sm border-t-2 border-[#8cc540] print:border-black">
                     <td colSpan={3} className="py-3 px-4 text-[#101010] uppercase">
-                      🌟 Grand Total — All Teams (IT + SMM)
+                      Grand Total — All Teams ({activeTeams.map((t) => t.code).join(' + ')})
                     </td>
-                    <td className="py-3 px-4 text-center text-[#101010]">
-                      {(revenueSummary.itTeam?.activeMembers ?? revenueSummary.itRevenue?.memberCount ?? 0) +
-                        (revenueSummary.smmTeam?.activeMembers ?? revenueSummary.smmRevenue?.memberCount ?? 0)}
-                    </td>
-                    <td className="py-3 px-4 text-center text-[#101010]">
-                      {(revenueSummary.itTeam?.totalProjects ?? revenueSummary.itRevenue?.projectCount ?? 0) +
-                        (revenueSummary.smmTeam?.totalProjects ?? revenueSummary.smmRevenue?.projectCount ?? 0)}
-                    </td>
+                    <td className="py-3 px-4 text-center text-[#101010]">{grandMembers}</td>
+                    <td className="py-3 px-4 text-center text-[#101010]">{grandProjects}</td>
                     <td className="py-3 px-4 text-right text-[#101010] font-black">
-                      {sym}{(revenueSummary.totalGrossRevenue ?? revenueSummary.grandTotal?.grossRevenue ?? 0).toLocaleString()}
+                      {sym}
+                      {(revenueSummary.totalGrossRevenue ?? revenueSummary.grandTotal?.grossRevenue ?? 0).toLocaleString()}
                     </td>
                     <td className="py-3 px-4 text-right text-rose-700 font-black">
-                      -{sym}{(revenueSummary.totalPlatformFee ?? revenueSummary.grandTotal?.platformFeeAmount ?? 0).toLocaleString()}
+                      -{sym}
+                      {(revenueSummary.totalPlatformFee ?? revenueSummary.grandTotal?.platformFeeAmount ?? 0).toLocaleString()}
                     </td>
                     <td className="py-3 px-4 text-right text-[#436320] text-base font-black">
-                      {sym}{(revenueSummary.totalNetRevenue ?? revenueSummary.grandTotal?.finalNetRevenue ?? 0).toLocaleString()}
+                      {sym}
+                      {(revenueSummary.totalNetRevenue ?? revenueSummary.grandTotal?.finalNetRevenue ?? 0).toLocaleString()}
                     </td>
                   </tr>
                 </tbody>
@@ -401,7 +399,7 @@ export const MonthlyReportView: React.FC = () => {
         {/* Official Rankings Table */}
         <div className="space-y-3">
           <h3 className="text-sm font-black text-[#101010] print:text-black uppercase tracking-wider">
-            Complete Team Standings & Scores
+            Complete Team Standings &amp; Scores
           </h3>
 
           <div className="rounded-2xl border border-[#e2ebd9] print:border-black overflow-hidden">
@@ -423,36 +421,54 @@ export const MonthlyReportView: React.FC = () => {
                   <th className="py-3 px-3">Band</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#e2ebd9] print:divide-gray-300">
+              <tbody className="divide-y divide-[#e2ebd9] print:divide-gray-300 tabular-nums">
                 {rankings.map((m) => {
                   const gross = m.revenueGenerated ?? 0;
                   const net = Math.round(gross * 0.8);
+                  const customKpis = (Object.values(m.breakdown || {}) as KPIScoreBreakdown[]).filter(
+                    (b) => b.kpiKey && !LEGACY_KEYS.has(b.kpiKey)
+                  );
+                  const isITProf = ['PR', 'WR', 'HW'].includes(m.profileCode || '');
+                  const isSMMProf = ['RR', 'DR'].includes(m.profileCode || '');
+
                   return (
                     <tr key={m.userId} className={m.rank === 1 ? 'bg-[#f3f8ef] font-bold' : 'hover:bg-[#f8faf6]'}>
                       <td className="py-3 px-3 font-black">
                         {m.rank === 1 ? '🥇 #1' : m.rank === 2 ? '🥈 #2' : m.rank === 3 ? '🥉 #3' : `#${m.rank}`}
                       </td>
                       <td className="py-3 px-3 font-bold text-[#101010]">
-                        {m.userName}
+                        <div>{m.userName}</div>
+                        <div className="text-[10px] text-[#666666] font-normal">
+                          {m.teamName || m.department || m.team}
+                        </div>
+                        {customKpis.length > 0 && (
+                          <div className="text-[10px] text-[#436320] font-semibold">
+                            {customKpis.map((ck) => `${ck.kpiName}: ${ck.actual}`).join(' · ')}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-2">
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase ${
-                          ['PR', 'WR', 'HW'].includes(m.profileCode || '')
-                            ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                            : 'bg-purple-50 text-purple-800 border border-purple-200'
-                        }`}>
-                          {m.profileCode || (m.team === 'IT' ? 'PR' : 'RR')}
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase ${
+                            isITProf
+                              ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                              : isSMMProf
+                              ? 'bg-purple-50 text-purple-800 border border-purple-200'
+                              : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          }`}
+                        >
+                          {m.profileCode || 'PR'}
                         </span>
                       </td>
-                      <td className="py-3 px-3 font-black text-[#101010]">
-                        {m.finalScoreDisplay}
-                      </td>
+                      <td className="py-3 px-3 font-black text-[#101010]">{m.finalScoreDisplay}</td>
                       <td className="py-3 px-3 font-bold text-[#436320]">{m.achievementPercentage.toFixed(1)}%</td>
                       <td className="py-3 px-3 text-right text-[#101010] font-semibold">
-                        {sym}{gross.toLocaleString()}
+                        {sym}
+                        {gross.toLocaleString()}
                       </td>
                       <td className="py-3 px-3 text-right text-[#436320] font-black">
-                        {sym}{net.toLocaleString()}
+                        {sym}
+                        {net.toLocaleString()}
                       </td>
                       <td className="py-3 px-3 text-center font-semibold">{m.projectClosed}</td>
                       <td className="py-3 px-3 text-center font-semibold">{m.upsells}</td>
@@ -475,13 +491,13 @@ export const MonthlyReportView: React.FC = () => {
           <div>
             <p className="font-bold text-[#101010] print:text-black">Prepared By:</p>
             <p className="mt-6 border-t border-[#e2ebd9] print:border-black pt-1 font-medium">
-              IT SMM Tigers Automated Scoring Engine
+              {settings.applicationName || 'IT SMM Tigers'} Automated Scoring Engine
             </p>
           </div>
           <div className="text-right">
-            <p className="font-bold text-[#101010] print:text-black">Authorized & Approved:</p>
+            <p className="font-bold text-[#101010] print:text-black">Authorized &amp; Approved:</p>
             <p className="mt-6 border-t border-[#e2ebd9] print:border-black pt-1 font-medium">
-              Leadership & Operations Command
+              Leadership &amp; Operations Command
             </p>
           </div>
         </div>
@@ -489,4 +505,3 @@ export const MonthlyReportView: React.FC = () => {
     </div>
   );
 };
-

@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useSales } from '../../context/SalesContext';
-import { SalesEmployee, SalesProfileCode, SalesDepartment, SALES_PROFILES_META } from '../../types/sales';
-import { X, UserPlus, CheckCircle2, User, Mail, Calendar, Building, Sparkles, Trash2, Check } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { SalesEmployee, SalesProfileCode, SalesDepartment } from '../../types/sales';
+import { X, UserPlus, Trash2, Check } from 'lucide-react';
 
 const ALL_SALES_PROFILES: { code: SalesProfileCode; name: string; dept: SalesDepartment }[] = [
   { code: 'PR', name: 'PR - IT Solutions & Delivery', dept: 'IT' },
@@ -19,6 +20,26 @@ export const SalesEmployeeModal: React.FC = () => {
     saveSalesEmployee,
     deleteSalesEmployee,
   } = useSales();
+  const { teams, profiles } = useApp();
+
+  const availableProfiles = useMemo(() => {
+    const map = new Map<string, { code: SalesProfileCode; name: string; dept: SalesDepartment }>();
+    ALL_SALES_PROFILES.forEach((p) => map.set(p.code, p));
+    profiles
+      .filter((p) => p.isActive)
+      .forEach((p) => {
+        const matchedTeam = teams.find((t) => t.id === p.teamId || t.code === p.teamId || t.name === p.teamName);
+        const dept = matchedTeam?.code || p.teamName || (p.teamId ? p.teamId.toUpperCase() : 'IT');
+        if (!map.has(p.code)) {
+          map.set(p.code, {
+            code: p.code,
+            name: `${p.code} - ${p.fullName || p.name}`,
+            dept,
+          });
+        }
+      });
+    return Array.from(map.values());
+  }, [profiles, teams]);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -29,6 +50,8 @@ export const SalesEmployeeModal: React.FC = () => {
   const [avatarUrl, setAvatarUrl] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isConfirmDelete, setIsConfirmDelete] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
     if (editingSalesEmployee) {
@@ -52,6 +75,7 @@ export const SalesEmployeeModal: React.FC = () => {
       setAvatarUrl('');
     }
     setError('');
+    setIsConfirmDelete(false);
   }, [isSalesEmployeeModalOpen, editingSalesEmployee]);
 
   if (!isSalesEmployeeModalOpen) return null;
@@ -90,7 +114,9 @@ export const SalesEmployeeModal: React.FC = () => {
     setIsSubmitting(true);
     try {
       const primaryProfile = assignedProfiles[0];
-      const resolvedDept: SalesDepartment = ['PR', 'WR', 'HW'].includes(primaryProfile) ? 'IT' : 'SMM';
+      const matchedProf = availableProfiles.find((p) => p.code === primaryProfile);
+      const resolvedDept: SalesDepartment =
+        matchedProf?.dept || (['DR', 'RR'].includes(primaryProfile) ? 'SMM' : department || 'IT');
 
       const emp: SalesEmployee = {
         id: editingSalesEmployee?.id || `sales_emp_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
@@ -202,7 +228,7 @@ export const SalesEmployeeModal: React.FC = () => {
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-              {ALL_SALES_PROFILES.map((p) => {
+              {availableProfiles.map((p) => {
                 const isSelected = assignedProfiles.includes(p.code);
                 return (
                   <button
@@ -280,19 +306,45 @@ export const SalesEmployeeModal: React.FC = () => {
 
           <div className="flex-shrink-0 flex items-center justify-between gap-3 p-4 sm:p-5 border-t border-[#e2ebd9] bg-[#f8faf6] z-10">
             {editingSalesEmployee ? (
-              <button
-                type="button"
-                onClick={async () => {
-                  if (confirm(`Are you sure you want to delete ${editingSalesEmployee.name} from the Sales roster?`)) {
-                    await deleteSalesEmployee(editingSalesEmployee.id);
-                    closeSalesEmployeeModal();
-                  }
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-black text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Delete Member
-              </button>
+              !isConfirmDelete ? (
+                <button
+                  type="button"
+                  disabled={isDeleting || isSubmitting}
+                  onClick={() => setIsConfirmDelete(true)}
+                  className="px-4 py-2 rounded-xl text-xs font-black text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Member
+                </button>
+              ) : (
+                <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                  <span className="text-xs font-bold text-rose-700">Delete?</span>
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={async () => {
+                      setIsDeleting(true);
+                      try {
+                        await deleteSalesEmployee(editingSalesEmployee.id);
+                        closeSalesEmployeeModal();
+                      } finally {
+                        setIsDeleting(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-xs font-black bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {isDeleting ? 'Deleting...' : 'Yes'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={() => setIsConfirmDelete(false)}
+                    className="px-2 py-1 rounded-lg text-xs font-bold text-slate-600 hover:bg-slate-200/60 cursor-pointer"
+                  >
+                    No
+                  </button>
+                </div>
+              )
             ) : <div />}
 
             <div className="flex items-center gap-2">

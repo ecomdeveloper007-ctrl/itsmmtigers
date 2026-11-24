@@ -62,6 +62,16 @@ const MODULE_META: Record<SystemModule, { label: string; icon: React.FC<{ classN
     icon: TrendingUp,
     desc: 'Sales performance, daily reachouts, weekly metrics, targets, and rewards',
   },
+  organization: {
+    label: 'Organization Settings',
+    icon: Layers,
+    desc: 'Dynamic team/department management, profiles, KPI management, and team visibility',
+  },
+  evaluation: {
+    label: 'Performance Evaluation',
+    icon: CheckCircle2,
+    desc: 'Individual employee KPI evaluation submissions, approvals, and performance reports',
+  },
   admin: {
     label: 'Administration',
     icon: Settings,

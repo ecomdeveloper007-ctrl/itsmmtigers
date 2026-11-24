@@ -3,26 +3,72 @@ import { useApp } from '../../context/AppContext';
 import {
   DollarSign,
   TrendingDown,
-  Percent,
   Layers,
-  Cpu,
-  Globe,
-  Share2,
-  Users,
-  Briefcase,
   Sparkles,
-  ArrowRight,
-  ShieldCheck,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import { ProfileCode, IT_PROFILES, SMM_PROFILES, ALL_PROFILES } from '../../types';
+import { ALL_PROFILES } from '../../types';
+
+const TEAM_SECTION_STYLES: Record<
+  string,
+  {
+    badgeBox: string;
+    cardHover: string;
+    codePill: string;
+    barColor: string;
+    filterBtn: string;
+  }
+> = {
+  blue: {
+    badgeBox: 'bg-blue-50 text-blue-700 border-blue-200',
+    cardHover: 'hover:border-blue-300',
+    codePill: 'bg-blue-100 text-blue-800 border-blue-300',
+    barColor: 'bg-blue-600',
+    filterBtn: 'bg-blue-600 text-white shadow-sm',
+  },
+  purple: {
+    badgeBox: 'bg-purple-50 text-purple-700 border-purple-200',
+    cardHover: 'hover:border-purple-300',
+    codePill: 'bg-purple-100 text-purple-800 border-purple-300',
+    barColor: 'bg-purple-600',
+    filterBtn: 'bg-purple-600 text-white shadow-sm',
+  },
+  emerald: {
+    badgeBox: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    cardHover: 'hover:border-emerald-300',
+    codePill: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    barColor: 'bg-emerald-600',
+    filterBtn: 'bg-emerald-600 text-white shadow-sm',
+  },
+  amber: {
+    badgeBox: 'bg-amber-50 text-amber-700 border-amber-200',
+    cardHover: 'hover:border-amber-300',
+    codePill: 'bg-amber-100 text-amber-800 border-amber-300',
+    barColor: 'bg-amber-500',
+    filterBtn: 'bg-amber-600 text-white shadow-sm',
+  },
+  cyan: {
+    badgeBox: 'bg-cyan-50 text-cyan-700 border-cyan-200',
+    cardHover: 'hover:border-cyan-300',
+    codePill: 'bg-cyan-100 text-cyan-800 border-cyan-300',
+    barColor: 'bg-cyan-600',
+    filterBtn: 'bg-cyan-600 text-white shadow-sm',
+  },
+  rose: {
+    badgeBox: 'bg-rose-50 text-rose-700 border-rose-200',
+    cardHover: 'hover:border-rose-300',
+    codePill: 'bg-rose-100 text-rose-800 border-rose-300',
+    barColor: 'bg-rose-600',
+    filterBtn: 'bg-rose-600 text-white shadow-sm',
+  },
+};
 
 export const ProfileRevenueAnalysisCard: React.FC = () => {
-  const { leaderboardData, settings, selectedTeam } = useApp();
+  const { leaderboardData, settings, selectedTeam, teams, profiles } = useApp();
   const { revenueSummary, month, year, rankings } = leaderboardData;
 
-  const [activeFilter, setActiveFilter] = useState<'all' | 'it' | 'smm'>('all');
+  const [activeFilter, setActiveFilter] = useState<string>('all');
   const [showMemberDetails, setShowMemberDetails] = useState<boolean>(false);
 
   const sym = settings.currencySymbol || '$';
@@ -31,82 +77,98 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
     return null;
   }
 
-  // Active revenue context based on filter or selected team
-  const currentFilter = selectedTeam === 'it' ? 'it' : selectedTeam === 'smm' ? 'smm' : activeFilter;
+  const activeTeams = teams.filter((t) => t.isActive !== false);
+  const activeProfiles = profiles.filter((p) => p.isActive !== false);
+  const dynamicGroups = revenueSummary.dynamicTeams || [
+    ...(revenueSummary.itTeam ? [revenueSummary.itTeam] : []),
+    ...(revenueSummary.smmTeam ? [revenueSummary.smmTeam] : []),
+  ];
 
-  const itData = revenueSummary?.itTeam || revenueSummary?.itRevenue || {
-    grossRevenue: 0,
-    platformFee: 0,
-    netRevenue: 0,
-    activeMembers: 0,
-    totalProjects: 0,
-  };
-  const smmData = revenueSummary?.smmTeam || revenueSummary?.smmRevenue || {
-    grossRevenue: 0,
-    platformFee: 0,
-    netRevenue: 0,
-    activeMembers: 0,
-    totalProjects: 0,
-  };
+  // Active revenue context based on filter or selected team
+  const currentFilter = selectedTeam !== 'all' ? selectedTeam.toLowerCase() : activeFilter.toLowerCase();
+
+  const matchedTeamObj = activeTeams.find(
+    (t) => t.id.toLowerCase() === currentFilter || t.code.toLowerCase() === currentFilter
+  );
+
+  const matchedGroup =
+    currentFilter !== 'all'
+      ? dynamicGroups.find(
+          (g) =>
+            g.team.toLowerCase() === currentFilter ||
+            (matchedTeamObj && g.team.toLowerCase() === matchedTeamObj.code.toLowerCase())
+        )
+      : undefined;
 
   const displayGross =
-    currentFilter === 'it'
-      ? (itData.grossRevenue ?? 0)
-      : currentFilter === 'smm'
-      ? (smmData.grossRevenue ?? 0)
-      : (revenueSummary.totalGrossRevenue ?? revenueSummary.grandTotal?.grossRevenue ?? 0);
+    currentFilter === 'all'
+      ? revenueSummary.totalGrossRevenue ?? revenueSummary.grandTotal?.grossRevenue ?? 0
+      : matchedGroup?.grossRevenue ?? 0;
 
   const displayFee =
-    currentFilter === 'it'
-      ? (itData.platformFee ?? 0)
-      : currentFilter === 'smm'
-      ? (smmData.platformFee ?? 0)
-      : (revenueSummary.totalPlatformFee ?? revenueSummary.grandTotal?.platformFeeAmount ?? 0);
+    currentFilter === 'all'
+      ? revenueSummary.totalPlatformFee ?? revenueSummary.grandTotal?.platformFeeAmount ?? 0
+      : matchedGroup?.platformFee ?? matchedGroup?.platformFeeAmount ?? 0;
 
   const displayNet =
-    currentFilter === 'it'
-      ? (itData.netRevenue ?? 0)
-      : currentFilter === 'smm'
-      ? (smmData.netRevenue ?? 0)
-      : (revenueSummary.totalNetRevenue ?? revenueSummary.grandTotal?.finalNetRevenue ?? 0);
+    currentFilter === 'all'
+      ? revenueSummary.totalNetRevenue ?? revenueSummary.grandTotal?.finalNetRevenue ?? 0
+      : matchedGroup?.netRevenue ?? matchedGroup?.finalNetRevenue ?? 0;
 
   const displayTitle =
-    currentFilter === 'it'
-      ? 'IT Team (PR, WR, HW)'
-      : currentFilter === 'smm'
-      ? 'SMM Team (RR, DR)'
-      : 'Overall Organization (IT + SMM)';
+    currentFilter === 'all'
+      ? `Overall Organization (${activeTeams.map((t) => t.code).join(' + ')})`
+      : matchedTeamObj?.name || matchedGroup?.teamName || currentFilter.toUpperCase();
+
+  const visibleGroups = dynamicGroups.filter((group) => {
+    const teamDef = activeTeams.find(
+      (t) => t.code.toLowerCase() === group.team.toLowerCase() || t.id.toLowerCase() === group.team.toLowerCase()
+    );
+    if (!teamDef && activeTeams.length > 0 && group.grossRevenue === 0 && (group.memberCount ?? 0) === 0) {
+      return false;
+    }
+    if (currentFilter === 'all') return true;
+    return (
+      group.team.toLowerCase() === currentFilter ||
+      (matchedTeamObj && group.team.toLowerCase() === matchedTeamObj.code.toLowerCase())
+    );
+  });
+
+  // Collect all unique profile codes for Member Breakdown toggle
+  const allProfileCodes = Array.from(
+    new Set([
+      ...activeProfiles.map((p) => p.code.toUpperCase()),
+      ...(rankings || []).map((m) => (m.profileCode || '').toUpperCase()).filter(Boolean),
+    ])
+  );
 
   return (
     <div
       id="profile-wise-revenue-section"
       className="rounded-3xl bg-white border border-[#e2ebd9] p-6 sm:p-8 shadow-xl space-y-6 relative overflow-hidden"
     >
-      {/* Ambient background accent */}
-      <div className="absolute top-0 right-0 w-80 h-80 bg-[#8cc540]/10 rounded-full blur-3xl pointer-events-none -z-0"></div>
-
       {/* Header Bar */}
       <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-[#e2ebd9] pb-6">
         <div>
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#f3f8ef] text-[#436320] border border-[#8cc540]/30 text-xs font-black uppercase tracking-wider mb-2">
+          <div className="inline-flex items-center gap-2 text-xs font-black text-[#436320] uppercase tracking-wider mb-1.5">
             <Layers className="w-3.5 h-3.5 text-[#598327]" />
-            <span>Profile-Wise Revenue & Month-End Audit</span>
+            <span>Profile-Wise Revenue &amp; Month-End Audit</span>
           </div>
           <h2 className="text-xl sm:text-2xl font-black text-[#101010] tracking-tight">
             Month-End Final Revenue (-20% Platform Fee)
           </h2>
           <p className="text-xs text-[#666666] mt-0.5">
-            Profile breakdown for IT (PR, WR, HW) and SMM (RR, DR) with automated 20% platform charge deduction for {month} {year}
+            Profile breakdown across active divisions with automated 20% platform charge deduction for {month} {year}
           </p>
         </div>
 
         {/* Filter Switcher */}
         {selectedTeam === 'all' && (
-          <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-[#f5f5f5] border border-[#e2ebd9]">
+          <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-2xl bg-[#f5f5f5] border border-[#e2ebd9]">
             <button
               type="button"
               onClick={() => setActiveFilter('all')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 activeFilter === 'all'
                   ? 'bg-white text-[#101010] shadow-sm border border-[#e2ebd9]'
                   : 'text-[#666666] hover:text-[#101010]'
@@ -114,28 +176,28 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
             >
               Overall All Teams
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveFilter('it')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
-                activeFilter === 'it'
-                  ? 'bg-[#8cc540] text-[#101010] shadow-sm'
-                  : 'text-[#666666] hover:text-[#101010]'
-              }`}
-            >
-              💻 IT Profiles
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveFilter('smm')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
-                activeFilter === 'smm'
-                  ? 'bg-purple-600 text-white shadow-sm'
-                  : 'text-[#666666] hover:text-[#101010]'
-              }`}
-            >
-              📱 SMM Profiles
-            </button>
+            {activeTeams.map((team) => {
+              const tid = team.id.toLowerCase();
+              const isSelected = activeFilter.toLowerCase() === tid;
+              const paletteKey = team.color || (tid === 'smm' ? 'purple' : tid === 'it' ? 'blue' : 'emerald');
+              const style = TEAM_SECTION_STYLES[paletteKey] || TEAM_SECTION_STYLES.emerald;
+              return (
+                <button
+                  type="button"
+                  key={team.id}
+                  onClick={() => setActiveFilter(tid)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    isSelected
+                      ? tid === 'it'
+                        ? 'bg-[#8cc540] text-[#101010] shadow-sm'
+                        : style.filterBtn
+                      : 'text-[#666666] hover:text-[#101010]'
+                  }`}
+                >
+                  {team.name} Profiles
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -148,11 +210,12 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
             <span>Gross Revenue ({displayTitle})</span>
             <DollarSign className="w-4 h-4 text-[#598327]" />
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#101010] tracking-tight">
-            {sym}{displayGross.toLocaleString()}
+          <p className="text-2xl sm:text-3xl font-black text-[#101010] tracking-tight tabular-nums">
+            {sym}
+            {displayGross.toLocaleString()}
           </p>
           <p className="text-[11px] text-[#666666] font-medium">
-            Aggregate client contracts & project revenue before fee deduction
+            Aggregate client contracts &amp; project revenue before fee deduction
           </p>
         </div>
 
@@ -163,12 +226,11 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
               <TrendingDown className="w-4 h-4 text-rose-600" />
               Platform Charge (-20%)
             </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-200 text-rose-900">
-              Fixed 20% Fee
-            </span>
+            <span className="text-[10px] font-black text-rose-900">Fixed 20% Fee</span>
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-rose-600 tracking-tight">
-            -{sym}{displayFee.toLocaleString()}
+          <p className="text-2xl sm:text-3xl font-black text-rose-600 tracking-tight tabular-nums">
+            -{sym}
+            {displayFee.toLocaleString()}
           </p>
           <p className="text-[11px] text-rose-700/80 font-medium">
             20% operational and platform infrastructure charge automatically deducted
@@ -182,12 +244,11 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
               <Sparkles className="w-4 h-4 text-[#598327]" />
               Month-End Final Revenue (Net)
             </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-[#8cc540] text-[#101010]">
-              Take-Home / Net
-            </span>
+            <span className="text-[10px] font-black text-[#436320]">Take-Home / Net</span>
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#101010] tracking-tight">
-            {sym}{displayNet.toLocaleString()}
+          <p className="text-2xl sm:text-3xl font-black text-[#101010] tracking-tight tabular-nums">
+            {sym}
+            {displayNet.toLocaleString()}
           </p>
           <p className="text-[11px] text-[#436320] font-bold">
             Final settlement revenue = Gross - 20% Platform Fee
@@ -195,187 +256,136 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
         </div>
       </div>
 
-      {/* IT Team Profile-Wise Cards */}
-      {(currentFilter === 'all' || currentFilter === 'it') && (
-        <div className="space-y-3 pt-2 relative z-10">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <span className="w-7 h-7 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center font-black text-xs">
-                💻
-              </span>
-              <h3 className="text-base font-black text-[#101010] uppercase tracking-wide">
-                IT Team Profiles (PR, WR, HW)
-              </h3>
-              <span className="text-xs text-[#666666] font-medium">
-                Subtotal Gross: {sym}{(itData.grossRevenue ?? 0).toLocaleString()} | Fee (-20%): -{sym}{(itData.platformFee ?? 0).toLocaleString()} | Final Net: <strong className="text-[#436320] font-black">{sym}{(itData.netRevenue ?? 0).toLocaleString()}</strong>
-              </span>
-            </div>
-            <span className="text-xs font-mono font-bold text-[#555555]">
-              {itData.activeMembers ?? itData.memberCount ?? 0} Members • {itData.totalProjects ?? itData.projectCount ?? 0} Projects
-            </span>
-          </div>
+      {/* Team-by-Team Profile Cards */}
+      {visibleGroups.map((group) => {
+        const teamDef = activeTeams.find(
+          (t) => t.code.toLowerCase() === group.team.toLowerCase() || t.id.toLowerCase() === group.team.toLowerCase()
+        );
+        const tid = teamDef?.id.toLowerCase() || group.team.toLowerCase();
+        const paletteKey = teamDef?.color || (tid === 'smm' ? 'purple' : tid === 'it' ? 'blue' : 'emerald');
+        const style = TEAM_SECTION_STYLES[paletteKey] || TEAM_SECTION_STYLES.emerald;
+        const groupGross = group.grossRevenue ?? 0;
+        const groupFee = group.platformFee ?? group.platformFeeAmount ?? 0;
+        const groupNet = group.netRevenue ?? group.finalNetRevenue ?? 0;
+        const groupMembers = group.activeMembers ?? group.memberCount ?? 0;
+        const groupProjects = group.totalProjects ?? group.projectCount ?? 0;
+        const groupProfiles = group.profiles || [];
+        const profileCodesLabel = groupProfiles.map((p) => p.profileCode).join(', ');
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {(['PR', 'WR', 'HW'] as const).map((code) => {
-              const item = revenueSummary.profiles?.[code] || revenueSummary.profileBreakdown?.[code] || {
-                grossRevenue: 0,
-                platformFee: 0,
-                netRevenue: 0,
-                memberCount: 0,
-                projectCount: 0,
-              };
-              const itShare = (itData.grossRevenue ?? 0) > 0 ? (item.grossRevenue / itData.grossRevenue) * 100 : 0;
-              return (
-                <div
-                  key={code}
-                  className="p-5 rounded-2xl bg-white border border-[#e2ebd9] hover:border-blue-300 hover:shadow-md transition-all space-y-3"
-                >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded-md text-xs font-black bg-blue-100 text-blue-800 border border-blue-300 uppercase">
-                          {code} Profile
-                        </span>
-                        <span className="text-xs font-bold text-[#101010]">
-                          {ALL_PROFILES[code]?.title?.split(' ')?.[0] || `${code} Profile`}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[#666666] mt-1 font-medium leading-snug">
-                        {ALL_PROFILES[code]?.description || ''}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1 pt-1 border-t border-[#e2ebd9]">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-[#666666]">Gross Revenue:</span>
-                      <span className="font-black text-[#101010]">{sym}{(item.grossRevenue ?? 0).toLocaleString()}</span>
-                    </div>
-                    <div className="flex justify-between text-xs text-rose-600">
-                      <span>Platform Fee (-20%):</span>
-                      <span className="font-bold">-{sym}{(item.platformFee ?? 0).toLocaleString()}</span>
-                    </div>
-                    <div className="flex justify-between text-sm pt-1 border-t border-dashed border-[#e2ebd9]">
-                      <span className="font-black text-[#436320]">Month-End Net:</span>
-                      <span className="font-black text-[#436320] text-base">{sym}{(item.netRevenue ?? 0).toLocaleString()}</span>
-                    </div>
-                  </div>
-
-                  <div className="pt-1 flex items-center justify-between text-[11px] text-[#777777] font-medium">
-                    <span>{item.memberCount ?? 0} Team Members</span>
-                    <span>{item.projectCount ?? 0} Projects Closed</span>
-                  </div>
-
-                  {/* IT Team Share Bar */}
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-[10px] font-bold text-[#666666]">
-                      <span>IT Share</span>
-                      <span>{itShare.toFixed(1)}%</span>
-                    </div>
-                    <div className="w-full h-1.5 bg-[#f0f0f0] rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-blue-600 rounded-full"
-                        style={{ width: `${Math.min(itShare, 100)}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* SMM Team Profile-Wise Cards */}
-      {(currentFilter === 'all' || currentFilter === 'smm') && (
-        <div className="space-y-3 pt-2 relative z-10">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <span className="w-7 h-7 rounded-lg bg-purple-50 text-purple-700 border border-purple-200 flex items-center justify-center font-black text-xs">
-                📱
-              </span>
-              <h3 className="text-base font-black text-[#101010] uppercase tracking-wide">
-                SMM Team Profiles (RR, DR)
-              </h3>
-              <span className="text-xs text-[#666666] font-medium">
-                Subtotal Gross: {sym}{(smmData.grossRevenue ?? 0).toLocaleString()} | Fee (-20%): -{sym}{(smmData.platformFee ?? 0).toLocaleString()} | Final Net: <strong className="text-[#436320] font-black">{sym}{(smmData.netRevenue ?? 0).toLocaleString()}</strong>
+        return (
+          <div key={group.team} className="space-y-3 pt-2 relative z-10">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center flex-wrap gap-2">
+                <span className={`px-2 py-1 rounded-lg border font-black text-xs ${style.badgeBox}`}>
+                  {group.team}
+                </span>
+                <h3 className="text-base font-black text-[#101010] uppercase tracking-wide">
+                  {teamDef?.name || group.teamName} Profiles{profileCodesLabel ? ` (${profileCodesLabel})` : ''}
+                </h3>
+                <span className="text-xs text-[#666666] font-medium tabular-nums">
+                  Subtotal Gross: {sym}
+                  {groupGross.toLocaleString()} · Fee (-20%): -{sym}
+                  {groupFee.toLocaleString()} · Final Net:{' '}
+                  <strong className="text-[#436320] font-black">
+                    {sym}
+                    {groupNet.toLocaleString()}
+                  </strong>
+                </span>
+              </div>
+              <span className="text-xs font-mono font-bold text-[#555555] tabular-nums">
+                {groupMembers} Members · {groupProjects} Projects
               </span>
             </div>
-            <span className="text-xs font-mono font-bold text-[#555555]">
-              {smmData.activeMembers ?? smmData.memberCount ?? 0} Members • {smmData.totalProjects ?? smmData.projectCount ?? 0} Projects
-            </span>
-          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {(['RR', 'DR'] as const).map((code) => {
-              const item = revenueSummary.profiles?.[code] || revenueSummary.profileBreakdown?.[code] || {
-                grossRevenue: 0,
-                platformFee: 0,
-                netRevenue: 0,
-                memberCount: 0,
-                projectCount: 0,
-              };
-              const smmShare = (smmData.grossRevenue ?? 0) > 0 ? (item.grossRevenue / smmData.grossRevenue) * 100 : 0;
-              return (
-                <div
-                  key={code}
-                  className="p-5 rounded-2xl bg-white border border-[#e2ebd9] hover:border-purple-300 hover:shadow-md transition-all space-y-3"
-                >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded-md text-xs font-black bg-purple-100 text-purple-800 border border-purple-300 uppercase">
-                          {code} Profile
-                        </span>
-                        <span className="text-xs font-bold text-[#101010]">
-                          {ALL_PROFILES[code]?.title?.split(' ')?.[0] || `${code} Profile`}
-                        </span>
+            {groupProfiles.length === 0 ? (
+              <div className="p-5 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] text-xs text-[#666666]">
+                No profiles configured for {teamDef?.name || group.teamName} yet.
+              </div>
+            ) : (
+              <div
+                className={`grid grid-cols-1 ${
+                  groupProfiles.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'
+                } gap-4`}
+              >
+                {groupProfiles.map((item) => {
+                  const code = item.profileCode;
+                  const profConfig = activeProfiles.find((p) => p.code.toUpperCase() === code.toUpperCase());
+                  const legacyMeta = ALL_PROFILES[code];
+                  const itemGross = item.grossRevenue ?? 0;
+                  const itemFee = item.platformFee ?? item.platformFeeAmount ?? 0;
+                  const itemNet = item.netRevenue ?? item.finalNetRevenue ?? 0;
+                  const share = groupGross > 0 ? (itemGross / groupGross) * 100 : 0;
+
+                  return (
+                    <div
+                      key={code}
+                      className={`p-5 rounded-2xl bg-white border border-[#e2ebd9] ${style.cardHover} hover:shadow-md transition-all space-y-3`}
+                    >
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <span className={`px-2 py-0.5 rounded-md text-xs font-black border uppercase ${style.codePill}`}>
+                              {code} Profile
+                            </span>
+                            <span className="text-xs font-bold text-[#101010]">
+                              {profConfig?.name || legacyMeta?.title || `${code} Profile`}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#666666] mt-1 font-medium leading-snug">
+                            {profConfig?.description || legacyMeta?.description || ''}
+                          </p>
+                        </div>
                       </div>
-                      <p className="text-[11px] text-[#666666] mt-1 font-medium leading-snug">
-                        {ALL_PROFILES[code]?.description || ''}
-                      </p>
-                    </div>
-                  </div>
 
-                  <div className="space-y-1 pt-1 border-t border-[#e2ebd9]">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-[#666666]">Gross Revenue:</span>
-                      <span className="font-black text-[#101010]">{sym}{(item.grossRevenue ?? 0).toLocaleString()}</span>
-                    </div>
-                    <div className="flex justify-between text-xs text-rose-600">
-                      <span>Platform Fee (-20%):</span>
-                      <span className="font-bold">-{sym}{(item.platformFee ?? 0).toLocaleString()}</span>
-                    </div>
-                    <div className="flex justify-between text-sm pt-1 border-t border-dashed border-[#e2ebd9]">
-                      <span className="font-black text-[#436320]">Month-End Net:</span>
-                      <span className="font-black text-[#436320] text-base">{sym}{(item.netRevenue ?? 0).toLocaleString()}</span>
-                    </div>
-                  </div>
+                      <div className="space-y-1 pt-1 border-t border-[#e2ebd9] tabular-nums">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-[#666666]">Gross Revenue:</span>
+                          <span className="font-black text-[#101010]">
+                            {sym}
+                            {itemGross.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-xs text-rose-600">
+                          <span>Platform Fee (-20%):</span>
+                          <span className="font-bold">
+                            -{sym}
+                            {itemFee.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-sm pt-1 border-t border-dashed border-[#e2ebd9]">
+                          <span className="font-black text-[#436320]">Month-End Net:</span>
+                          <span className="font-black text-[#436320] text-base">
+                            {sym}
+                            {itemNet.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
 
-                  <div className="pt-1 flex items-center justify-between text-[11px] text-[#777777] font-medium">
-                    <span>{item.memberCount ?? 0} Team Members</span>
-                    <span>{item.projectCount ?? 0} Projects Closed</span>
-                  </div>
+                      <div className="pt-1 flex items-center justify-between text-[11px] text-[#777777] font-medium tabular-nums">
+                        <span>{item.memberCount ?? 0} Team Members</span>
+                        <span>{item.projectCount ?? 0} Projects Closed</span>
+                      </div>
 
-                  {/* SMM Team Share Bar */}
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-[10px] font-bold text-[#666666]">
-                      <span>SMM Share</span>
-                      <span>{smmShare.toFixed(1)}%</span>
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10px] font-bold text-[#666666] tabular-nums">
+                          <span>{group.team} Share</span>
+                          <span>{share.toFixed(1)}%</span>
+                        </div>
+                        <div className="w-full h-1.5 bg-[#f0f0f0] rounded-full overflow-hidden">
+                          <div
+                            className={`h-full ${style.barColor} rounded-full`}
+                            style={{ width: `${Math.min(share, 100)}%` }}
+                          />
+                        </div>
+                      </div>
                     </div>
-                    <div className="w-full h-1.5 bg-[#f0f0f0] rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-purple-600 rounded-full"
-                        style={{ width: `${Math.min(smmShare, 100)}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })}
 
       {/* Toggle Details of Members in Each Profile */}
       <div className="pt-2 border-t border-[#e2ebd9] flex items-center justify-between">
@@ -395,19 +405,15 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
 
       {showMemberDetails && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
-          {(['PR', 'WR', 'HW', 'RR', 'DR'] as ProfileCode[]).map((pCode) => {
-            const profileMembers = (rankings || []).filter((m) => m.profileCode === pCode);
-            const pInfo = ALL_PROFILES[pCode] || {
-              code: pCode,
-              label: pCode,
-              fullName: `${pCode} Profile`,
-              title: `${pCode} Profile`,
-              team: pCode === 'RR' || pCode === 'DR' ? 'SMM' : 'IT',
-              description: '',
-              badgeBg: 'bg-slate-50',
-              badgeText: 'text-slate-700',
-              borderColor: 'border-slate-200',
-            };
+          {allProfileCodes.map((pCode) => {
+            const profileMembers = (rankings || []).filter(
+              (m) => (m.profileCode || '').toUpperCase() === pCode
+            );
+            const profConfig = activeProfiles.find((p) => p.code.toUpperCase() === pCode);
+            const legacyMeta = ALL_PROFILES[pCode];
+            const teamLabel = profConfig?.teamName || legacyMeta?.team || 'Team';
+            const titleLabel = profConfig?.name || legacyMeta?.title || `${pCode} Profile`;
+
             return (
               <div
                 key={pCode}
@@ -418,9 +424,11 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
                     <span className="px-1.5 py-0.5 rounded bg-[#8cc540]/30 text-[#436320] text-[10px] font-black uppercase">
                       {pCode}
                     </span>
-                    <span>{pInfo.team} • {pInfo.title}</span>
+                    <span>
+                      {teamLabel} · {titleLabel}
+                    </span>
                   </span>
-                  <span className="text-[10px] font-bold text-[#666666]">
+                  <span className="text-[10px] font-bold text-[#666666] tabular-nums">
                     {profileMembers.length} member(s)
                   </span>
                 </div>
@@ -437,9 +445,15 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
                           className="flex items-center justify-between text-[11px] py-1 border-b border-[#e4ece0] last:border-0"
                         >
                           <span className="font-bold text-[#101010]">{m.userName}</span>
-                          <div className="text-right">
-                            <span className="text-[#436320] font-black">{sym}{net.toLocaleString()} net</span>
-                            <span className="text-[10px] text-[#888888] block">Gross: {sym}{(m.revenueGenerated ?? 0).toLocaleString()}</span>
+                          <div className="text-right tabular-nums">
+                            <span className="text-[#436320] font-black">
+                              {sym}
+                              {net.toLocaleString()} net
+                            </span>
+                            <span className="text-[10px] text-[#888888] block">
+                              Gross: {sym}
+                              {(m.revenueGenerated ?? 0).toLocaleString()}
+                            </span>
                           </div>
                         </div>
                       );

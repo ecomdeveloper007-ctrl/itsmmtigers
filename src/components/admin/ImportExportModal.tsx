@@ -22,7 +22,7 @@ interface ImportExportModalProps {
 
 export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, onClose }) => {
   const { currentUser, allUsers } = useAuth();
-  const { periods, kpis, refreshAllData, addToast } = useApp();
+  const { periods, kpis, teams, refreshAllData, addToast } = useApp();
 
   const [csvText, setCsvText] = useState<string>('');
   const [parsedResult, setParsedResult] = useState<{
@@ -54,18 +54,61 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
       setParsedResult(null);
       return;
     }
-    const result = DataService.parseAndValidateCSV(text, allUsers, periods);
+    const result = DataService.parseAndValidateCSV(text, allUsers, periods, kpis, teams);
     setParsedResult(result);
   };
 
   const handleDownloadSampleTemplate = () => {
-    const sampleHeader =
-      'RecordID,Team Member Name,User ID,Month,Year,Week,Project Closed,Revenue Generated ($),Upsells,Client Rating,Follow-up Completed,Repeat Clients,Notes\n';
-    const sampleRows = [
-      'rec_sample_01,Divya Bhardwaj,divya.bhardwaj,August,2026,Week 1,4,1500,2,5.0,15,2,Launch campaign closure\n',
-      'rec_sample_02,Mohita Sharma,mohita.sharma,August,2026,Week 1,3,1400,2,5.0,6,1,Brand growth package\n',
-      'rec_sample_03,Naveen Jakhar,naveen.jakhar,August,2026,Week 1,2,1000,1,5.0,1,1,Social audit deliverables\n',
-    ].join('');
+    const standardKeys = new Set([
+      'projectClosed',
+      'revenueGenerated',
+      'upsells',
+      'clientRating',
+      'followupsCompleted',
+      'repeatClients',
+    ]);
+    const customKpis = (kpis || []).filter((k) => !standardKeys.has(k.key) && k.status !== 'archived');
+    const headerCols = [
+      'Record ID',
+      'Team Member Name',
+      'User ID',
+      'Team',
+      'Profile',
+      'Month',
+      'Year',
+      'Week',
+      'Project Closed',
+      'Revenue Generated ($)',
+      'Upsells',
+      'Client Rating',
+      'Follow-up Completed',
+      'Repeat Clients',
+      ...customKpis.map((k) => `${k.name} (${k.key})`),
+      'Notes',
+    ];
+    const sampleHeader = `${headerCols.join(',')}\n`;
+    const sampleUser = allUsers.find((u) => u.role === 'team_member' && u.status === 'active');
+    const customZeros = customKpis.map(() => '0');
+    const sampleRows = sampleUser
+      ? `${[
+          'rec_sample_01',
+          sampleUser.name,
+          sampleUser.userId,
+          sampleUser.team || 'IT',
+          sampleUser.profileCode || 'PR',
+          'September',
+          '2026',
+          'Week 1',
+          '0',
+          '0',
+          '0',
+          '0',
+          '0',
+          '0',
+          ...customZeros,
+          'Sample performance entry',
+        ].join(',')}\n`
+      : '';
 
     const blob = new Blob([sampleHeader + sampleRows], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -86,8 +129,12 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
       for (const rec of parsedResult.validRecords) {
         await DataService.saveRecord(rec, {
           id: currentUser.uid,
+          uid: currentUser.uid,
+          userId: currentUser.userId,
+          email: currentUser.email,
           name: currentUser.name,
           role: currentUser.role,
+          permissionOverride: currentUser.permissionOverride,
         });
       }
 

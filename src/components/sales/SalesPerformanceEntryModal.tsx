@@ -54,8 +54,9 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     deleteSalesPerformanceRecord,
   } = useSales();
 
-  const { selectedMonth, selectedYear, availableMonths, availableYears } = useApp();
+  const { selectedMonth, selectedYear, availableMonths, availableYears, teams, profiles } = useApp();
   const { currentUser } = useAuth();
+  const currSymbol = salesSettings.currencySymbol || '₹';
 
   // Mode: Daily or Weekly
   const [entryType, setEntryType] = useState<'daily' | 'weekly'>('daily');
@@ -125,16 +126,28 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     return activeEmployees.find((e) => e.id === employeeId) || (matchedUserEmp || activeEmployees[0]);
   }, [isPrivileged, matchedUserEmp, activeEmployees, employeeId]);
 
+  const activeProfileCodes = useMemo(() => {
+    return Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...profiles.filter((p) => p.isActive).map((p) => p.code)]));
+  }, [profiles]);
+
   // Available profiles for this employee
   const employeeProfiles: SalesProfileCode[] = useMemo(() => {
-    if (!selectedEmp) return ['PR', 'WR', 'HW', 'DR', 'RR'];
+    if (!selectedEmp) return activeProfileCodes;
     if (selectedEmp.assignedProfiles && selectedEmp.assignedProfiles.length > 0) {
       return selectedEmp.assignedProfiles;
     }
-    return ['PR', 'WR', 'HW', 'DR', 'RR'];
-  }, [selectedEmp]);
+    return activeProfileCodes;
+  }, [selectedEmp, activeProfileCodes]);
 
-  const department: SalesDepartment = ['PR', 'WR', 'HW'].includes(profileCode) ? 'IT' : 'SMM';
+  const matchedProfMeta = profiles.find((p) => p.code === profileCode);
+  const matchedTeam = matchedProfMeta
+    ? teams.find((t) => t.id === matchedProfMeta.teamId || t.code === matchedProfMeta.teamId || t.name === matchedProfMeta.teamName)
+    : undefined;
+  const department: SalesDepartment =
+    matchedTeam?.code ||
+    matchedProfMeta?.teamName ||
+    SALES_PROFILES_META[profileCode]?.department ||
+    (['DR', 'RR'].includes(profileCode) ? 'SMM' : 'IT');
   const profileConfig = getProfileSettings(salesSettings, profileCode);
 
   // Check for duplicate record
@@ -177,7 +190,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
 
   useEffect(() => {
     if (editingSalesRecord) {
-      if (!canUserManageRecord(editingSalesRecord, currentUser, salesEmployees)) {
+      if (!canUserManageRecord(editingSalesRecord, currentUser, salesEmployees, canManageOthers)) {
         setFormError('Security Violation: You are not authorized to edit another member\'s performance record.');
       } else {
         setFormError('');
@@ -526,9 +539,12 @@ export const SalesPerformanceEntryModal: React.FC = () => {
               >
                 {employeeProfiles.map((code) => {
                   const meta = SALES_PROFILES_META[code];
+                  const profDef = profiles.find((p) => p.code === code);
+                  const teamObj = profDef ? teams.find((t) => t.id === profDef.teamId || t.code === profDef.teamId) : undefined;
+                  const deptLabel = meta?.department || teamObj?.code || profDef?.teamName || 'Sales';
                   return (
                     <option key={code} value={code}>
-                      {code} - {meta?.name || code} ({meta?.department} Sales)
+                      {code} - {meta?.name || profDef?.fullName || profDef?.name || code} ({deptLabel} Sales)
                     </option>
                   );
                 })}
@@ -691,7 +707,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
             <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="block text-xs font-black text-amber-950">
-                  Total Order Value (₹) <span className="text-rose-500">*</span>
+                  Total Order Value ({currSymbol}) <span className="text-rose-500">*</span>
                 </label>
                 <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-200 text-amber-900">
                   30% Weight
@@ -708,7 +724,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
               />
               <div className="flex items-center justify-between text-[10px] text-amber-800 font-semibold">
                 <span>Score: {liveScores.orderValueScore}/30</span>
-                <span>Target: ₹{(profileConfig.orderValueTarget || 100000).toLocaleString('en-IN')}/wk</span>
+                <span>Target: {currSymbol}{(profileConfig.orderValueTarget || 100000).toLocaleString('en-IN')}/wk</span>
               </div>
             </div>
           </div>
@@ -747,7 +763,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
             <div className="flex items-center justify-between text-xs pt-2 border-t border-[#e2ebd9]">
               <span className="text-[#666666]">
                 Reward Slab:{' '}
-                <strong className="text-[#101010]">{liveReward.rewardLevel}</strong> (₹{liveReward.rewardAmount.toLocaleString('en-IN')})
+                <strong className="text-[#101010]">{liveReward.rewardLevel}</strong> ({currSymbol}{liveReward.rewardAmount.toLocaleString('en-IN')})
               </span>
               <span
                 className={`font-black px-2 py-0.5 rounded-full text-[10px] ${
@@ -779,7 +795,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
               {(editingSalesRecord || existingDuplicateRecord) && (
                 (() => {
                   const targetRec = editingSalesRecord || existingDuplicateRecord;
-                  if (!targetRec || !canUserManageRecord(targetRec, currentUser, salesEmployees)) return null;
+                  if (!targetRec || !canUserManageRecord(targetRec, currentUser, salesEmployees, canManageOthers)) return null;
                   return (
                     <div>
                       {!isConfirmingDelete ? (

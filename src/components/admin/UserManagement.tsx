@@ -30,6 +30,9 @@ import {
   Camera,
   Upload,
   Lock,
+  Plus,
+  Power,
+  UserCog,
 } from 'lucide-react';
 import {
   UserProfile,
@@ -37,12 +40,15 @@ import {
   UserStatus,
   ProfileCode,
   ModuleAssignment,
+  TeamDefinition,
+  ProfileDefinitionConfig,
   ALL_PROFILES,
   PROFILE_DEPARTMENT_PRESETS,
   getDefaultDepartmentForProfile,
 } from '../../types';
 import { DataService } from '../../services/dataService';
 import { SalesDataService } from '../../services/salesDataService';
+import { resolveUserTeamId, resolveUserTeam } from '../../services/calculationService';
 import { MemberProfileAdminModal } from './MemberProfileAdminModal';
 import { usePermissions } from '../../context/PermissionContext';
 
@@ -68,15 +74,27 @@ export const UserManagement: React.FC = () => {
     isSuperAdmin,
     updateUserDepartmentAndProfile,
   } = useAuth();
-  const { addToast } = useApp();
-  const { roles, hasPermission } = usePermissions();
+  const { addToast, teams, profiles, saveTeams, saveProfiles } = useApp();
+  const {
+    roles,
+    hasPermission,
+    canManageTeamsAndProfiles,
+    getManagedTeams,
+    isTeamManagerFor,
+    canManageEmployeeInScope,
+  } = usePermissions();
+
+  const canManageGlobalTeamsProfiles = canManageTeamsAndProfiles();
+  const managedTeams = getManagedTeams(teams);
+  const hasFullMembersView = isSuperAdmin || canManageGlobalTeamsProfiles || hasPermission('pm.members', 'view');
 
   // Primary navigation: 'members' vs 'approvals'
   const [primaryTab, setPrimaryTab] = useState<'members' | 'approvals'>('members');
-  // Secondary subview inside 'members': 'profile_matrix' vs 'directory'
-  const [membersView, setMembersView] = useState<'profile_matrix' | 'directory'>('profile_matrix');
+  // Secondary subview inside 'members': 'profile_matrix' | 'teams_management' | 'directory'
+  const [membersView, setMembersView] = useState<'profile_matrix' | 'teams_management' | 'directory'>('profile_matrix');
 
-  const [selectedProfileFilter, setSelectedProfileFilter] = useState<ProfileCode | 'ALL'>('ALL');
+  const [selectedProfileFilter, setSelectedProfileFilter] = useState<string>('ALL');
+  const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('ALL');
   const [search, setSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [moduleFilter, setModuleFilter] = useState<'ALL' | 'pm' | 'sales' | 'both'>('ALL');
@@ -89,8 +107,32 @@ export const UserManagement: React.FC = () => {
   const [deletingUser, setDeletingUser] = useState<UserProfile | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
+  // Team Management Modal states
+  const [teamModalOpen, setTeamModalOpen] = useState<boolean>(false);
+  const [editingTeam, setEditingTeam] = useState<TeamDefinition | null>(null);
+  const [teamFormName, setTeamFormName] = useState<string>('');
+  const [teamFormCode, setTeamFormCode] = useState<string>('');
+  const [teamFormColor, setTeamFormColor] = useState<string>('emerald');
+  const [teamFormDesc, setTeamFormDesc] = useState<string>('');
+  const [teamFormManagerId, setTeamFormManagerId] = useState<string>('');
+  const [assignTeamMembersTarget, setAssignTeamMembersTarget] = useState<TeamDefinition | null>(null);
+  const [selectedTeamMemberUids, setSelectedTeamMemberUids] = useState<string[]>([]);
+  const [isSavingConfig, setIsSavingConfig] = useState<boolean>(false);
+
+  // Profile Management Modal states
+  const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false);
+  const [editingProfileDef, setEditingProfileDef] = useState<ProfileDefinitionConfig | null>(null);
+  const [profFormCode, setProfFormCode] = useState<string>('');
+  const [profFormName, setProfFormName] = useState<string>('');
+  const [profFormTeamId, setProfFormTeamId] = useState<string>('it');
+  const [profFormDesc, setProfFormDesc] = useState<string>('');
+  const [profFormColor, setProfFormColor] = useState<string>('blue');
+  const [assignProfileMembersTarget, setAssignProfileMembersTarget] = useState<ProfileDefinitionConfig | null>(null);
+  const [selectedProfileMemberUids, setSelectedProfileMemberUids] = useState<string[]>([]);
+
   // Quick Department & Module Modal state
   const [quickDeptUser, setQuickDeptUser] = useState<UserProfile | null>(null);
+  const [quickDeptTeamId, setQuickDeptTeamId] = useState<string>('it');
   const [quickDeptProfileCode, setQuickDeptProfileCode] = useState<ProfileCode>('PR');
   const [quickDepartment, setQuickDepartment] = useState<string>('');
   const [quickModuleAssignment, setQuickModuleAssignment] = useState<ModuleAssignment>('both');
@@ -117,11 +159,12 @@ export const UserManagement: React.FC = () => {
   const [formEmail, setFormEmail] = useState<string>('');
   const [formPassword, setFormPassword] = useState<string>('');
   const [formRole, setFormRole] = useState<UserRole>('team_member');
+  const [formTeamId, setFormTeamId] = useState<string>('it');
   const [formProfileCode, setFormProfileCode] = useState<ProfileCode>('PR');
   const [formDepartment, setFormDepartment] = useState<string>('IT Solutions & Product Delivery (PR)');
   const [formModuleAssignment, setFormModuleAssignment] = useState<ModuleAssignment>('both');
-  const [formSalesDepartment, setFormSalesDepartment] = useState<'IT' | 'SMM'>('IT');
-  const [formSalesProfileCode, setFormSalesProfileCode] = useState<'PR' | 'WR' | 'HW' | 'DR' | 'RR'>('PR');
+  const [formSalesDepartment, setFormSalesDepartment] = useState<string>('IT');
+  const [formSalesProfileCode, setFormSalesProfileCode] = useState<string>('PR');
   const [formStatus, setFormStatus] = useState<UserStatus>('active');
   const [formAvatarUrl, setFormAvatarUrl] = useState<string>(PRESET_AVATARS[0]);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
@@ -154,8 +197,19 @@ export const UserManagement: React.FC = () => {
 
   const [viewCredentialsUser, setViewCredentialsUser] = useState<UserProfile | null>(null);
 
+  // Scope-filtered base user list (Admins/Super Admins see all; Team Managers see employees in their managed teams)
+  const scopedUsers = allUsers.filter((u) => {
+    if (hasFullMembersView) return true;
+    if (managedTeams.length > 0) return isTeamManagerFor(u, teams);
+    return u.uid === currentUser?.uid;
+  });
+
   // Filtered members for directory table
-  const filteredUsers = allUsers
+  const filteredUsers = scopedUsers
+    .filter((u) => {
+      if (selectedTeamFilter === 'ALL') return true;
+      return resolveUserTeamId(u, teams).toLowerCase() === selectedTeamFilter.toLowerCase();
+    })
     .filter((u) => {
       if (moduleFilter === 'ALL') return true;
       const userMod = u.moduleAssignment || 'both';
@@ -172,11 +226,294 @@ export const UserManagement: React.FC = () => {
         u.email.toLowerCase().includes(search.toLowerCase())
     );
 
+  // ================= TEAM MANAGEMENT HANDLERS =================
+  const openCreateTeamModal = () => {
+    setEditingTeam(null);
+    setTeamFormName('');
+    setTeamFormCode('');
+    setTeamFormColor('emerald');
+    setTeamFormDesc('');
+    setTeamFormManagerId('');
+    setTeamModalOpen(true);
+  };
+
+  const openEditTeamModal = (team: TeamDefinition) => {
+    setEditingTeam(team);
+    setTeamFormName(team.name);
+    setTeamFormCode(team.code);
+    setTeamFormColor(team.color || 'emerald');
+    setTeamFormDesc(team.description || '');
+    setTeamFormManagerId(team.managerId || '');
+    setTeamModalOpen(true);
+  };
+
+  const handleSaveTeamModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageGlobalTeamsProfiles) return;
+    if (!teamFormName.trim()) {
+      addToast('error', 'Team Name Required', 'Please provide a team or department name.');
+      return;
+    }
+    const code = (teamFormCode || teamFormName.slice(0, 4)).trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+    const id = editingTeam
+      ? editingTeam.id
+      : code.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
+
+    const managerUser = allUsers.find((u) => u.uid === teamFormManagerId || u.userId === teamFormManagerId);
+    const now = new Date().toISOString();
+
+    let updatedTeams: TeamDefinition[];
+    if (editingTeam) {
+      updatedTeams = teams.map((t) =>
+        t.id === editingTeam.id
+          ? {
+              ...t,
+              name: teamFormName.trim(),
+              code: code || t.code,
+              color: teamFormColor,
+              description: teamFormDesc.trim(),
+              managerId: managerUser?.uid || undefined,
+              managerName: managerUser?.name || undefined,
+              updatedAt: now,
+            }
+          : t
+      );
+    } else {
+      if (teams.some((t) => t.id.toLowerCase() === id || t.code.toUpperCase() === code)) {
+        addToast('error', 'Duplicate Team', `A team with code "${code}" already exists.`);
+        return;
+      }
+      const newTeam: TeamDefinition = {
+        id,
+        code,
+        name: teamFormName.trim(),
+        description: teamFormDesc.trim(),
+        color: teamFormColor,
+        managerId: managerUser?.uid || undefined,
+        managerName: managerUser?.name || undefined,
+        isActive: true,
+        isSystem: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      updatedTeams = [...teams, newTeam];
+    }
+
+    setIsSavingConfig(true);
+    try {
+      await saveTeams(updatedTeams);
+      setTeamModalOpen(false);
+    } finally {
+      setIsSavingConfig(false);
+    }
+  };
+
+  const handleToggleTeamActive = async (team: TeamDefinition) => {
+    if (!canManageGlobalTeamsProfiles) return;
+    const next = teams.map((t) =>
+      t.id === team.id ? { ...t, isActive: !t.isActive, updatedAt: new Date().toISOString() } : t
+    );
+    await saveTeams(next);
+  };
+
+  const openAssignTeamMembers = (team: TeamDefinition) => {
+    setAssignTeamMembersTarget(team);
+    const currentUids = allUsers
+      .filter((u) => resolveUserTeamId(u, teams).toLowerCase() === team.id.toLowerCase())
+      .map((u) => u.uid);
+    setSelectedTeamMemberUids(currentUids);
+  };
+
+  const handleSaveTeamMemberAssignments = async () => {
+    if (!assignTeamMembersTarget || !currentUser) return;
+    const canAssign = canManageGlobalTeamsProfiles || isTeamManagerFor(assignTeamMembersTarget, teams);
+    if (!canAssign) {
+      addToast('error', 'Forbidden', 'You can only assign members to teams you manage.');
+      return;
+    }
+
+    setIsSavingConfig(true);
+    try {
+      const actor = {
+        id: currentUser.uid,
+        name: currentUser.name,
+        role: currentUser.role,
+      };
+      const defaultProf = profiles.find((p) => p.teamId.toLowerCase() === assignTeamMembersTarget.id.toLowerCase() && p.isActive);
+      const selectedSet = new Set(selectedTeamMemberUids);
+
+      for (const u of allUsers) {
+        const isSelected = selectedSet.has(u.uid);
+        const currentlyInTeam = resolveUserTeamId(u, teams).toLowerCase() === assignTeamMembersTarget.id.toLowerCase();
+        if (isSelected && !currentlyInTeam) {
+          const teamCode = assignTeamMembersTarget.code === 'IT' ? 'IT' : assignTeamMembersTarget.code === 'SMM' ? 'SMM' : assignTeamMembersTarget.code;
+          await DataService.saveUser(
+            {
+              ...u,
+              team: teamCode,
+              teamId: assignTeamMembersTarget.id,
+              department: assignTeamMembersTarget.name,
+              profileCode: defaultProf?.code || u.profileCode || 'PR',
+              managerId: assignTeamMembersTarget.managerId || u.managerId,
+              managerName: assignTeamMembersTarget.managerName || u.managerName,
+              updatedAt: new Date().toISOString(),
+            },
+            actor
+          );
+        }
+      }
+      await refreshUsers();
+      addToast('success', 'Team Members Assigned', `Updated assignments for ${assignTeamMembersTarget.name}.`);
+      setAssignTeamMembersTarget(null);
+    } catch (e: any) {
+      addToast('error', 'Assignment Failed', e?.message || 'Could not update team assignments.');
+    } finally {
+      setIsSavingConfig(false);
+    }
+  };
+
+  // ================= PROFILE MANAGEMENT HANDLERS =================
+  const openCreateProfileModal = () => {
+    setEditingProfileDef(null);
+    setProfFormCode('');
+    setProfFormName('');
+    setProfFormTeamId(teams.find((t) => t.isActive)?.id || 'it');
+    setProfFormDesc('');
+    setProfFormColor('blue');
+    setProfileModalOpen(true);
+  };
+
+  const openEditProfileModal = (prof: ProfileDefinitionConfig) => {
+    setEditingProfileDef(prof);
+    setProfFormCode(prof.code);
+    setProfFormName(prof.name);
+    setProfFormTeamId(prof.teamId || 'it');
+    setProfFormDesc(prof.description || '');
+    setProfFormColor(prof.color || 'blue');
+    setProfileModalOpen(true);
+  };
+
+  const handleSaveProfileModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageGlobalTeamsProfiles) return;
+    const cleanCode = profFormCode.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+    if (!cleanCode || !profFormName.trim()) {
+      addToast('error', 'Validation Error', 'Profile code and name are required.');
+      return;
+    }
+    const linkedTeam = teams.find((t) => t.id.toLowerCase() === profFormTeamId.toLowerCase());
+    const now = new Date().toISOString();
+
+    let updatedProfiles: ProfileDefinitionConfig[];
+    if (editingProfileDef) {
+      updatedProfiles = profiles.map((p) =>
+        p.code.toUpperCase() === editingProfileDef.code.toUpperCase()
+          ? {
+              ...p,
+              name: profFormName.trim(),
+              fullName: `${profFormName.trim()} (${linkedTeam?.name || profFormTeamId.toUpperCase()})`,
+              teamId: linkedTeam?.id || profFormTeamId,
+              teamName: linkedTeam?.name || profFormTeamId.toUpperCase(),
+              description: profFormDesc.trim(),
+              color: profFormColor,
+              updatedAt: now,
+            }
+          : p
+      );
+    } else {
+      if (profiles.some((p) => p.code.toUpperCase() === cleanCode)) {
+        addToast('error', 'Duplicate Profile Code', `Profile "${cleanCode}" already exists.`);
+        return;
+      }
+      const newProf: ProfileDefinitionConfig = {
+        code: cleanCode,
+        name: profFormName.trim(),
+        fullName: `${profFormName.trim()} (${linkedTeam?.name || profFormTeamId.toUpperCase()})`,
+        teamId: linkedTeam?.id || profFormTeamId,
+        teamName: linkedTeam?.name || profFormTeamId.toUpperCase(),
+        description: profFormDesc.trim(),
+        color: profFormColor,
+        isActive: true,
+        isSystem: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      updatedProfiles = [...profiles, newProf];
+    }
+
+    setIsSavingConfig(true);
+    try {
+      await saveProfiles(updatedProfiles);
+      setProfileModalOpen(false);
+    } finally {
+      setIsSavingConfig(false);
+    }
+  };
+
+  const handleToggleProfileActive = async (prof: ProfileDefinitionConfig) => {
+    if (!canManageGlobalTeamsProfiles) return;
+    const next = profiles.map((p) =>
+      p.code.toUpperCase() === prof.code.toUpperCase()
+        ? { ...p, isActive: !p.isActive, updatedAt: new Date().toISOString() }
+        : p
+    );
+    await saveProfiles(next);
+  };
+
+  const openAssignProfileMembers = (prof: ProfileDefinitionConfig) => {
+    setAssignProfileMembersTarget(prof);
+    const currentUids = allUsers
+      .filter((u) => (u.profileCode || '').toUpperCase() === prof.code.toUpperCase())
+      .map((u) => u.uid);
+    setSelectedProfileMemberUids(currentUids);
+  };
+
+  const handleSaveProfileMemberAssignments = async () => {
+    if (!assignProfileMembersTarget || !currentUser) return;
+    const linkedTeam = teams.find((t) => t.id.toLowerCase() === assignProfileMembersTarget.teamId.toLowerCase());
+    setIsSavingConfig(true);
+    try {
+      const actor = {
+        id: currentUser.uid,
+        name: currentUser.name,
+        role: currentUser.role,
+      };
+      const selectedSet = new Set(selectedProfileMemberUids);
+      for (const u of allUsers) {
+        const isSelected = selectedSet.has(u.uid);
+        const currentlyHasProf = (u.profileCode || '').toUpperCase() === assignProfileMembersTarget.code.toUpperCase();
+        if (isSelected && !currentlyHasProf) {
+          await DataService.saveUser(
+            {
+              ...u,
+              profileCode: assignProfileMembersTarget.code,
+              teamId: linkedTeam?.id || u.teamId,
+              team: linkedTeam?.code || u.team,
+              department: assignProfileMembersTarget.fullName || linkedTeam?.name || u.department,
+              updatedAt: new Date().toISOString(),
+            },
+            actor
+          );
+        }
+      }
+      await refreshUsers();
+      addToast('success', 'Profile Members Updated', `Assigned members to ${assignProfileMembersTarget.code} Profile.`);
+      setAssignProfileMembersTarget(null);
+    } catch (e: any) {
+      addToast('error', 'Failed', e?.message || 'Could not update profile assignments.');
+    } finally {
+      setIsSavingConfig(false);
+    }
+  };
+
   const openQuickDeptModal = (user: UserProfile) => {
+    const teamId = resolveUserTeamId(user, teams);
     const code: ProfileCode =
       user.profileCode ||
-      (user.team === 'IT' || user.department?.toLowerCase().includes('it') ? 'PR' : 'RR');
+      profiles.find((p) => p.teamId.toLowerCase() === teamId.toLowerCase())?.code ||
+      'PR';
     setQuickDeptUser(user);
+    setQuickDeptTeamId(teamId);
     setQuickDeptProfileCode(code);
     setQuickDepartment(user.department || getDefaultDepartmentForProfile(code));
     setQuickModuleAssignment(user.moduleAssignment || 'both');
@@ -193,42 +530,42 @@ export const UserManagement: React.FC = () => {
 
     setIsSavingQuickDept(true);
     try {
-      const isIT = ['PR', 'WR', 'HW'].includes(quickDeptProfileCode);
+      const selectedTeamObj = teams.find((t) => t.id.toLowerCase() === quickDeptTeamId.toLowerCase());
+      const resolvedTeamCode = selectedTeamObj?.code || resolveUserTeam({ profileCode: quickDeptProfileCode }, teams);
+      const resolvedTeamId = selectedTeamObj?.id || quickDeptTeamId.toLowerCase();
+
       const updatedProfile: UserProfile = {
         ...quickDeptUser,
         profileCode: quickDeptProfileCode,
         department: quickDepartment.trim(),
-        team: isIT ? 'IT' : 'SMM',
+        team: resolvedTeamCode,
+        teamId: resolvedTeamId,
+        managerId: selectedTeamObj?.managerId || quickDeptUser.managerId,
+        managerName: selectedTeamObj?.managerName || quickDeptUser.managerName,
         moduleAssignment: quickModuleAssignment,
+        updatedAt: new Date().toISOString(),
       };
 
-      const res = await updateUserDepartmentAndProfile(
-        quickDeptUser.uid,
-        quickDeptProfileCode,
-        quickDepartment.trim(),
-        quickModuleAssignment
-      );
+      await DataService.saveUser(updatedProfile, {
+        id: currentUser.uid,
+        name: currentUser.name,
+        role: currentUser.role,
+      });
 
-      if (res && res.success) {
-        if (quickModuleAssignment === 'both' || quickModuleAssignment === 'sales') {
-          const salesDept: 'IT' | 'SMM' = isIT ? 'IT' : 'SMM';
-          const salesProf = quickDeptProfileCode as 'PR' | 'WR' | 'HW' | 'DR' | 'RR';
-          await SalesDataService.syncUserToSales({
-            ...updatedProfile,
-            salesDepartment: salesDept,
-            salesProfileCode: salesProf,
-          });
-        }
-        addToast(
-          'success',
-          'Department & Profile Updated',
-          `${quickDeptUser.name} is now assigned to ${quickDeptProfileCode} profile (${quickDepartment}).`
-        );
-        setQuickDeptUser(null);
-        await refreshUsers();
-      } else {
-        addToast('error', 'Update Failed', res?.message || 'Could not update user department.');
+      if (quickModuleAssignment === 'both' || quickModuleAssignment === 'sales') {
+        await SalesDataService.syncUserToSales({
+          ...updatedProfile,
+          salesDepartment: resolvedTeamCode,
+          salesProfileCode: quickDeptProfileCode,
+        });
       }
+      addToast(
+        'success',
+        'Team & Profile Updated',
+        `${quickDeptUser.name} is now assigned to ${selectedTeamObj?.name || resolvedTeamCode} • ${quickDeptProfileCode} profile.`
+      );
+      setQuickDeptUser(null);
+      await refreshUsers();
     } catch (err: any) {
       console.error(err);
       addToast('error', 'Error Saving', err?.message || 'Network error.');
@@ -328,11 +665,15 @@ export const UserManagement: React.FC = () => {
     setFormEmail('');
     setFormPassword('');
     setFormRole('team_member');
-    setFormProfileCode('PR');
-    setFormDepartment('IT Solutions & Product Delivery (PR)');
+    const defaultTeam = managedTeams[0] || teams.find((t) => t.isActive) || teams[0];
+    const defaultTeamId = defaultTeam?.id || 'it';
+    const defaultProf = profiles.find((p) => p.teamId.toLowerCase() === defaultTeamId.toLowerCase() && p.isActive)?.code || 'PR';
+    setFormTeamId(defaultTeamId);
+    setFormProfileCode(defaultProf);
+    setFormDepartment(defaultTeam?.name || getDefaultDepartmentForProfile(defaultProf));
     setFormModuleAssignment('both');
-    setFormSalesDepartment('IT');
-    setFormSalesProfileCode('PR');
+    setFormSalesDepartment(defaultTeam?.code || 'IT');
+    setFormSalesProfileCode(defaultProf);
     setFormStatus('active');
     setFormAvatarUrl(PRESET_AVATARS[0]);
     setIsAddUserOpen(true);
@@ -345,11 +686,13 @@ export const UserManagement: React.FC = () => {
     setFormEmail(user.email);
     setFormPassword(user.password || '');
     setFormRole(user.role);
+    const resolvedTeamId = resolveUserTeamId(user, teams);
+    setFormTeamId(resolvedTeamId);
     setFormProfileCode(user.profileCode || 'PR');
     setFormDepartment(user.department || getDefaultDepartmentForProfile(user.profileCode || 'PR'));
     setFormModuleAssignment(user.moduleAssignment || 'both');
-    setFormSalesDepartment(user.salesDepartment || (user.team === 'IT' ? 'IT' : 'SMM'));
-    setFormSalesProfileCode((user.salesProfileCode || (user.team === 'IT' ? 'PR' : 'DR')) as any);
+    setFormSalesDepartment(user.salesDepartment || resolveUserTeam(user, teams));
+    setFormSalesProfileCode(user.salesProfileCode || user.profileCode || 'PR');
     setFormStatus(user.status || 'active');
     setFormAvatarUrl(user.avatarUrl || PRESET_AVATARS[0]);
     setIsAddUserOpen(true);
@@ -362,7 +705,10 @@ export const UserManagement: React.FC = () => {
       return;
     }
 
-    const isIT = ['PR', 'WR', 'HW'].includes(formProfileCode);
+    const selectedTeamObj = teams.find((t) => t.id.toLowerCase() === formTeamId.toLowerCase());
+    const resolvedTeamCode = selectedTeamObj?.code || resolveUserTeam({ profileCode: formProfileCode }, teams);
+    const resolvedTeamId = selectedTeamObj?.id || formTeamId.toLowerCase();
+
     // Only Super Admin can change user roles; if not super admin, preserve existing role (or default to team_member)
     const effectiveRole: UserRole = isSuperAdmin
       ? formRole
@@ -377,11 +723,14 @@ export const UserManagement: React.FC = () => {
       role: effectiveRole,
       status: formStatus,
       profileCode: formProfileCode,
-      department: formDepartment.trim() || getDefaultDepartmentForProfile(formProfileCode),
-      team: isIT ? 'IT' : 'SMM',
+      department: formDepartment.trim() || selectedTeamObj?.name || getDefaultDepartmentForProfile(formProfileCode),
+      team: resolvedTeamCode,
+      teamId: resolvedTeamId,
+      managerId: selectedTeamObj?.managerId || editingUser?.managerId,
+      managerName: selectedTeamObj?.managerName || editingUser?.managerName,
       moduleAssignment: formModuleAssignment,
-      salesDepartment: formSalesDepartment,
-      salesProfileCode: formSalesProfileCode,
+      salesDepartment: formSalesDepartment || resolvedTeamCode,
+      salesProfileCode: formSalesProfileCode || formProfileCode,
       avatarUrl: formAvatarUrl,
       joiningDate: editingUser?.joiningDate || new Date().toISOString().split('T')[0],
       createdAt: editingUser?.createdAt || new Date().toISOString(),
@@ -399,8 +748,8 @@ export const UserManagement: React.FC = () => {
       if (formModuleAssignment === 'both' || formModuleAssignment === 'sales') {
         await SalesDataService.syncUserToSales({
           ...updatedUser,
-          salesDepartment: formSalesDepartment,
-          salesProfileCode: formSalesProfileCode,
+          salesDepartment: updatedUser.salesDepartment,
+          salesProfileCode: updatedUser.salesProfileCode,
         });
       }
       addToast(
@@ -576,8 +925,8 @@ export const UserManagement: React.FC = () => {
 
         {/* View Toggle if on Members Tab */}
         {primaryTab === 'members' && (
-          <div className="flex items-center gap-1.5 bg-[#f8faf6] p-1 rounded-xl border border-[#e2ebd9] self-start sm:self-auto">
-            <span className="text-[10px] text-[#888888] font-bold uppercase px-2">Layout:</span>
+          <div className="flex flex-wrap items-center gap-1.5 bg-[#f8faf6] p-1 rounded-xl border border-[#e2ebd9] self-start sm:self-auto">
+            <span className="text-[10px] text-[#888888] font-bold uppercase px-2">View:</span>
             <button
               onClick={() => setMembersView('profile_matrix')}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
@@ -587,7 +936,18 @@ export const UserManagement: React.FC = () => {
               }`}
             >
               <Layers className="w-3.5 h-3.5 text-[#598327]" />
-              <span>Profile Matrix</span>
+              <span>Profiles ({profiles.length})</span>
+            </button>
+            <button
+              onClick={() => setMembersView('teams_management')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                membersView === 'teams_management'
+                  ? 'bg-white text-[#101010] border border-[#e2ebd9] shadow-xs'
+                  : 'text-[#666666] hover:text-[#101010]'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5 text-[#598327]" />
+              <span>Teams ({teams.length})</span>
             </button>
             <button
               onClick={() => setMembersView('directory')}
@@ -609,10 +969,10 @@ export const UserManagement: React.FC = () => {
           ======================================================== */}
       {primaryTab === 'members' && (
         <div className="space-y-6">
-          {/* VIEW A: PROFILE-WISE MATRIX */}
+          {/* VIEW A: DYNAMIC PROFILE MANAGEMENT & MATRIX */}
           {membersView === 'profile_matrix' && (
             <div className="space-y-6">
-              {/* Explanatory Banner & Quick Breakdown */}
+              {/* Explanatory Banner & Add Profile CTA */}
               <div className="bg-white border border-[#e2ebd9] rounded-3xl p-5 sm:p-6 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
@@ -620,27 +980,25 @@ export const UserManagement: React.FC = () => {
                       <Layers className="w-5 h-5" />
                     </span>
                     <h3 className="text-base font-black text-[#101010]">
-                      Profile-Wise Specialization & Department Matrix
+                      Profile Management & Specialization Matrix
                     </h3>
                   </div>
                   <p className="text-xs text-[#666666] max-w-2xl font-normal leading-relaxed">
-                    Organize members by their profile specializations (PR, WR, HW for IT Team; RR, DR for SMM Team). You can update each member's department assignment directly using the presets or custom designations.
+                    Manage active profiles (PR, WR, HW, RR, DR or custom profiles), link them to Teams/Departments, and assign employees directly.
                   </p>
                 </div>
 
-                <div className="flex items-center gap-3 self-stretch md:self-auto bg-[#f8faf6] p-3 rounded-2xl border border-[#e2ebd9] shrink-0">
-                  <div className="text-center px-3.5 py-1 border-r border-[#e2ebd9]">
-                    <div className="text-[10px] text-[#666666] font-bold uppercase tracking-wider">IT Profiles</div>
-                    <div className="text-sm font-black text-blue-700">
-                      {allUsers.filter((u) => ['PR', 'WR', 'HW'].includes(u.profileCode || (u.team === 'IT' || u.department?.toLowerCase().includes('it') ? 'PR' : 'RR'))).length}
-                    </div>
-                  </div>
-                  <div className="text-center px-3.5 py-1">
-                    <div className="text-[10px] text-[#666666] font-bold uppercase tracking-wider">SMM Profiles</div>
-                    <div className="text-sm font-black text-purple-700">
-                      {allUsers.filter((u) => ['RR', 'DR'].includes(u.profileCode || (u.team === 'IT' || u.department?.toLowerCase().includes('it') ? 'PR' : 'RR'))).length}
-                    </div>
-                  </div>
+                <div className="flex flex-wrap items-center gap-2.5 self-stretch md:self-auto shrink-0">
+                  {canManageGlobalTeamsProfiles && (
+                    <button
+                      type="button"
+                      onClick={openCreateProfileModal}
+                      className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-1.5 shadow-sm cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Add New Profile</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -654,30 +1012,29 @@ export const UserManagement: React.FC = () => {
                       : 'bg-white border border-[#e2ebd9] text-[#555555] hover:text-[#101010]'
                   }`}
                 >
-                  All Profiles ({allUsers.length})
+                  All Profiles ({scopedUsers.length})
                 </button>
-                {(['PR', 'WR', 'HW', 'RR', 'DR'] as ProfileCode[]).map((code) => {
-                  const count = allUsers.filter(
-                    (u) =>
-                      (u.profileCode ||
-                        (u.team === 'IT' || u.department?.toLowerCase().includes('it') ? 'PR' : 'RR')) === code
+                {profiles.map((profDef) => {
+                  const code = profDef.code;
+                  const count = scopedUsers.filter(
+                    (u) => (u.profileCode || '').toUpperCase() === code.toUpperCase()
                   ).length;
-                  const isSelected = selectedProfileFilter === code;
-                  const isIT = ['PR', 'WR', 'HW'].includes(code);
+                  const isSelected = selectedProfileFilter.toUpperCase() === code.toUpperCase();
+                  const isSMM = profDef.teamId.toLowerCase() === 'smm';
                   return (
                     <button
                       key={code}
                       onClick={() => setSelectedProfileFilter(code)}
                       className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap flex items-center gap-2 cursor-pointer ${
                         isSelected
-                          ? isIT
-                            ? 'bg-blue-600 text-white font-black shadow-sm'
-                            : 'bg-purple-600 text-white font-black shadow-sm'
+                          ? isSMM
+                            ? 'bg-purple-600 text-white font-black shadow-sm'
+                            : 'bg-blue-600 text-white font-black shadow-sm'
                           : 'bg-white border border-[#e2ebd9] text-[#555555] hover:text-[#101010]'
-                      }`}
+                      } ${!profDef.isActive ? 'opacity-60' : ''}`}
                     >
-                      <span>{isIT ? '💻' : '📱'}</span>
-                      <span>{code} Profile</span>
+                      <span>{profDef.name}</span>
+                      {!profDef.isActive && <span className="text-[9px] uppercase">(Inactive)</span>}
                       <span
                         className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
                           isSelected ? 'bg-black/20 text-white' : 'bg-[#f0f4ec] text-[#436320]'
@@ -692,61 +1049,94 @@ export const UserManagement: React.FC = () => {
 
               {/* Profile Groups */}
               <div className="space-y-6">
-                {(['PR', 'WR', 'HW', 'RR', 'DR'] as ProfileCode[])
-                  .filter((code) => selectedProfileFilter === 'ALL' || selectedProfileFilter === code)
-                  .map((code) => {
-                    const prof = ALL_PROFILES[code];
-                    const isIT = ['PR', 'WR', 'HW'].includes(code);
-                    const members = allUsers.filter(
-                      (u) =>
-                        (u.profileCode ||
-                          (u.team === 'IT' || u.department?.toLowerCase().includes('it') ? 'PR' : 'RR')) === code
+                {profiles
+                  .filter((p) => selectedProfileFilter === 'ALL' || selectedProfileFilter.toUpperCase() === p.code.toUpperCase())
+                  .map((profDef) => {
+                    const code = profDef.code;
+                    const sysProf = ALL_PROFILES[code as keyof typeof ALL_PROFILES];
+                    const linkedTeam = teams.find((t) => t.id.toLowerCase() === profDef.teamId.toLowerCase());
+                    const isSMM = profDef.teamId.toLowerCase() === 'smm';
+                    const members = scopedUsers.filter(
+                      (u) => (u.profileCode || (resolveUserTeamId(u, teams) === 'it' ? 'PR' : 'RR')).toUpperCase() === code.toUpperCase()
                     );
 
                     return (
                       <div
                         key={code}
-                        className="rounded-3xl border border-[#e2ebd9] bg-white overflow-hidden shadow-sm"
+                        className={`rounded-3xl border border-[#e2ebd9] bg-white overflow-hidden shadow-sm ${
+                          !profDef.isActive ? 'opacity-75' : ''
+                        }`}
                       >
                         {/* Profile Header */}
                         <div
                           className={`p-4 sm:p-5 border-b border-[#e2ebd9] flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                            isIT ? 'bg-blue-50/50' : 'bg-purple-50/50'
+                            isSMM ? 'bg-purple-50/50' : 'bg-blue-50/50'
                           }`}
                         >
                           <div className="flex items-center gap-3">
                             <span
                               className={`px-3 py-1 rounded-xl text-xs font-black uppercase tracking-wider ${
-                                isIT
-                                  ? 'bg-blue-100 text-blue-800 border border-blue-200'
-                                  : 'bg-purple-100 text-purple-800 border border-purple-200'
+                                isSMM
+                                  ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                                  : 'bg-blue-100 text-blue-800 border border-blue-200'
                               }`}
                             >
                               {code} Profile
                             </span>
                             <div>
-                              <h4 className="text-sm font-black text-[#101010] flex items-center gap-2">
-                                {prof?.title || code}
-                                <span
-                                  className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
-                                    isIT
-                                      ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                      : 'bg-purple-50 text-purple-700 border border-purple-200'
-                                  }`}
-                                >
-                                  {isIT ? 'IT Solutions' : 'SMM Strategy'}
+                              <h4 className="text-sm font-black text-[#101010] flex flex-wrap items-center gap-2">
+                                {profDef.fullName || sysProf?.title || profDef.name}
+                                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase bg-white text-[#436320] border border-[#e2ebd9]">
+                                  {linkedTeam?.name || profDef.teamName || profDef.teamId}
                                 </span>
+                                {!profDef.isActive && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase bg-slate-200 text-slate-700">
+                                    Inactive
+                                  </span>
+                                )}
                               </h4>
                               <p className="text-xs text-[#666666] mt-0.5 line-clamp-1">
-                                {prof?.description || ''}
+                                {profDef.description || sysProf?.description || ''}
                               </p>
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2 self-end sm:self-auto">
-                            <span className="text-xs text-[#555555] font-semibold">
-                              {members.length} {members.length === 1 ? 'member' : 'members'} assigned
+                          <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+                            <span className="text-xs text-[#555555] font-semibold mr-1">
+                              {members.length} {members.length === 1 ? 'member' : 'members'}
                             </span>
+                            {canManageGlobalTeamsProfiles && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openAssignProfileMembers(profDef)}
+                                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-white hover:bg-[#f0f4ec] text-[#436320] border border-[#e2ebd9] flex items-center gap-1 cursor-pointer"
+                                >
+                                  <UserPlus className="w-3.5 h-3.5" />
+                                  <span>Assign Employees</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditProfileModal(profDef)}
+                                  className="p-1.5 rounded-xl bg-white hover:bg-[#f0f4ec] text-[#555555] border border-[#e2ebd9] cursor-pointer"
+                                  title="Edit Profile"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleProfileActive(profDef)}
+                                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer flex items-center gap-1 ${
+                                    profDef.isActive
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-slate-100 text-slate-600 border-slate-300'
+                                  }`}
+                                >
+                                  <Power className="w-3 h-3" />
+                                  <span>{profDef.isActive ? 'Active' : 'Inactive'}</span>
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -788,7 +1178,9 @@ export const UserManagement: React.FC = () => {
                                     <div className="flex flex-wrap items-center gap-3 text-xs text-[#666666] mt-1">
                                       <span className="text-[#333333] font-medium">{u.email}</span>
                                       <span>•</span>
-                                      <span className="text-[#101010] font-semibold">{u.department || 'IT Solutions'}</span>
+                                      <span className="text-[#101010] font-semibold">
+                                        {linkedTeam?.name || u.department || resolveUserTeam(u, teams)}
+                                      </span>
                                       <span>•</span>
                                       <span
                                         className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
@@ -810,14 +1202,14 @@ export const UserManagement: React.FC = () => {
                                 </div>
 
                                 <div className="flex items-center gap-2 self-end md:self-auto">
-                                  {hasPermission('pm.members', 'edit') && (
+                                  {canManageEmployeeInScope(u, teams, 'edit') && (
                                     <>
                                       <button
                                         onClick={() => openQuickDeptModal(u)}
                                         className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white hover:bg-[#f0f4ec] text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
                                       >
                                         <Building2 className="w-3.5 h-3.5 text-[#598327]" />
-                                        <span>Update Dept & Profile</span>
+                                        <span>Update Team & Profile</span>
                                       </button>
 
                                       <button
@@ -832,6 +1224,158 @@ export const UserManagement: React.FC = () => {
                                 </div>
                               </div>
                             ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
+          {/* VIEW B: TEAMS & DEPARTMENTS MANAGEMENT */}
+          {membersView === 'teams_management' && (
+            <div className="space-y-6">
+              <div className="bg-white border border-[#e2ebd9] rounded-3xl p-5 sm:p-6 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="p-2 rounded-xl bg-[#8cc540]/15 text-[#436320] border border-[#8cc540]/30">
+                      <Building2 className="w-5 h-5" />
+                    </span>
+                    <h3 className="text-base font-black text-[#101010]">
+                      Teams & Departments Configuration
+                    </h3>
+                  </div>
+                  <p className="text-xs text-[#666666] max-w-2xl leading-relaxed">
+                    Create departments (IT, SMM, SEO, Development, Design, etc.), assign Team Managers, activate/deactivate divisions, and assign employees.
+                  </p>
+                </div>
+
+                {canManageGlobalTeamsProfiles && (
+                  <button
+                    type="button"
+                    onClick={openCreateTeamModal}
+                    className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-1.5 shadow-sm cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add New Team</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {teams
+                  .filter((t) => hasFullMembersView || isTeamManagerFor(t, teams))
+                  .map((team) => {
+                    const teamMembers = allUsers.filter(
+                      (u) => resolveUserTeamId(u, teams).toLowerCase() === team.id.toLowerCase()
+                    );
+                    const linkedProfiles = profiles.filter(
+                      (p) => p.teamId.toLowerCase() === team.id.toLowerCase()
+                    );
+                    const canAssignThisTeam = canManageGlobalTeamsProfiles || isTeamManagerFor(team, teams);
+
+                    return (
+                      <div
+                        key={team.id}
+                        className={`rounded-3xl border border-[#e2ebd9] bg-white p-5 space-y-4 shadow-sm ${
+                          !team.isActive ? 'opacity-70 bg-slate-50' : ''
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase bg-[#f0f4ec] text-[#436320] border border-[#e2ebd9]">
+                                {team.code}
+                              </span>
+                              <h4 className="text-base font-black text-[#101010]">{team.name}</h4>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  team.isActive
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {team.isActive ? 'Active' : 'Inactive'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#666666] mt-1">{team.description || 'Configured CRM department'}</p>
+                          </div>
+
+                          {canManageGlobalTeamsProfiles && (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openEditTeamModal(team)}
+                                className="p-2 rounded-xl bg-[#f8faf6] hover:bg-[#edf3e7] text-[#555555] border border-[#e2ebd9] cursor-pointer"
+                                title="Edit Team & Manager"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleTeamActive(team)}
+                                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer flex items-center gap-1 ${
+                                  team.isActive
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-slate-100 text-slate-600 border-slate-300'
+                                }`}
+                              >
+                                <Power className="w-3 h-3" />
+                                <span>{team.isActive ? 'Active' : 'Off'}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Manager & Metrics */}
+                        <div className="grid grid-cols-2 gap-3 p-3 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] text-xs">
+                          <div>
+                            <span className="text-[10px] font-bold uppercase text-[#666666] block">
+                              Team Manager
+                            </span>
+                            <span className="font-bold text-[#101010] flex items-center gap-1.5 mt-0.5">
+                              <UserCog className="w-3.5 h-3.5 text-[#598327]" />
+                              {team.managerName || 'Unassigned'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] font-bold uppercase text-[#666666] block">
+                              Team Roster
+                            </span>
+                            <span className="font-black text-[#101010] mt-0.5 block">
+                              {teamMembers.length} member{teamMembers.length === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Linked Profiles */}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-bold text-[#666666] mr-1">Profiles:</span>
+                          {linkedProfiles.length === 0 ? (
+                            <span className="text-[#888888]">None linked yet</span>
+                          ) : (
+                            linkedProfiles.map((p) => (
+                              <span
+                                key={p.code}
+                                className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 font-bold"
+                              >
+                                {p.code}
+                              </span>
+                            ))
+                          )}
+                        </div>
+
+                        {canAssignThisTeam && (
+                          <div className="pt-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => openAssignTeamMembers(team)}
+                              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#f8faf6] hover:bg-[#8cc540] text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer"
+                            >
+                              <UserPlus className="w-3.5 h-3.5" />
+                              <span>Assign Employees to {team.code}</span>
+                            </button>
                           </div>
                         )}
                       </div>
@@ -858,6 +1402,20 @@ export const UserManagement: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {/* Dynamic Team Filter */}
+                  <select
+                    value={selectedTeamFilter}
+                    onChange={(e) => setSelectedTeamFilter(e.target.value)}
+                    className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-[#101010] cursor-pointer"
+                  >
+                    <option value="ALL">All Teams</option>
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.code})
+                      </option>
+                    ))}
+                  </select>
+
                   {/* Module Scope Filter */}
                   <div className="flex items-center gap-1 bg-[#f8faf6] p-1 rounded-xl border border-[#e2ebd9]">
                     <span className="text-[10px] text-[#888888] font-bold uppercase px-1.5">Scope:</span>
@@ -1573,6 +2131,35 @@ export const UserManagement: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider mb-1">
+                    Team / Division
+                  </label>
+                  <select
+                    value={formTeamId}
+                    onChange={(e) => {
+                      const nextTeamId = e.target.value;
+                      setFormTeamId(nextTeamId);
+                      const matchedTeam = teams.find((t) => t.id.toLowerCase() === nextTeamId.toLowerCase());
+                      const teamProf = profiles.find((p) => p.teamId.toLowerCase() === nextTeamId.toLowerCase() && p.isActive);
+                      if (teamProf) {
+                        setFormProfileCode(teamProf.code);
+                      }
+                      if (matchedTeam) {
+                        setFormDepartment(matchedTeam.name);
+                        setFormSalesDepartment(matchedTeam.code);
+                      }
+                    }}
+                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium cursor-pointer"
+                  >
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.code}){!t.isActive ? ' [Inactive]' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider mb-1">
                     Profile Code
                   </label>
                   <select
@@ -1580,15 +2167,21 @@ export const UserManagement: React.FC = () => {
                     onChange={(e) => {
                       const code = e.target.value as ProfileCode;
                       setFormProfileCode(code);
-                      setFormDepartment(getDefaultDepartmentForProfile(code));
+                      const profObj = profiles.find((p) => p.code.toUpperCase() === code.toUpperCase());
+                      if (profObj) {
+                        setFormTeamId(profObj.teamId);
+                        setFormDepartment(profObj.fullName || getDefaultDepartmentForProfile(code));
+                      } else {
+                        setFormDepartment(getDefaultDepartmentForProfile(code));
+                      }
                     }}
                     className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium cursor-pointer"
                   >
-                    <option value="PR">PR (IT Solutions)</option>
-                    <option value="WR">WR (IT Web Architecture)</option>
-                    <option value="HW">HW (IT Hardware & Cloud)</option>
-                    <option value="RR">RR (SMM Strategy)</option>
-                    <option value="DR">DR (SMM Performance Ads)</option>
+                    {profiles.map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.code} — {p.name} ({p.teamName || p.teamId.toUpperCase()})
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1695,48 +2288,81 @@ export const UserManagement: React.FC = () => {
                 </div>
               </div>
 
+              {/* 0. Select Team / Division */}
+              <div>
+                <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider mb-1.5">
+                  1. Select Team / Department
+                </label>
+                <select
+                  value={quickDeptTeamId}
+                  onChange={(e) => {
+                    const tid = e.target.value;
+                    setQuickDeptTeamId(tid);
+                    const matchedTeam = teams.find((t) => t.id.toLowerCase() === tid.toLowerCase());
+                    const matchingProf = profiles.find((p) => p.teamId.toLowerCase() === tid.toLowerCase() && p.isActive);
+                    if (matchingProf) setQuickDeptProfileCode(matchingProf.code);
+                    if (!isCustomDept && matchedTeam) {
+                      setQuickDepartment(matchedTeam.name);
+                    }
+                  }}
+                  className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-bold cursor-pointer"
+                >
+                  {teams
+                    .filter((t) => t.isActive)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.code})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
               {/* 1. Select Profile Code */}
               <div>
                 <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider mb-2">
-                  1. Select Member Profile
+                  2. Select Member Profile
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {(['PR', 'WR', 'HW', 'RR', 'DR'] as ProfileCode[]).map((code) => {
-                    const prof = ALL_PROFILES[code];
-                    const isSelected = quickDeptProfileCode === code;
-                    const isIT = ['PR', 'WR', 'HW'].includes(code);
+                  {profiles
+                    .filter((p) => p.isActive)
+                    .map((profDef) => {
+                    const code = profDef.code;
+                    const sysProf = ALL_PROFILES[code as keyof typeof ALL_PROFILES];
+                    const isSelected = quickDeptProfileCode.toUpperCase() === code.toUpperCase();
+                    const isSMM = profDef.teamId.toLowerCase() === 'smm';
                     return (
                       <button
                         key={code}
                         type="button"
                         onClick={() => {
                           setQuickDeptProfileCode(code);
+                          setQuickDeptTeamId(profDef.teamId);
                           if (!isCustomDept) {
-                            setQuickDepartment(getDefaultDepartmentForProfile(code));
+                            setQuickDepartment(profDef.fullName || getDefaultDepartmentForProfile(code));
                           }
                         }}
                         className={`p-3 rounded-2xl border text-left transition-all cursor-pointer relative ${
                           isSelected
-                            ? isIT
-                              ? 'bg-blue-50 border-blue-400 ring-2 ring-blue-300'
-                              : 'bg-purple-50 border-purple-400 ring-2 ring-purple-300'
+                            ? isSMM
+                              ? 'bg-purple-50 border-purple-400 ring-2 ring-purple-300'
+                              : 'bg-blue-50 border-blue-400 ring-2 ring-blue-300'
                             : 'bg-[#f8faf6] border-[#e2ebd9] hover:border-[#8cc540]'
                         }`}
                       >
                         <div className="flex items-center justify-between">
                           <span
                             className={`text-xs font-black px-2 py-0.5 rounded uppercase ${
-                              isIT ? 'bg-blue-100 text-blue-800' : 'bg-purple-100 text-purple-800'
+                              isSMM ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'
                             }`}
                           >
                             {code} Profile
                           </span>
                           <span className="text-[10px] text-[#666666] font-semibold">
-                            {isIT ? '💻 IT Team' : '📱 SMM Team'}
+                            {profDef.teamName || profDef.teamId.toUpperCase()}
                           </span>
                         </div>
                         <h5 className="text-xs font-bold text-[#101010] mt-1 truncate">
-                          {prof?.title || code}
+                          {profDef.name || sysProf?.title || code}
                         </h5>
                       </button>
                     );
@@ -2098,6 +2724,365 @@ export const UserManagement: React.FC = () => {
                   {isDeleting ? 'Deleting...' : 'Permanently Delete Member'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Team Modal */}
+      {teamModalOpen && (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setTeamModalOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-md bg-white border border-[#e2ebd9] rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between p-4 sm:p-5 border-b border-[#e2ebd9] bg-[#f8faf6]">
+              <h3 className="text-base font-black text-[#101010]">
+                {editingTeam ? `Edit Team (${editingTeam.code})` : 'Add New Team / Department'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTeamModalOpen(false)}
+                className="p-2 rounded-xl text-[#888888] hover:text-[#101010] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTeamModal} className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label className="block font-bold text-[#555555] uppercase mb-1">Team Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. SEO Team, Design Studio"
+                    value={teamFormName}
+                    onChange={(e) => setTeamFormName(e.target.value)}
+                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 font-bold text-[#101010]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-[#555555] uppercase mb-1">Code *</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingTeam?.isSystem)}
+                    placeholder="e.g. SEO"
+                    value={teamFormCode}
+                    onChange={(e) => setTeamFormCode(e.target.value.toUpperCase())}
+                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 font-mono font-bold text-[#101010] disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#555555] uppercase mb-1">Assign Team Manager</label>
+                <select
+                  value={teamFormManagerId}
+                  onChange={(e) => setTeamFormManagerId(e.target.value)}
+                  className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 font-bold text-[#101010] cursor-pointer"
+                >
+                  <option value="">— No Team Manager Assigned —</option>
+                  {allUsers
+                    .filter((u) => u.status === 'active')
+                    .map((u) => (
+                      <option key={u.uid} value={u.uid}>
+                        {u.name} ({u.role.replace(/_/g, ' ')})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#555555] uppercase mb-1">Description</label>
+                <input
+                  type="text"
+                  placeholder="Department responsibilities..."
+                  value={teamFormDesc}
+                  onChange={(e) => setTeamFormDesc(e.target.value)}
+                  className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-[#101010]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setTeamModalOpen(false)}
+                  className="px-4 py-2 rounded-xl font-bold text-[#666666] hover:bg-[#edf3e7] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingConfig}
+                  className="px-5 py-2 rounded-xl font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] cursor-pointer"
+                >
+                  {isSavingConfig ? 'Saving...' : editingTeam ? 'Save Team' : 'Create Team'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Assign Employees to Team Modal */}
+      {assignTeamMembersTarget && (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setAssignTeamMembersTarget(null)}
+        >
+          <div
+            className="relative w-full max-w-lg max-h-[85vh] bg-white border border-[#e2ebd9] rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 sm:p-5 border-b border-[#e2ebd9] bg-[#f8faf6] flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black text-[#101010]">
+                  Assign Employees to {assignTeamMembersTarget.name}
+                </h3>
+                <p className="text-xs text-[#666666]">
+                  Selected employees will be assigned to {assignTeamMembersTarget.code} Team.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignTeamMembersTarget(null)}
+                className="p-2 rounded-xl text-[#888888] hover:text-[#101010] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+              {allUsers
+                .filter((u) => u.status === 'active')
+                .map((u) => {
+                  const checked = selectedTeamMemberUids.includes(u.uid);
+                  return (
+                    <label
+                      key={u.uid}
+                      className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer ${
+                        checked ? 'bg-[#f0f4ec] border-[#8cc540]' : 'bg-white border-[#e2ebd9]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedTeamMemberUids((prev) =>
+                              checked ? prev.filter((id) => id !== u.uid) : [...prev, u.uid]
+                            )
+                          }
+                        />
+                        <div>
+                          <span className="text-xs font-black text-[#101010] block">{u.name}</span>
+                          <span className="text-[11px] text-[#666666]">
+                            Current: {resolveUserTeam(u, teams)} • {u.profileCode || 'PR'}
+                          </span>
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+            </div>
+            <div className="p-4 border-t border-[#e2ebd9] bg-[#f8faf6] flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAssignTeamMembersTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-[#666666] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSavingConfig}
+                onClick={handleSaveTeamMemberAssignments}
+                className="px-5 py-2 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] cursor-pointer"
+              >
+                {isSavingConfig ? 'Saving...' : 'Save Assignments'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Profile Modal */}
+      {profileModalOpen && (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setProfileModalOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-md bg-white border border-[#e2ebd9] rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between p-4 sm:p-5 border-b border-[#e2ebd9] bg-[#f8faf6]">
+              <h3 className="text-base font-black text-[#101010]">
+                {editingProfileDef ? `Edit Profile (${editingProfileDef.code})` : 'Add New Specialization Profile'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(false)}
+                className="p-2 rounded-xl text-[#888888] hover:text-[#101010] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProfileModal} className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-[#555555] uppercase mb-1">Code *</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingProfileDef)}
+                    placeholder="e.g. SEO"
+                    value={profFormCode}
+                    onChange={(e) => setProfFormCode(e.target.value.toUpperCase())}
+                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 font-mono font-bold text-[#101010] disabled:opacity-60"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block font-bold text-[#555555] uppercase mb-1">Profile Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. SEO Specialist"
+                    value={profFormName}
+                    onChange={(e) => setProfFormName(e.target.value)}
+                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 font-bold text-[#101010]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#555555] uppercase mb-1">Assign to Team *</label>
+                <select
+                  value={profFormTeamId}
+                  onChange={(e) => setProfFormTeamId(e.target.value)}
+                  className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 font-bold text-[#101010] cursor-pointer"
+                >
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#555555] uppercase mb-1">Description</label>
+                <input
+                  type="text"
+                  placeholder="Role & deliverable focus..."
+                  value={profFormDesc}
+                  onChange={(e) => setProfFormDesc(e.target.value)}
+                  className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-[#101010]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setProfileModalOpen(false)}
+                  className="px-4 py-2 rounded-xl font-bold text-[#666666] hover:bg-[#edf3e7] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingConfig}
+                  className="px-5 py-2 rounded-xl font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] cursor-pointer"
+                >
+                  {isSavingConfig ? 'Saving...' : editingProfileDef ? 'Save Profile' : 'Create Profile'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Assign Employees to Profile Modal */}
+      {assignProfileMembersTarget && (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setAssignProfileMembersTarget(null)}
+        >
+          <div
+            className="relative w-full max-w-lg max-h-[85vh] bg-white border border-[#e2ebd9] rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 sm:p-5 border-b border-[#e2ebd9] bg-[#f8faf6] flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black text-[#101010]">
+                  Assign Employees to {assignProfileMembersTarget.code} Profile
+                </h3>
+                <p className="text-xs text-[#666666]">
+                  Updates profile specialization and aligns team to {assignProfileMembersTarget.teamName}.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignProfileMembersTarget(null)}
+                className="p-2 rounded-xl text-[#888888] hover:text-[#101010] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+              {allUsers
+                .filter((u) => u.status === 'active')
+                .map((u) => {
+                  const checked = selectedProfileMemberUids.includes(u.uid);
+                  return (
+                    <label
+                      key={u.uid}
+                      className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer ${
+                        checked ? 'bg-[#f0f4ec] border-[#8cc540]' : 'bg-white border-[#e2ebd9]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedProfileMemberUids((prev) =>
+                              checked ? prev.filter((id) => id !== u.uid) : [...prev, u.uid]
+                            )
+                          }
+                        />
+                        <div>
+                          <span className="text-xs font-black text-[#101010] block">{u.name}</span>
+                          <span className="text-[11px] text-[#666666]">
+                            Current: {u.profileCode || 'PR'} ({resolveUserTeam(u, teams)})
+                          </span>
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+            </div>
+            <div className="p-4 border-t border-[#e2ebd9] bg-[#f8faf6] flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAssignProfileMembersTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-[#666666] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSavingConfig}
+                onClick={handleSaveProfileMemberAssignments}
+                className="px-5 py-2 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] cursor-pointer"
+              >
+                {isSavingConfig ? 'Saving...' : 'Save Assignments'}
+              </button>
             </div>
           </div>
         </div>

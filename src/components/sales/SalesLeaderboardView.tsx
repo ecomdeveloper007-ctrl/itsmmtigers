@@ -35,7 +35,10 @@ export const SalesLeaderboardView: React.FC = () => {
     salesSettings,
   } = useSales();
 
-  const { selectedMonth, selectedYear, openWinnerModal } = useApp();
+  const { selectedMonth, selectedYear, openWinnerModal, teams, profiles } = useApp();
+  const activeTeams = teams.filter((t) => t.isActive);
+  const activeProfiles = profiles.filter((p) => p.isActive);
+  const currSymbol = salesSettings.currencySymbol || '₹';
 
   const items = salesLeaderboardData.items;
 
@@ -128,8 +131,11 @@ export const SalesLeaderboardView: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
           >
             <option value="all">All Departments</option>
-            <option value="IT">IT Sales (PR, WR, HW)</option>
-            <option value="SMM">SMM Sales (DR, RR)</option>
+            {activeTeams.map((team) => (
+              <option key={team.id} value={team.code}>
+                {team.name}
+              </option>
+            ))}
           </select>
 
           {/* Profile Filter */}
@@ -139,11 +145,14 @@ export const SalesLeaderboardView: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
           >
             <option value="all">All Profiles</option>
-            <option value="PR">PR Profile (IT)</option>
-            <option value="WR">WR Profile (IT)</option>
-            <option value="HW">HW Profile (IT)</option>
-            <option value="DR">DR Profile (SMM)</option>
-            <option value="RR">RR Profile (SMM)</option>
+            {Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)])).map((code) => {
+              const prof = activeProfiles.find((p) => p.code === code);
+              return (
+                <option key={code} value={code}>
+                  {code} Profile ({prof?.teamName || prof?.teamId?.toUpperCase() || 'Team'})
+                </option>
+              );
+            })}
           </select>
         </div>
       </div>
@@ -357,10 +366,10 @@ export const SalesLeaderboardView: React.FC = () => {
 
                     {/* Order Value */}
                     <td className="p-4 text-right">
-                      <div className="font-bold text-amber-900">
-                        ${(item.orderValue || 0).toLocaleString()}
+                      <div className="font-bold text-amber-900 tabular-nums">
+                        {currSymbol}{(item.orderValue || 0).toLocaleString()}
                       </div>
-                      <div className="text-[10px] text-amber-700 font-medium">
+                      <div className="text-[10px] text-amber-700 font-medium tabular-nums">
                         {item.orderValueScore ?? 0} / 30
                       </div>
                     </td>

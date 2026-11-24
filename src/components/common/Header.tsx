@@ -35,8 +35,13 @@ import {
   Layers,
   KeyRound,
   Crown,
+  Building2,
+  Briefcase,
+  ClipboardCheck,
+  BarChart3,
 } from 'lucide-react';
 import { usePermissions } from '../../context/PermissionContext';
+import { useOrg } from '../../context/OrgContext';
 import { EditProfileModal } from './EditProfileModal';
 
 export const Header: React.FC = () => {
@@ -60,7 +65,9 @@ export const Header: React.FC = () => {
   } = useApp();
 
   const { openSalesEntryModal, setSalesActiveTab, salesActiveTab, setIsSalesImportModalOpen } = useSales();
+  const { orgActiveTab, setOrgActiveTab } = useOrg();
   const { hasPermission, canAccessSection, canAccessModule } = usePermissions();
+  const canAccessOrgModule = canAccessModule('organization') || canAccessModule('evaluation');
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isDemoSwitchOpen, setIsDemoSwitchOpen] = useState(false);
@@ -210,8 +217,8 @@ export const Header: React.FC = () => {
               </span>
             </div>
 
-            {/* Global Team/Module Switcher: PM vs Sales */}
-            {(canAccessModule('pm') || canAccessModule('sales')) && (
+            {/* Global Team/Module Switcher: PM vs Sales vs Org & Evals */}
+            {(canAccessModule('pm') || canAccessModule('sales') || canAccessOrgModule) && (
               <div className="flex items-center bg-[#f0f4ec] p-1 rounded-2xl border border-[#e2ebd9] shadow-inner ml-1">
                 {canAccessModule('pm') && (
                   <button
@@ -241,6 +248,21 @@ export const Header: React.FC = () => {
                     <TrendingUp className="w-3.5 h-3.5 text-[#101010]" />
                     <span className="hidden sm:inline">Sales Team</span>
                     <span className="sm:hidden">Sales</span>
+                  </button>
+                )}
+                {canAccessOrgModule && (
+                  <button
+                    onClick={() => setActiveModule('org')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                      activeModule === 'org'
+                        ? 'bg-[#101010] text-white shadow-xs'
+                        : 'text-[#666666] hover:text-[#101010]'
+                    }`}
+                    title="Organization Settings & Individual Performance Evaluation"
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5 text-[#8cc540]" />
+                    <span className="hidden sm:inline">Org & Evals</span>
+                    <span className="sm:hidden">Org</span>
                   </button>
                 )}
               </div>
@@ -511,6 +533,80 @@ export const Header: React.FC = () => {
                     </div>
                   )}
 
+                  {/* Organization & Evaluation Quick Navigation */}
+                  {canAccessOrgModule && (
+                    <div className="py-2 space-y-1">
+                      <p className="px-3 text-[10px] font-black text-[#888888] uppercase tracking-wider">
+                        Org & Evaluations
+                      </p>
+                      {canAccessSection('eval.evaluations') && (
+                        <button
+                          onClick={() => {
+                            setActiveModule('org');
+                            setOrgActiveTab('org-evaluations');
+                            setIsProfileOpen(false);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg text-[#101010] hover:bg-[#f5f5f5]"
+                        >
+                          <ClipboardCheck className="w-4 h-4 text-[#598327]" />
+                          Individual Evaluation
+                        </button>
+                      )}
+                      {canAccessSection('eval.reports') && (
+                        <button
+                          onClick={() => {
+                            setActiveModule('org');
+                            setOrgActiveTab('org-reports');
+                            setIsProfileOpen(false);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg text-[#101010] hover:bg-[#f5f5f5]"
+                        >
+                          <BarChart3 className="w-4 h-4 text-blue-600" />
+                          Evaluation Reports
+                        </button>
+                      )}
+                      {(canAccessSection('org.teams') || canAccessSection('org.team_members')) && (
+                        <button
+                          onClick={() => {
+                            setActiveModule('org');
+                            setOrgActiveTab('org-teams');
+                            setIsProfileOpen(false);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg text-[#101010] hover:bg-[#f5f5f5]"
+                        >
+                          <Building2 className="w-4 h-4 text-indigo-600" />
+                          Team Management
+                        </button>
+                      )}
+                      {canAccessSection('org.profiles') && (
+                        <button
+                          onClick={() => {
+                            setActiveModule('org');
+                            setOrgActiveTab('org-profiles');
+                            setIsProfileOpen(false);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg text-[#101010] hover:bg-[#f5f5f5]"
+                        >
+                          <Briefcase className="w-4 h-4 text-purple-600" />
+                          Profile Management
+                        </button>
+                      )}
+                      {canAccessSection('org.kpis') && (
+                        <button
+                          onClick={() => {
+                            setActiveModule('org');
+                            setOrgActiveTab('org-kpis');
+                            setIsProfileOpen(false);
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg text-[#101010] hover:bg-[#f5f5f5]"
+                        >
+                          <Target className="w-4 h-4 text-amber-600" />
+                          KPI Management
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {/* Administration Controls */}
                   {(canAccessSection('pm.members') ||
                     canAccessSection('pm.kpis') ||
@@ -768,6 +864,86 @@ export const Header: React.FC = () => {
                     </button>
                   )}
                 </>
+              )}
+            </>
+          ) : activeModule === 'org' ? (
+            <>
+              {/* Organization Settings & Performance Evaluation Navigation */}
+              {canAccessSection('eval.evaluations') && (
+                <button
+                  onClick={() => setOrgActiveTab('org-evaluations')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                    orgActiveTab === 'org-evaluations'
+                      ? 'bg-[#8cc540] text-[#101010] shadow-xs'
+                      : 'text-[#555555] hover:text-[#101010] hover:bg-[#f5f5f5]'
+                  }`}
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  <span>Individual Evaluation</span>
+                </button>
+              )}
+
+              {canAccessSection('eval.reports') && (
+                <button
+                  onClick={() => setOrgActiveTab('org-reports')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                    orgActiveTab === 'org-reports'
+                      ? 'bg-[#8cc540] text-[#101010] shadow-xs'
+                      : 'text-[#555555] hover:text-[#101010] hover:bg-[#f5f5f5]'
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>Evaluation Reports</span>
+                </button>
+              )}
+
+              {(canAccessSection('org.teams') ||
+                canAccessSection('org.team_members') ||
+                canAccessSection('org.profiles') ||
+                canAccessSection('org.kpis')) && (
+                <div className="h-4 w-px bg-[#e2ebd9] mx-1"></div>
+              )}
+
+              {(canAccessSection('org.teams') || canAccessSection('org.team_members')) && (
+                <button
+                  onClick={() => setOrgActiveTab('org-teams')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                    orgActiveTab === 'org-teams'
+                      ? 'bg-[#101010] text-white shadow-xs'
+                      : 'text-[#555555] hover:text-[#101010] hover:bg-[#f5f5f5]'
+                  }`}
+                >
+                  <Building2 className="w-3.5 h-3.5 text-[#8cc540]" />
+                  <span>Team Management</span>
+                </button>
+              )}
+
+              {canAccessSection('org.profiles') && (
+                <button
+                  onClick={() => setOrgActiveTab('org-profiles')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                    orgActiveTab === 'org-profiles'
+                      ? 'bg-[#101010] text-white shadow-xs'
+                      : 'text-[#555555] hover:text-[#101010] hover:bg-[#f5f5f5]'
+                  }`}
+                >
+                  <Briefcase className="w-3.5 h-3.5 text-[#8cc540]" />
+                  <span>Profile Management</span>
+                </button>
+              )}
+
+              {canAccessSection('org.kpis') && (
+                <button
+                  onClick={() => setOrgActiveTab('org-kpis')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                    orgActiveTab === 'org-kpis'
+                      ? 'bg-[#101010] text-white shadow-xs'
+                      : 'text-[#555555] hover:text-[#101010] hover:bg-[#f5f5f5]'
+                  }`}
+                >
+                  <Target className="w-3.5 h-3.5 text-[#8cc540]" />
+                  <span>KPI Management</span>
+                </button>
               )}
             </>
           ) : (
@@ -1076,8 +1252,8 @@ export const Header: React.FC = () => {
             </div>
 
             {/* Mobile Module Switcher */}
-            {(canAccessModule('pm') || canAccessModule('sales')) && (
-              <div className="flex items-center bg-[#f0f4ec] p-1 rounded-xl border border-[#e2ebd9]">
+            {(canAccessModule('pm') || canAccessModule('sales') || canAccessOrgModule) && (
+              <div className="flex items-center bg-[#f0f4ec] p-1 rounded-xl border border-[#e2ebd9] gap-1">
                 {canAccessModule('pm') && (
                   <button
                     onClick={() => setActiveModule('pm')}
@@ -1086,7 +1262,7 @@ export const Header: React.FC = () => {
                     }`}
                   >
                     <Building className="w-3.5 h-3.5 text-[#8cc540]" />
-                    <span>PM Module</span>
+                    <span>PM</span>
                   </button>
                 )}
                 {canAccessModule('sales') && (
@@ -1097,7 +1273,18 @@ export const Header: React.FC = () => {
                     }`}
                   >
                     <TrendingUp className="w-3.5 h-3.5 text-[#101010]" />
-                    <span>Sales Division</span>
+                    <span>Sales</span>
+                  </button>
+                )}
+                {canAccessOrgModule && (
+                  <button
+                    onClick={() => setActiveModule('org')}
+                    className={`flex-1 py-1.5 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      activeModule === 'org' ? 'bg-[#101010] text-white shadow-xs' : 'text-[#666666]'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5 text-[#8cc540]" />
+                    <span>Org & Evals</span>
                   </button>
                 )}
               </div>
@@ -1258,6 +1445,69 @@ export const Header: React.FC = () => {
                     className="p-2 rounded-lg text-left text-xs font-bold bg-[#101010] text-[#8cc540] flex items-center gap-2 hover:bg-[#222222]"
                   >
                     <KeyRound className="w-4 h-4 text-[#8cc540]" /> Roles & Permissions
+                  </button>
+                )}
+              </div>
+            ) : activeModule === 'org' ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                {canAccessSection('eval.evaluations') && (
+                  <button
+                    onClick={() => {
+                      setOrgActiveTab('org-evaluations');
+                      setIsMobileMenuOpen(false);
+                    }}
+                    className={`p-2.5 rounded-xl text-left text-xs font-bold flex items-center gap-2 ${orgActiveTab === 'org-evaluations' ? 'bg-[#8cc540] text-[#101010]' : 'bg-[#f5f5f5] text-[#101010]'}`}
+                  >
+                    <ClipboardCheck className="w-4 h-4 text-[#598327]" />
+                    <span>Individual Eval</span>
+                  </button>
+                )}
+                {canAccessSection('eval.reports') && (
+                  <button
+                    onClick={() => {
+                      setOrgActiveTab('org-reports');
+                      setIsMobileMenuOpen(false);
+                    }}
+                    className={`p-2.5 rounded-xl text-left text-xs font-bold flex items-center gap-2 ${orgActiveTab === 'org-reports' ? 'bg-[#8cc540] text-[#101010]' : 'bg-[#f5f5f5] text-[#101010]'}`}
+                  >
+                    <BarChart3 className="w-4 h-4 text-blue-600" />
+                    <span>Eval Reports</span>
+                  </button>
+                )}
+                {(canAccessSection('org.teams') || canAccessSection('org.team_members')) && (
+                  <button
+                    onClick={() => {
+                      setOrgActiveTab('org-teams');
+                      setIsMobileMenuOpen(false);
+                    }}
+                    className={`p-2.5 rounded-xl text-left text-xs font-bold flex items-center gap-2 ${orgActiveTab === 'org-teams' ? 'bg-[#101010] text-white' : 'bg-[#f5f5f5] text-[#101010]'}`}
+                  >
+                    <Building2 className="w-4 h-4 text-[#8cc540]" />
+                    <span>Team Mgmt</span>
+                  </button>
+                )}
+                {canAccessSection('org.profiles') && (
+                  <button
+                    onClick={() => {
+                      setOrgActiveTab('org-profiles');
+                      setIsMobileMenuOpen(false);
+                    }}
+                    className={`p-2.5 rounded-xl text-left text-xs font-bold flex items-center gap-2 ${orgActiveTab === 'org-profiles' ? 'bg-[#101010] text-white' : 'bg-[#f5f5f5] text-[#101010]'}`}
+                  >
+                    <Briefcase className="w-4 h-4 text-purple-600" />
+                    <span>Profile Mgmt</span>
+                  </button>
+                )}
+                {canAccessSection('org.kpis') && (
+                  <button
+                    onClick={() => {
+                      setOrgActiveTab('org-kpis');
+                      setIsMobileMenuOpen(false);
+                    }}
+                    className={`p-2.5 rounded-xl text-left text-xs font-bold flex items-center gap-2 ${orgActiveTab === 'org-kpis' ? 'bg-[#101010] text-white' : 'bg-[#f5f5f5] text-[#101010]'}`}
+                  >
+                    <Target className="w-4 h-4 text-amber-600" />
+                    <span>KPI Mgmt</span>
                   </button>
                 )}
               </div>

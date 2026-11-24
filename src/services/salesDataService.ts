@@ -377,9 +377,9 @@ export class SalesDataService {
     email: string;
     avatarUrl?: string;
     department?: string;
-    team?: 'IT' | 'SMM' | 'Operations' | 'Leadership';
+    team?: string;
     profileCode?: string;
-    salesDepartment?: 'IT' | 'SMM';
+    salesDepartment?: string;
     salesProfileCode?: SalesProfileCode;
     salesAssignedProfiles?: SalesProfileCode[];
     moduleAssignment?: 'pm' | 'sales' | 'both';

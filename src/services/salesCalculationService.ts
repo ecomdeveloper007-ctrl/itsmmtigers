@@ -359,7 +359,7 @@ export function computeCompleteSalesRecord(
 ): SalesPerformanceRecord {
   const profileCode = raw.profileCode;
   const config = getProfileSettings(settings, profileCode);
-  const department = raw.department || config.department || (['PR', 'WR', 'HW'].includes(profileCode) ? 'IT' : 'SMM');
+  const department = raw.department || config.department || (['DR', 'RR'].includes(profileCode) ? 'SMM' : 'IT');
 
   const reachouts = sanitizeSalesNumber(raw.reachouts ?? raw.totalReachout);
   const conversions = sanitizeSalesNumber(raw.conversions ?? raw.orderConvert);
@@ -694,7 +694,7 @@ export function calculateSalesLeaderboard(
   filterMonth: string,
   filterYear: number,
   filterWeek: string = 'all',
-  departmentFilter: 'all' | 'IT' | 'SMM' = 'all',
+  departmentFilter: 'all' | string = 'all',
   profileFilter: 'all' | SalesProfileCode = 'all',
   rewardLevelFilter: string = 'all',
   searchQuery: string = '',
@@ -1147,13 +1147,26 @@ export function getDepartmentPerformance(
   records: SalesPerformanceRecord[],
   employees: SalesEmployee[],
   department: SalesDepartment,
-  settings: SalesRewardSettings
+  settings: SalesRewardSettings,
+  extraProfileCodes?: SalesProfileCode[]
 ): SalesDepartmentSummary {
-  const profileCodes: SalesProfileCode[] = department === 'IT' ? ['PR', 'WR', 'HW'] : ['DR', 'RR'];
+  const defaultDeptCodes: SalesProfileCode[] =
+    department === 'IT' ? ['PR', 'WR', 'HW'] : department === 'SMM' ? ['DR', 'RR'] : [];
+  const configuredDeptCodes = Object.values(settings?.profiles || {})
+    .filter((p) => p.department?.toUpperCase() === department.toUpperCase())
+    .map((p) => p.profileCode);
+  const recordDeptCodes = records
+    .filter((r) => (r.department || '').toUpperCase() === department.toUpperCase())
+    .map((r) => r.profileCode);
+  const profileCodes = Array.from(
+    new Set([...defaultDeptCodes, ...configuredDeptCodes, ...recordDeptCodes, ...(extraProfileCodes || [])])
+  );
   const profiles = profileCodes.map((code) => getProfilePerformance(records, employees, code, settings));
 
-  const deptRecords = records.filter((r) => r.department === department);
-  const deptEmployees = employees.filter((e) => e.department === department && e.status === 'active');
+  const deptRecords = records.filter((r) => (r.department || '').toUpperCase() === department.toUpperCase());
+  const deptEmployees = employees.filter(
+    (e) => (e.department || '').toUpperCase() === department.toUpperCase() && e.status === 'active'
+  );
 
   let totalReachout = 0;
   let totalConversions = 0;

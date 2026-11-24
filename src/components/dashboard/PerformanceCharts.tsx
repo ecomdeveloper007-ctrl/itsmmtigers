@@ -5,15 +5,17 @@ import {
   TrendingUp,
   DollarSign,
   Briefcase,
-  PieChart,
   Layers,
 } from 'lucide-react';
+import { getEffectiveKPITarget } from '../../services/calculationService';
 
 export const PerformanceCharts: React.FC = () => {
-  const { leaderboardData, settings } = useApp();
+  const { leaderboardData, settings, kpis, selectedTeam, selectedMonth, selectedYear, selectedPeriodId } = useApp();
   const { rankings } = leaderboardData;
 
   const [activeChart, setActiveChart] = useState<'revenue' | 'score' | 'projects' | 'achievement'>('revenue');
+
+  const sym = settings.currencySymbol || '$';
 
   const activeRankings = rankings.filter(
     (r) => (r.weeksSubmitted ?? 0) > 0 || (r.revenueGenerated ?? 0) > 0 || (r.projectClosed ?? 0) > 0
@@ -33,9 +35,23 @@ export const PerformanceCharts: React.FC = () => {
     );
   }
 
+  const revenueKpi = kpis.find((k) => k.key === 'revenueGenerated' || k.id === 'kpi_revenue');
+  const projectsKpi = kpis.find((k) => k.key === 'projectClosed' || k.id === 'kpi_projects');
+
+  const targetContext = {
+    month: selectedMonth,
+    year: selectedYear,
+    periodId: selectedPeriodId !== 'all' ? selectedPeriodId : undefined,
+    team: selectedTeam !== 'all' ? selectedTeam : undefined,
+    teamId: selectedTeam !== 'all' ? selectedTeam : undefined,
+  };
+
+  const revenueTarget = revenueKpi ? getEffectiveKPITarget(revenueKpi, targetContext) : 10000;
+  const projectsTarget = projectsKpi ? getEffectiveKPITarget(projectsKpi, targetContext) : 25;
+
   // Max calculations for scaling
-  const maxRevenue = Math.max(...activeRankings.map((r) => r.revenueGenerated), 10000);
-  const maxProjects = Math.max(...activeRankings.map((r) => r.projectClosed), 25);
+  const maxRevenue = Math.max(...activeRankings.map((r) => r.revenueGenerated), revenueTarget || 1);
+  const maxProjects = Math.max(...activeRankings.map((r) => r.projectClosed), projectsTarget || 1);
   const maxScore = 100;
 
   return (
@@ -47,7 +63,7 @@ export const PerformanceCharts: React.FC = () => {
             <BarChart3 className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="text-base font-black text-[#101010]">Performance Analytics & Insights</h3>
+            <h3 className="text-base font-black text-[#101010]">Performance Analytics &amp; Insights</h3>
             <p className="text-xs text-[#666666] font-medium">
               Comparative visualization across team members
             </p>
@@ -57,8 +73,9 @@ export const PerformanceCharts: React.FC = () => {
         {/* Chart View Toggle Tabs */}
         <div className="flex items-center gap-1.5 p-1 bg-[#f5f5f5] rounded-xl border border-[#e2ebd9] overflow-x-auto w-full sm:w-auto">
           <button
+            type="button"
             onClick={() => setActiveChart('revenue')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 ${
               activeChart === 'revenue'
                 ? 'bg-[#8cc540] text-[#101010] shadow-sm font-black'
                 : 'text-[#666666] hover:text-[#101010]'
@@ -67,8 +84,9 @@ export const PerformanceCharts: React.FC = () => {
             <DollarSign className="w-3.5 h-3.5" /> Revenue Comparison
           </button>
           <button
+            type="button"
             onClick={() => setActiveChart('score')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 ${
               activeChart === 'score'
                 ? 'bg-[#8cc540] text-[#101010] shadow-sm font-black'
                 : 'text-[#666666] hover:text-[#101010]'
@@ -77,8 +95,9 @@ export const PerformanceCharts: React.FC = () => {
             <TrendingUp className="w-3.5 h-3.5" /> Final Scores
           </button>
           <button
+            type="button"
             onClick={() => setActiveChart('projects')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 ${
               activeChart === 'projects'
                 ? 'bg-[#8cc540] text-[#101010] shadow-sm font-black'
                 : 'text-[#666666] hover:text-[#101010]'
@@ -87,8 +106,9 @@ export const PerformanceCharts: React.FC = () => {
             <Briefcase className="w-3.5 h-3.5" /> Projects Closed
           </button>
           <button
+            type="button"
             onClick={() => setActiveChart('achievement')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 ${
               activeChart === 'achievement'
                 ? 'bg-[#8cc540] text-[#101010] shadow-sm font-black'
                 : 'text-[#666666] hover:text-[#101010]'
@@ -102,20 +122,24 @@ export const PerformanceCharts: React.FC = () => {
       {/* Chart 1: Revenue Generated */}
       {activeChart === 'revenue' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between text-xs text-[#666666] font-medium">
+          <div className="flex items-center justify-between text-xs text-[#666666] font-medium tabular-nums">
             <span>Team Member</span>
-            <span>Target Benchmark: $10,000</span>
+            <span>
+              Target Benchmark: {sym}
+              {revenueTarget.toLocaleString()}
+            </span>
           </div>
 
           <div className="space-y-3.5">
             {activeRankings.map((member) => {
               const rev = member.revenueGenerated ?? 0;
+              const memberTarget = member.breakdown?.['kpi_revenue']?.target ?? revenueTarget;
               const pct = Math.min((rev / (maxRevenue || 1)) * 100, 100);
-              const targetPct = (10000 / (maxRevenue || 1)) * 100;
+              const targetPct = ((memberTarget || 0) / (maxRevenue || 1)) * 100;
               const achievePct = member.breakdown?.['kpi_revenue']?.achievementPercentage ?? 0;
               return (
                 <div key={member.userId} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs tabular-nums">
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-[#101010]">{member.userName}</span>
                       <span className="text-[10px] text-[#666666]">
@@ -123,21 +147,21 @@ export const PerformanceCharts: React.FC = () => {
                       </span>
                     </div>
                     <span className="font-black text-[#3d591d]">
-                      ${rev.toLocaleString()}
+                      {sym}
+                      {rev.toLocaleString()}
                     </span>
                   </div>
 
                   <div className="relative w-full h-4 bg-[#f5f5f5] rounded-full overflow-hidden p-0.5 border border-[#e2ebd9]">
-                    {/* Target line indicator */}
                     <div
                       className="absolute top-0 bottom-0 w-0.5 bg-amber-500 z-10"
                       style={{ left: `${Math.min(targetPct, 100)}%` }}
-                      title="Target: $10,000"
-                    ></div>
+                      title={`Target: ${sym}${memberTarget.toLocaleString()}`}
+                    />
                     <div
                       className="h-full bg-[#8cc540] rounded-full transition-all duration-700"
                       style={{ width: `${pct}%` }}
-                    ></div>
+                    />
                   </div>
                 </div>
               );
@@ -149,9 +173,9 @@ export const PerformanceCharts: React.FC = () => {
       {/* Chart 2: Final Scores */}
       {activeChart === 'score' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between text-xs text-[#666666] font-medium">
+          <div className="flex items-center justify-between text-xs text-[#666666] font-medium tabular-nums">
             <span>Leaderboard Score Rating (Max 100)</span>
-            <span>Excellence Threshold: 90+</span>
+            <span>Excellence Threshold: {settings.excellenceThreshold || 90}+</span>
           </div>
 
           <div className="space-y-3.5">
@@ -159,12 +183,12 @@ export const PerformanceCharts: React.FC = () => {
               const scorePct = Math.min((member.finalScore / maxScore) * 100, 100);
               return (
                 <div key={member.userId} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs tabular-nums">
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-black text-[#888888] w-5">#{member.rank}</span>
                       <span className="font-bold text-[#101010]">{member.userName}</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#f3f8ef] text-[#436320] font-black border border-[#8cc540]/30">
-                        {member.performanceBand}
+                      <span className="text-[10px] text-[#436320] font-bold">
+                        · {member.performanceBand}
                       </span>
                     </div>
                     <div className="flex items-baseline gap-1">
@@ -179,7 +203,7 @@ export const PerformanceCharts: React.FC = () => {
                     <div
                       className="h-full bg-[#8cc540] rounded-full transition-all duration-700"
                       style={{ width: `${scorePct}%` }}
-                    ></div>
+                    />
                   </div>
                 </div>
               );
@@ -191,20 +215,21 @@ export const PerformanceCharts: React.FC = () => {
       {/* Chart 3: Projects Closed */}
       {activeChart === 'projects' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between text-xs text-[#666666] font-medium">
+          <div className="flex items-center justify-between text-xs text-[#666666] font-medium tabular-nums">
             <span>Projects Closed Comparison</span>
-            <span>Target Benchmark: 25 Projects</span>
+            <span>Target Benchmark: {projectsTarget} Projects</span>
           </div>
 
           <div className="space-y-3.5">
             {activeRankings.map((member) => {
-              const projPct = Math.min((member.projectClosed / maxProjects) * 100, 100);
+              const memberProjTarget = member.breakdown?.['kpi_projects']?.target ?? projectsTarget;
+              const projPct = Math.min((member.projectClosed / (maxProjects || 1)) * 100, 100);
               return (
                 <div key={member.userId} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs tabular-nums">
                     <span className="font-bold text-[#101010]">{member.userName}</span>
                     <span className="font-black text-[#598327]">
-                      {member.projectClosed} / 25 Projects
+                      {member.projectClosed} / {memberProjTarget} Projects
                     </span>
                   </div>
 
@@ -212,7 +237,7 @@ export const PerformanceCharts: React.FC = () => {
                     <div
                       className="h-full bg-[#8cc540] rounded-full transition-all duration-700"
                       style={{ width: `${projPct}%` }}
-                    ></div>
+                    />
                   </div>
                 </div>
               );
@@ -232,9 +257,11 @@ export const PerformanceCharts: React.FC = () => {
               <div className="flex items-center justify-between border-b border-[#e2ebd9] pb-2">
                 <div>
                   <h4 className="font-bold text-[#101010] text-xs">{member.userName}</h4>
-                  <p className="text-[10px] text-[#666666]">Rank #{member.rank} • Score {member.finalScoreDisplay}</p>
+                  <p className="text-[10px] text-[#666666] tabular-nums">
+                    Rank #{member.rank} · Score {member.finalScoreDisplay}
+                  </p>
                 </div>
-                <span className="text-xs font-black text-[#436320]">
+                <span className="text-xs font-black text-[#436320] tabular-nums">
                   {member.achievementPercentage.toFixed(0)}% Avg
                 </span>
               </div>
@@ -247,7 +274,7 @@ export const PerformanceCharts: React.FC = () => {
                   score: number;
                 }[]).map((kpi) => (
                   <div key={kpi.kpiId} className="space-y-1">
-                    <div className="flex justify-between text-[10px]">
+                    <div className="flex justify-between text-[10px] tabular-nums">
                       <span className="text-[#666666] font-medium">{kpi.kpiName}</span>
                       <span className="font-bold text-[#101010]">
                         {kpi.achievementPercentage.toFixed(0)}% ({kpi.score.toFixed(2)})
@@ -257,7 +284,7 @@ export const PerformanceCharts: React.FC = () => {
                       <div
                         className="h-full bg-[#8cc540] rounded-full"
                         style={{ width: `${Math.min(kpi.achievementPercentage, 100)}%` }}
-                      ></div>
+                      />
                     </div>
                   </div>
                 ))}

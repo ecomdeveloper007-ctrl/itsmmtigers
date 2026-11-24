@@ -32,17 +32,19 @@ export const SalesPerformanceView: React.FC = () => {
     setIsSalesImportModalOpen,
     selectedWeek,
     setSelectedWeek,
-    addToast,
   } = useSales();
 
-  const { selectedMonth, selectedYear } = useApp();
+  const { selectedMonth, selectedYear, teams, profiles, addToast } = useApp();
+  const activeTeams = teams.filter((t) => t.isActive);
+  const activeProfiles = profiles.filter((p) => p.isActive);
+  const currSymbol = salesSettings.currencySymbol || '₹';
   const { currentUser, isAdmin, isSuperAdmin } = useAuth();
   const { hasPermission } = usePermissions();
   const canEditRecord = hasPermission('sales.performance_records', 'edit');
   const canDeleteRecord = hasPermission('sales.performance_records', 'delete');
 
   const [search, setSearch] = useState('');
-  const [deptFilter, setDeptFilter] = useState<'all' | 'IT' | 'SMM'>('all');
+  const [deptFilter, setDeptFilter] = useState<'all' | string>('all');
   const [profileFilter, setProfileFilter] = useState<'all' | SalesProfileCode>('all');
   const [deletingRecord, setDeletingRecord] = useState<SalesPerformanceRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
@@ -183,8 +185,11 @@ export const SalesPerformanceView: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
           >
             <option value="all">All Departments</option>
-            <option value="IT">IT Sales</option>
-            <option value="SMM">SMM Sales</option>
+            {activeTeams.map((team) => (
+              <option key={team.id} value={team.code}>
+                {team.name}
+              </option>
+            ))}
           </select>
 
           <select
@@ -193,11 +198,14 @@ export const SalesPerformanceView: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
           >
             <option value="all">All Profiles</option>
-            <option value="PR">PR (IT Solutions)</option>
-            <option value="WR">WR (IT Web Arch)</option>
-            <option value="HW">HW (IT Cloud Infra)</option>
-            <option value="DR">DR (SMM Direct Response)</option>
-            <option value="RR">RR (SMM Retainers)</option>
+            {Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)])).map((code) => {
+              const prof = activeProfiles.find((p) => p.code === code);
+              return (
+                <option key={code} value={code}>
+                  {code} ({prof?.fullName || prof?.name || code})
+                </option>
+              );
+            })}
           </select>
         </div>
       </div>
@@ -285,10 +293,10 @@ export const SalesPerformanceView: React.FC = () => {
                     </td>
 
                     <td className="p-4 text-right">
-                      <div className="font-bold text-amber-900">
-                        ${(rec.orderValue || 0).toLocaleString()}
+                      <div className="font-bold text-amber-900 tabular-nums">
+                        {currSymbol}{(rec.orderValue || 0).toLocaleString()}
                       </div>
-                      <div className="text-[10px] text-amber-700 font-medium">
+                      <div className="text-[10px] text-amber-700 font-medium tabular-nums">
                         {rec.orderValueScore ?? 0}/30
                       </div>
                     </td>

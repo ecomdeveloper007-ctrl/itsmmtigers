@@ -4,12 +4,6 @@ import { useApp } from '../../context/AppContext';
 import {
   Sparkles,
   Building,
-  Target,
-  Users,
-  Award,
-  Trophy,
-  Percent,
-  CheckCircle2,
   Sliders,
   ChevronRight,
 } from 'lucide-react';
@@ -21,22 +15,28 @@ export const SalesProfilePerformanceView: React.FC = () => {
     profileSummaries,
     salesSettings,
     salesEmployees,
-    salesRecords,
     setSalesActiveTab,
     setSelectedProfile,
     setSelectedEmployeeForDetail,
   } = useSales();
 
-  const { selectedMonth, selectedYear } = useApp();
+  const { selectedMonth, selectedYear, teams, profiles } = useApp();
+  const activeTeams = teams.filter((t) => t.isActive);
+  const activeProfiles = profiles.filter((p) => p.isActive);
+  const currSymbol = salesSettings.currencySymbol || '₹';
 
-  const [selectedDeptTab, setSelectedDeptTab] = useState<'all' | 'IT' | 'SMM'>('all');
+  const [selectedDeptTab, setSelectedDeptTab] = useState<'all' | string>('all');
 
-  const profileCodes: SalesProfileCode[] =
-    selectedDeptTab === 'IT'
-      ? ['PR', 'WR', 'HW']
-      : selectedDeptTab === 'SMM'
-      ? ['DR', 'RR']
-      : ['PR', 'WR', 'HW', 'DR', 'RR'];
+  const allProfileCodes: SalesProfileCode[] = Array.from(
+    new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code), ...Object.keys(profileSummaries || {})])
+  );
+
+  const profileCodes = allProfileCodes.filter((code) => {
+    if (selectedDeptTab === 'all') return true;
+    const profDef = activeProfiles.find((p) => p.code === code);
+    const metaDept = profDef?.teamName || profDef?.teamId?.toUpperCase() || SALES_PROFILES_META[code]?.department || 'IT';
+    return metaDept.toUpperCase() === selectedDeptTab.toUpperCase();
+  });
 
   return (
     <div className="space-y-6">
@@ -55,7 +55,7 @@ export const SalesProfilePerformanceView: React.FC = () => {
             Sales Profiles & Fair Target Benchmarks
           </h1>
           <p className="text-xs sm:text-sm text-[#555555] mt-0.5">
-            Role-specific evaluation targets ensuring fair comparisons across distinct IT and SMM functions
+            Role-specific evaluation targets ensuring fair comparisons across configured teams and profiles
           </p>
         </div>
 
@@ -69,7 +69,7 @@ export const SalesProfilePerformanceView: React.FC = () => {
       </div>
 
       {/* Department Tabs */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={() => setSelectedDeptTab('all')}
           className={`px-4 py-2 rounded-2xl text-xs font-black transition-all cursor-pointer ${
@@ -78,30 +78,25 @@ export const SalesProfilePerformanceView: React.FC = () => {
               : 'bg-white text-[#555555] border border-[#e2ebd9] hover:bg-[#f8faf6]'
           }`}
         >
-          All 5 Sales Profiles
+          All Profiles ({allProfileCodes.length})
         </button>
-        <button
-          onClick={() => setSelectedDeptTab('IT')}
-          className={`px-4 py-2 rounded-2xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
-            selectedDeptTab === 'IT'
-              ? 'bg-[#8cc540] text-[#101010] shadow-sm'
-              : 'bg-white text-[#555555] border border-[#e2ebd9] hover:bg-[#f8faf6]'
-          }`}
-        >
-          <Building className="w-3.5 h-3.5" />
-          <span>IT Profiles (PR, WR, HW)</span>
-        </button>
-        <button
-          onClick={() => setSelectedDeptTab('SMM')}
-          className={`px-4 py-2 rounded-2xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
-            selectedDeptTab === 'SMM'
-              ? 'bg-[#8cc540] text-[#101010] shadow-sm'
-              : 'bg-white text-[#555555] border border-[#e2ebd9] hover:bg-[#f8faf6]'
-          }`}
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          <span>SMM Profiles (DR, RR)</span>
-        </button>
+        {(activeTeams.length > 0 ? activeTeams : [
+          { id: 'it', code: 'IT', name: 'IT Sales' },
+          { id: 'smm', code: 'SMM', name: 'SMM Sales' },
+        ]).map((team) => (
+          <button
+            key={team.id}
+            onClick={() => setSelectedDeptTab(team.code)}
+            className={`px-4 py-2 rounded-2xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
+              selectedDeptTab === team.code
+                ? 'bg-[#8cc540] text-[#101010] shadow-sm'
+                : 'bg-white text-[#555555] border border-[#e2ebd9] hover:bg-[#f8faf6]'
+            }`}
+          >
+            {team.code === 'IT' ? <Building className="w-3.5 h-3.5" /> : <Sparkles className="w-3.5 h-3.5" />}
+            <span>{team.name}</span>
+          </button>
+        ))}
       </div>
 
       {/* Profile Cards Grid */}
@@ -110,7 +105,15 @@ export const SalesProfilePerformanceView: React.FC = () => {
           const summary = profileSummaries[code];
           const config = getProfileSettings(salesSettings, code);
           const meta = SALES_PROFILES_META[code];
-          const emps = salesEmployees.filter((e) => e.profileCode === code && e.status === 'active');
+          const profDef = activeProfiles.find((p) => p.code === code);
+          const displayDept = profDef?.teamName || profDef?.teamId?.toUpperCase() || meta?.department || config.department || 'Sales';
+          const displayName = meta?.name || profDef?.fullName || profDef?.name || `${code} Profile`;
+          const displayDesc = meta?.description || profDef?.description || `Sales performance benchmarks for ${code}`;
+          const emps = salesEmployees.filter(
+            (e) =>
+              e.status === 'active' &&
+              ((e.assignedProfiles && e.assignedProfiles.includes(code)) || e.profileCode === code)
+          );
 
           return (
             <div
@@ -126,21 +129,21 @@ export const SalesProfilePerformanceView: React.FC = () => {
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                        config.department === 'IT'
+                        displayDept === 'IT'
                           ? 'bg-blue-50 text-blue-700 border border-blue-200'
                           : 'bg-purple-50 text-purple-700 border border-purple-200'
                       }`}
                     >
-                      {config.department} Sales
+                      {displayDept} Sales
                     </span>
                   </div>
-                  <h3 className="text-lg font-black text-[#101010] mt-1.5">{meta.name}</h3>
-                  <p className="text-xs text-[#666666] mt-0.5">{meta.description}</p>
+                  <h3 className="text-lg font-black text-[#101010] mt-1.5">{displayName}</h3>
+                  <p className="text-xs text-[#666666] mt-0.5">{displayDesc}</p>
                 </div>
 
                 <div className="text-right">
                   <span className="text-[10px] text-[#777777] font-bold block">Assigned Reps</span>
-                  <span className="text-xl font-black text-[#101010]">{summary.employeeCount}</span>
+                  <span className="text-xl font-black text-[#101010] tabular-nums">{summary?.employeeCount ?? emps.length}</span>
                 </div>
               </div>
 
@@ -148,16 +151,20 @@ export const SalesProfilePerformanceView: React.FC = () => {
               <div className="grid grid-cols-3 gap-3 p-3.5 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] text-center">
                 <div>
                   <span className="text-[10px] font-bold text-[#666666] uppercase block">Avg Score</span>
-                  <span className="text-lg font-black text-[#101010]">{summary.avgScore} <span className="text-xs text-[#598327]">/ 100</span></span>
+                  <span className="text-lg font-black text-[#101010] tabular-nums">
+                    {summary?.avgScore ?? 0} <span className="text-xs text-[#598327]">/ 100</span>
+                  </span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-[#666666] uppercase block">Conversion Rate</span>
-                  <span className="text-lg font-black text-emerald-700">{summary.avgConversionRate}%</span>
+                  <span className="text-lg font-black text-emerald-700 tabular-nums">
+                    {summary?.conversionRate ?? summary?.avgConversionRate ?? 0}%
+                  </span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-[#666666] uppercase block">Total Rewards</span>
-                  <span className="text-lg font-black text-[#436320]">
-                    {salesSettings.currencySymbol}{(summary.totalRewards ?? 0).toLocaleString()}
+                  <span className="text-lg font-black text-[#436320] tabular-nums">
+                    {currSymbol}{(summary?.totalRewards ?? 0).toLocaleString()}
                   </span>
                 </div>
               </div>
@@ -171,37 +178,37 @@ export const SalesProfilePerformanceView: React.FC = () => {
 
                 {/* Reachout */}
                 <div className="p-3 rounded-xl bg-white border border-[#e2ebd9] flex items-center justify-between">
-                  <span className="font-bold text-[#101010]">1. Total Reachout</span>
-                  <div className="text-right">
-                    <span className="font-black text-[#101010]">{summary.avgReachout}</span>
-                    <span className="text-[#666666]"> / {config.reachoutTarget} (Weight: {config.reachoutWeight})</span>
+                  <span className="font-bold text-[#101010]">1. Total Reachouts</span>
+                  <div className="text-right tabular-nums">
+                    <span className="font-black text-[#101010]">{summary?.avgReachout ?? 0}</span>
+                    <span className="text-[#666666]"> / {config.reachoutBenchmark || 200} (Weight: 0%)</span>
                   </div>
                 </div>
 
-                {/* Orders */}
+                {/* Conversion Rate */}
                 <div className="p-3 rounded-xl bg-white border border-[#e2ebd9] flex items-center justify-between">
-                  <span className="font-bold text-[#101010]">2. Order Convert</span>
-                  <div className="text-right">
-                    <span className="font-black text-[#436320]">{summary.avgOrders}</span>
-                    <span className="text-[#666666]"> / {config.orderConvertTarget} (Weight: {config.orderConvertWeight})</span>
-                  </div>
-                </div>
-
-                {/* Repeat Orders */}
-                <div className="p-3 rounded-xl bg-white border border-[#e2ebd9] flex items-center justify-between">
-                  <span className="font-bold text-[#101010]">3. Repeat Orders</span>
-                  <div className="text-right">
-                    <span className="font-black text-[#101010]">{summary.avgRepeatOrders}</span>
-                    <span className="text-[#666666]"> / {config.repeatOrdersTarget} (Weight: {config.repeatOrdersWeight})</span>
+                  <span className="font-bold text-[#101010]">2. Conversion Rate</span>
+                  <div className="text-right tabular-nums">
+                    <span className="font-black text-[#436320]">{summary?.conversionRate ?? 0}%</span>
+                    <span className="text-[#666666]"> / {config.conversionTarget || 10}% (Weight: {config.conversionWeight ?? 50}%)</span>
                   </div>
                 </div>
 
                 {/* Follow-ups */}
                 <div className="p-3 rounded-xl bg-white border border-[#e2ebd9] flex items-center justify-between">
-                  <span className="font-bold text-[#101010]">4. Follow-up Sent</span>
-                  <div className="text-right">
-                    <span className="font-black text-[#101010]">{summary.avgFollowups}</span>
-                    <span className="text-[#666666]"> / {config.followupTarget} (Weight: {config.followupWeight})</span>
+                  <span className="font-bold text-[#101010]">3. Follow-ups Done</span>
+                  <div className="text-right tabular-nums">
+                    <span className="font-black text-[#101010]">{summary?.avgFollowups ?? 0}</span>
+                    <span className="text-[#666666]"> / {config.followupTarget || 100} (Weight: {config.followupWeight ?? 20}%)</span>
+                  </div>
+                </div>
+
+                {/* Order Value */}
+                <div className="p-3 rounded-xl bg-white border border-[#e2ebd9] flex items-center justify-between">
+                  <span className="font-bold text-[#101010]">4. Avg Order Value</span>
+                  <div className="text-right tabular-nums">
+                    <span className="font-black text-[#101010]">{currSymbol}{(summary?.avgOrderValue ?? 0).toLocaleString()}</span>
+                    <span className="text-[#666666]"> / {currSymbol}{(config.orderValueTarget || 100000).toLocaleString()} (Weight: {config.orderValueWeight ?? 30}%)</span>
                   </div>
                 </div>
               </div>

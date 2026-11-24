@@ -14,6 +14,11 @@
         "status": { "type": "string", "enum": ["active", "pending_approval", "rejected", "disabled"] },
         "department": { "type": "string" },
         "team": { "type": "string" },
+        "teamId": { "type": "string" },
+        "teamName": { "type": "string" },
+        "profileCode": { "type": "string" },
+        "managerId": { "type": "string" },
+        "managerName": { "type": "string" },
         "avatarUrl": { "type": "string" },
         "joiningDate": { "type": "string" },
         "createdAt": { "type": "string" },
@@ -33,6 +38,16 @@
         "weight": { "type": "number" },
         "defaultTarget": { "type": "number" },
         "active": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "inactive", "archived"] },
+        "scoringMethod": { "type": "string" },
+        "assignedTeams": { "type": "array" },
+        "assignedProfiles": { "type": "array" },
+        "teamTargets": { "type": "object" },
+        "teamWeeklyTargets": { "type": "object" },
+        "profileTargets": { "type": "object" },
+        "profileWeeklyTargets": { "type": "object" },
+        "description": { "type": "string" },
+        "archivedAt": { "type": "string" },
         "order": { "type": "number" }
       },
       "required": ["id", "key", "name", "weight", "defaultTarget"]
@@ -72,6 +87,12 @@
         "clientRating": { "type": "number" },
         "followupsCompleted": { "type": "number" },
         "repeatClients": { "type": "number" },
+        "teamId": { "type": "string" },
+        "teamName": { "type": "string" },
+        "department": { "type": "string" },
+        "profileCode": { "type": "string" },
+        "metrics": { "type": "object" },
+        "kpiSnapshot": { "type": "array" },
         "notes": { "type": "string" },
         "submittedBy": { "type": "string" },
         "createdAt": { "type": "string" },
@@ -91,7 +112,9 @@
         "currencySymbol": { "type": "string" },
         "companyName": { "type": "string" },
         "allowSelfSubmission": { "type": "boolean" },
-        "autoLockAfterDays": { "type": "number" }
+        "autoLockAfterDays": { "type": "number" },
+        "teams": { "type": "array" },
+        "profiles": { "type": "array" }
       }
     },
     "AuditLog": {

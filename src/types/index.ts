@@ -4,7 +4,7 @@ export type UserRole = 'super_admin' | 'admin' | 'team_member' | 'sales_member' 
 
 export type UserStatus = 'active' | 'disabled' | 'pending_approval' | 'rejected';
 
-export type TeamType = 'all' | 'it' | 'smm';
+export type TeamType = string;
 
 // IT Team Profile Codes: PR, WR, HW
 export type ITProfileCode = 'PR' | 'WR' | 'HW';
@@ -12,14 +12,42 @@ export type ITProfileCode = 'PR' | 'WR' | 'HW';
 // SMM Team Profile Codes: RR, DR
 export type SMMProfileCode = 'RR' | 'DR';
 
-export type ProfileCode = ITProfileCode | SMMProfileCode;
+export type ProfileCode = string;
+
+export interface TeamDefinition {
+  id: string; // e.g. 'it', 'smm', 'seo', 'development'
+  code: string; // e.g. 'IT', 'SMM', 'SEO'
+  name: string; // e.g. 'IT Team', 'SEO Team'
+  description?: string;
+  color?: string; // e.g. 'blue', 'purple', 'emerald', 'amber', 'cyan', 'rose'
+  managerId?: string;
+  managerName?: string;
+  isActive: boolean;
+  isSystem?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProfileDefinitionConfig {
+  code: string; // e.g. 'PR', 'WR', 'HW', 'RR', 'DR', or custom code
+  name: string; // short label e.g. 'PR Profile'
+  fullName: string;
+  teamId: string; // matches TeamDefinition.id or TeamDefinition.code
+  teamName?: string;
+  description?: string;
+  isActive: boolean;
+  isSystem?: boolean;
+  color?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
 
 export interface ProfileDefinition {
   code: ProfileCode;
   label: string;
   fullName: string;
   title: string;
-  team: 'IT' | 'SMM';
+  team: string;
   description: string;
   badgeBg: string;
   badgeText: string;
@@ -89,7 +117,7 @@ export const SMM_PROFILES: ProfileDefinition[] = [
 
 export const ALL_PROFILES_LIST: ProfileDefinition[] = [...IT_PROFILES, ...SMM_PROFILES];
 
-export const ALL_PROFILES: Record<ProfileCode, ProfileDefinition> = {
+export const ALL_PROFILES: Record<string, ProfileDefinition> = {
   PR: IT_PROFILES[0],
   WR: IT_PROFILES[1],
   HW: IT_PROFILES[2],
@@ -97,7 +125,7 @@ export const ALL_PROFILES: Record<ProfileCode, ProfileDefinition> = {
   DR: SMM_PROFILES[1],
 };
 
-export const PROFILE_DEPARTMENT_PRESETS: Record<ProfileCode, string[]> = {
+export const PROFILE_DEPARTMENT_PRESETS: Record<string, string[]> = {
   PR: [
     'IT Solutions & Product Delivery (PR)',
     'IT Client Solutions & Delivery',
@@ -139,10 +167,10 @@ export function getDefaultDepartmentForProfile(profileCode: ProfileCode): string
   return PROFILE_DEPARTMENT_PRESETS[profileCode]?.[0] || `${profileCode} Profile`;
 }
 
-export function getAllDepartmentPresets(): { profileCode: ProfileCode; team: 'IT' | 'SMM'; department: string }[] {
-  const result: { profileCode: ProfileCode; team: 'IT' | 'SMM'; department: string }[] = [];
+export function getAllDepartmentPresets(): { profileCode: ProfileCode; team: string; department: string }[] {
+  const result: { profileCode: ProfileCode; team: string; department: string }[] = [];
   (['PR', 'WR', 'HW', 'RR', 'DR'] as ProfileCode[]).forEach((code) => {
-    const team: 'IT' | 'SMM' = ['PR', 'WR', 'HW'].includes(code) ? 'IT' : 'SMM';
+    const team = ['PR', 'WR', 'HW'].includes(code) ? 'IT' : 'SMM';
     (PROFILE_DEPARTMENT_PRESETS[code] || []).forEach((dept) => {
       result.push({ profileCode: code, team, department: dept });
     });
@@ -162,12 +190,15 @@ export interface UserProfile {
   password?: string;
   avatarUrl?: string;
   department?: string;
-  team?: 'IT' | 'SMM' | 'Operations' | 'Leadership';
+  team?: string;
+  teamId?: string;
   profileCode?: ProfileCode;
+  managerId?: string;
+  managerName?: string;
   moduleAssignment?: ModuleAssignment;
-  salesDepartment?: 'IT' | 'SMM';
-  salesProfileCode?: 'PR' | 'WR' | 'HW' | 'DR' | 'RR';
-  salesAssignedProfiles?: ('PR' | 'WR' | 'HW' | 'DR' | 'RR')[];
+  salesDepartment?: string;
+  salesProfileCode?: string;
+  salesAssignedProfiles?: string[];
   permissionOverride?: UserPermissionOverride;
   joiningDate?: string;
   lastLogin?: string;
@@ -178,6 +209,16 @@ export interface UserProfile {
   createdAt: string;
   updatedAt: string;
 }
+
+export type KPIScoringMethod =
+  | 'percentage_capped'
+  | 'percentage_uncapped'
+  | 'higher_is_better_linear'
+  | 'lower_is_better'
+  | 'rating_scale'
+  | 'binary_target';
+
+export type KPIStatus = 'active' | 'inactive' | 'archived';
 
 export interface KPIConfig {
   id: string;
@@ -190,14 +231,26 @@ export interface KPIConfig {
   smmMonthlyTarget?: number; // target for SMM team
   itWeeklyTarget?: number; // weekly target for IT team
   smmWeeklyTarget?: number; // weekly target for SMM team
+  teamTargets?: Record<string, number>; // dynamic team monthly targets keyed by team id/code lowercase
+  teamWeeklyTargets?: Record<string, number>; // dynamic team weekly targets keyed by team id/code lowercase
+  profileTargets?: Record<string, number>; // profile monthly targets keyed by profileCode uppercase
+  profileWeeklyTargets?: Record<string, number>; // profile weekly targets keyed by profileCode uppercase
   unit: string; // e.g. 'projects', '$', 'rating', 'clients', 'upsells'
   isCurrency?: boolean;
   isRating?: boolean;
   min: number;
   max?: number;
   active: boolean;
+  status?: KPIStatus; // 'active' | 'inactive' | 'archived'
+  assignedTeams?: string[]; // empty or ['all'] = all teams; otherwise team ids/codes
+  assignedProfiles?: string[]; // empty or ['all'] = all profiles; otherwise profile codes
+  scoringMethod?: KPIScoringMethod;
+  description?: string;
   order: number;
   periodTargets?: Record<string, number>; // key: "month_August_2026" or "period_2026-08-w1" or "week_August_2026_Week 1"
+  createdAt?: string;
+  updatedAt?: string;
+  archivedAt?: string;
 }
 
 export type PeriodStatus = 'active' | 'locked' | 'completed';
@@ -215,21 +268,38 @@ export interface PerformancePeriod {
   createdAt: string;
 }
 
+export interface KPISnapshotEntry {
+  kpiId: string;
+  key: string;
+  name: string;
+  unit: string;
+  weight: number;
+  target: number;
+  scoringMethod?: KPIScoringMethod;
+  actual: number;
+  score: number;
+}
+
 export interface PerformanceRecord {
   id: string;
   userId: string;
   userName: string;
+  teamId?: string;
+  teamName?: string;
+  department?: string;
+  profileCode?: ProfileCode;
   periodId: string;
   month: string;
   year: number;
   weekName: string;
-  profileCode?: ProfileCode;
   projectClosed: number;
   revenueGenerated: number;
   upsells: number;
   clientRating: number;
   followupsCompleted: number;
   repeatClients: number;
+  metrics?: Record<string, number>; // dynamic KPI values keyed by kpi.key / kpi.id
+  kpiSnapshot?: KPISnapshotEntry[]; // preserved historical KPI targets & weights
   notes?: string;
   submittedBy: string;
   createdAt: string;
@@ -238,11 +308,14 @@ export interface PerformanceRecord {
 
 export interface KPIScoreBreakdown {
   kpiId: string;
+  kpiKey?: string;
   kpiName: string;
+  unit?: string;
+  scoringMethod?: KPIScoringMethod;
   actual: number;
   target: number;
   weight: number;
-  achievementPercentage: number; // Capped at 100%
+  achievementPercentage: number; // Capped at 100% (or uncapped if method allows)
   rawAchievementPercentage: number; // Before capping
   score: number;
 }
@@ -254,7 +327,9 @@ export interface MemberPerformanceSummary {
   userStatus: UserStatus;
   avatarUrl?: string;
   department?: string;
-  team?: 'IT' | 'SMM' | 'Operations' | 'Leadership';
+  team?: string;
+  teamId?: string;
+  teamName?: string;
   profileCode?: ProfileCode;
   month: string;
   year: number;
@@ -266,6 +341,8 @@ export interface MemberPerformanceSummary {
   clientRating: number; // Average rating
   followupsCompleted: number;
   repeatClients: number;
+  dynamicMetricTotals?: Record<string, number>;
+  applicableKpiIds?: string[];
   // Submissions count
   weeksSubmitted: number;
   // Calculated metrics
@@ -294,7 +371,7 @@ export interface ProfileRevenueItem {
   profileCode: ProfileCode;
   label: string;
   fullName: string;
-  team: 'IT' | 'SMM';
+  team: string;
   memberCount: number;
   projectCount: number;
   grossRevenue: number;
@@ -307,7 +384,7 @@ export interface ProfileRevenueItem {
 }
 
 export interface TeamRevenueGroup {
-  team: 'IT' | 'SMM';
+  team: string;
   teamName: string;
   memberCount: number;
   activeMembers: number; // alias for memberCount
@@ -331,6 +408,7 @@ export interface MonthEndRevenueSummary {
   smmTeam: TeamRevenueGroup;
   itRevenue: TeamRevenueGroup;
   smmRevenue: TeamRevenueGroup;
+  dynamicTeams?: TeamRevenueGroup[];
   grandTotal: {
     memberCount: number;
     projectCount: number;
@@ -339,8 +417,8 @@ export interface MonthEndRevenueSummary {
     platformFeeAmount: number;
     finalNetRevenue: number;
   };
-  profiles: Record<ProfileCode, ProfileRevenueItem>;
-  profileBreakdown: Record<ProfileCode, ProfileRevenueItem>;
+  profiles: Record<string, ProfileRevenueItem>;
+  profileBreakdown: Record<string, ProfileRevenueItem>;
 }
 
 export interface LeaderboardData {
@@ -359,6 +437,9 @@ export interface LeaderboardData {
   smmRankings?: MemberPerformanceSummary[];
   itWinner?: MemberPerformanceSummary;
   smmWinner?: MemberPerformanceSummary;
+  teamStatsMap?: Record<string, TeamStatsSummary>;
+  teamRankingsMap?: Record<string, MemberPerformanceSummary[]>;
+  teamWinnersMap?: Record<string, MemberPerformanceSummary | undefined>;
   revenueSummary?: MonthEndRevenueSummary;
 }
 
@@ -390,6 +471,8 @@ export interface AppSettings {
     tagline: string;
     primaryColor: string;
   };
+  teams?: TeamDefinition[];
+  profiles?: ProfileDefinitionConfig[];
 }
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning';

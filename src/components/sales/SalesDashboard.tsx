@@ -62,9 +62,13 @@ export const SalesDashboard: React.FC = () => {
     salesRecords,
     itDepartmentSummary,
     smmDepartmentSummary,
+    departmentSummaries,
   } = useSales();
 
-  const { selectedMonth, selectedYear, setSelectedMonth, setSelectedYear } = useApp();
+  const { selectedMonth, selectedYear, teams, profiles } = useApp();
+  const currSymbol = salesSettings.currencySymbol || '₹';
+  const activeTeams = teams.filter((t) => t.isActive);
+  const activeProfiles = profiles.filter((p) => p.isActive);
   const { currentUser } = useAuth();
   const { hasPermission, canAccessSection } = usePermissions();
   const matchedMember = findMatchingSalesEmployee(currentUser, salesEmployees);
@@ -315,7 +319,7 @@ export const SalesDashboard: React.FC = () => {
 
           {/* Department Filter */}
           {canManageSales && (
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 onClick={() => setSelectedDepartment('all')}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
@@ -326,28 +330,20 @@ export const SalesDashboard: React.FC = () => {
               >
                 All Depts
               </button>
-              <button
-                onClick={() => setSelectedDepartment('IT')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                  selectedDepartment === 'IT'
-                    ? 'bg-[#8cc540] text-[#101010]'
-                    : 'bg-[#f8faf6] text-[#666666] hover:bg-[#edf4e8]'
-                }`}
-              >
-                <Building className="w-3 h-3" />
-                <span>IT</span>
-              </button>
-              <button
-                onClick={() => setSelectedDepartment('SMM')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                  selectedDepartment === 'SMM'
-                    ? 'bg-[#8cc540] text-[#101010]'
-                    : 'bg-[#f8faf6] text-[#666666] hover:bg-[#edf4e8]'
-                }`}
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>SMM</span>
-              </button>
+              {activeTeams.map((team) => (
+                <button
+                  key={team.id}
+                  onClick={() => setSelectedDepartment(team.code)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                    selectedDepartment === team.code
+                      ? 'bg-[#8cc540] text-[#101010]'
+                      : 'bg-[#f8faf6] text-[#666666] hover:bg-[#edf4e8]'
+                  }`}
+                >
+                  {team.code === 'IT' ? <Building className="w-3 h-3" /> : <Sparkles className="w-3 h-3" />}
+                  <span>{team.code}</span>
+                </button>
+              ))}
             </div>
           )}
 
@@ -359,11 +355,14 @@ export const SalesDashboard: React.FC = () => {
               className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-1.5 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
             >
               <option value="all">All Sales Profiles</option>
-              <option value="PR">PR - Project Reachout</option>
-              <option value="WR">WR - Warm Reachout</option>
-              <option value="HW">HW - Hardware & Web</option>
-              <option value="DR">DR - Direct Reachout</option>
-              <option value="RR">RR - Referral & Rel.</option>
+              {Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)])).map((code) => {
+                const prof = activeProfiles.find((p) => p.code === code);
+                return (
+                  <option key={code} value={code}>
+                    {code} - {prof?.fullName || prof?.name || code}
+                  </option>
+                );
+              })}
             </select>
           )}
 
@@ -489,8 +488,8 @@ export const SalesDashboard: React.FC = () => {
 
               <div className="text-center px-2">
                 <span className="text-[10px] uppercase font-bold tracking-wider text-white/60 block">Order Value (30%)</span>
-                <span className="text-xl sm:text-2xl font-black text-amber-400">
-                  ${(winner.orderValue || 0).toLocaleString()}
+                <span className="text-xl sm:text-2xl font-black text-amber-400 tabular-nums">
+                  {currSymbol}{(winner.orderValue || 0).toLocaleString()}
                 </span>
                 <span className="text-[10px] text-white/60 block">Revenue</span>
               </div>
@@ -592,8 +591,8 @@ export const SalesDashboard: React.FC = () => {
               <span className="text-[10px] font-black uppercase tracking-wider">Order Value (30%)</span>
               <DollarSign className="w-3.5 h-3.5" />
             </div>
-            <div className="text-xl font-black text-amber-950">
-              ${(summary.totalOrderValue || 0).toLocaleString()}
+            <div className="text-xl font-black text-amber-950 tabular-nums">
+              {currSymbol}{(summary.totalOrderValue || 0).toLocaleString()}
             </div>
             <div className="text-[10px] text-amber-700 font-bold">Total Deal Revenue</div>
           </div>
@@ -604,7 +603,7 @@ export const SalesDashboard: React.FC = () => {
               <span className="text-[10px] font-black uppercase tracking-wider">Avg Score</span>
               <Award className="w-3.5 h-3.5" />
             </div>
-            <div className="text-xl font-black text-[#101010]">
+            <div className="text-xl font-black text-[#101010] tabular-nums">
               {summary.avgScore ?? 0} <span className="text-xs text-[#598327]">/100</span>
             </div>
             <div className="text-[10px] text-[#598327] font-bold">Team Index</div>
@@ -619,11 +618,15 @@ export const SalesDashboard: React.FC = () => {
               <span className="text-[10px] font-black uppercase tracking-wider">My Rank</span>
               <Trophy className="w-4 h-4 text-amber-500" />
             </div>
-            <div className="text-2xl font-black text-[#101010]">
-              #{myRank || 1} <span className="text-xs font-normal text-[#666666]">of {items.length}</span>
+            <div className="text-2xl font-black text-[#101010] tabular-nums">
+              {myRank > 0 ? `#${myRank}` : 'N/A'} <span className="text-xs font-normal text-[#666666]">of {items.length}</span>
             </div>
             <div className="text-[10px] text-[#598327] font-bold">
-              {myRank === 1 ? 'Current Winner!' : `${winner ? `${Math.max(0, Number((winner.totalPerformanceScore - myAvgScore).toFixed(1)))} behind #1` : 'Active Competitor'}`}
+              {myRank === 1
+                ? 'Current Winner!'
+                : myRank > 0
+                ? `${winner ? `${Math.max(0, Number((winner.totalPerformanceScore - myAvgScore).toFixed(1)))} behind #1` : 'Active Competitor'}`
+                : 'Not ranked yet'}
             </div>
           </div>
 
@@ -669,8 +672,8 @@ export const SalesDashboard: React.FC = () => {
               <span className="text-[10px] font-black uppercase tracking-wider">Order Value (30%)</span>
               <DollarSign className="w-4 h-4" />
             </div>
-            <div className="text-2xl font-black text-amber-950">
-              ${myTotalOrderValue.toLocaleString()}
+            <div className="text-2xl font-black text-amber-950 tabular-nums">
+              {currSymbol}{myTotalOrderValue.toLocaleString()}
             </div>
             <div className="text-[10px] text-amber-700 font-bold">Deal Size Revenue</div>
           </div>
@@ -760,7 +763,7 @@ export const SalesDashboard: React.FC = () => {
                       key={item.id}
                       onClick={() => handleViewEmployee(item.employeeId)}
                       className={`hover:bg-[#f8faf6] cursor-pointer transition-colors ${
-                        isMe ? 'bg-[#f5f9f0] border-l-4 border-l-[#8cc540]' : ''
+                        isMe ? 'bg-[#f5f9f0] ring-1 ring-inset ring-[#8cc540]/40' : ''
                       }`}
                     >
                       {/* Rank */}
@@ -846,8 +849,8 @@ export const SalesDashboard: React.FC = () => {
                       </td>
 
                       {/* Order Value */}
-                      <td className="p-3.5 text-right font-bold text-amber-900">
-                        ${(item.orderValue || 0).toLocaleString()}
+                      <td className="p-3.5 text-right font-bold text-amber-900 tabular-nums">
+                        {currSymbol}{(item.orderValue || 0).toLocaleString()}
                       </td>
 
                       {/* Performance Score */}
@@ -889,71 +892,66 @@ export const SalesDashboard: React.FC = () => {
       {/* 6. Performance Breakdown & Department Insights */}
       {canManageSales && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* IT Sales Department Card */}
-          <div className="bg-white rounded-3xl border border-[#e2ebd9] p-5 shadow-xs space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center border border-blue-200">
-                  <Building className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-black text-[#101010]">IT Sales Performance</h3>
-                  <p className="text-[11px] text-[#666666]">PR, WR, and HW Profiles</p>
-                </div>
-              </div>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-blue-50 text-blue-800 border border-blue-200">
-                {itDepartmentSummary?.activeCount ?? 0} Members
-              </span>
-            </div>
+          {(activeTeams.length > 0 ? activeTeams : [
+            { id: 'it', code: 'IT', name: 'IT Sales', description: 'PR, WR, and HW Profiles' },
+            { id: 'smm', code: 'SMM', name: 'SMM Sales', description: 'DR and RR Profiles' },
+          ]).map((team) => {
+            const deptSum =
+              departmentSummaries[team.code] ||
+              (team.code === 'IT' ? itDepartmentSummary : team.code === 'SMM' ? smmDepartmentSummary : undefined);
+            const isIT = team.code === 'IT';
+            const teamProfileCodes = activeProfiles
+              .filter((p) => p.teamId === team.id || p.teamId === team.code || p.teamName === team.name)
+              .map((p) => p.code);
 
-            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#f0f4ec] text-center">
-              <div>
-                <span className="text-[10px] text-[#777777] block">Avg Conv Rate</span>
-                <span className="font-black text-emerald-800 text-sm">{itDepartmentSummary?.avgConversionRate ?? 0}%</span>
-              </div>
-              <div>
-                <span className="text-[10px] text-[#777777] block">Total Revenue</span>
-                <span className="font-black text-amber-800 text-sm">${(itDepartmentSummary?.totalOrderValue || 0).toLocaleString()}</span>
-              </div>
-              <div>
-                <span className="text-[10px] text-[#777777] block">Avg Score</span>
-                <span className="font-black text-[#101010] text-sm">{itDepartmentSummary?.avgScore ?? 0}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* SMM Sales Department Card */}
-          <div className="bg-white rounded-3xl border border-[#e2ebd9] p-5 shadow-xs space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center border border-purple-200">
-                  <Sparkles className="w-4 h-4" />
+            return (
+              <div key={team.id} className="bg-white rounded-3xl border border-[#e2ebd9] p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center border ${
+                        isIT
+                          ? 'bg-blue-50 text-blue-700 border-blue-200'
+                          : 'bg-purple-50 text-purple-700 border-purple-200'
+                      }`}
+                    >
+                      {isIT ? <Building className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-black text-[#101010]">{team.name} Performance</h3>
+                      <p className="text-[11px] text-[#666666]">
+                        {teamProfileCodes.length > 0 ? `${teamProfileCodes.join(', ')} Profiles` : (team.description || `${team.code} Division`)}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                      isIT
+                        ? 'bg-blue-50 text-blue-800 border-blue-200'
+                        : 'bg-purple-50 text-purple-800 border-purple-200'
+                    }`}
+                  >
+                    {deptSum?.employeeCount ?? 0} Members
+                  </span>
                 </div>
-                <div>
-                  <h3 className="text-sm font-black text-[#101010]">SMM Sales Performance</h3>
-                  <p className="text-[11px] text-[#666666]">DR and RR Profiles</p>
+
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#f0f4ec] text-center">
+                  <div>
+                    <span className="text-[10px] text-[#777777] block">Avg Conv Rate</span>
+                    <span className="font-black text-emerald-800 text-sm tabular-nums">{deptSum?.overallConversionRate ?? 0}%</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-[#777777] block">Total Revenue</span>
+                    <span className="font-black text-amber-800 text-sm tabular-nums">{currSymbol}{(deptSum?.totalOrderValue || 0).toLocaleString()}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-[#777777] block">Avg Score</span>
+                    <span className="font-black text-[#101010] text-sm tabular-nums">{deptSum?.avgScore ?? 0}</span>
+                  </div>
                 </div>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-purple-50 text-purple-800 border border-purple-200">
-                {smmDepartmentSummary?.activeCount ?? 0} Members
-              </span>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#f0f4ec] text-center">
-              <div>
-                <span className="text-[10px] text-[#777777] block">Avg Conv Rate</span>
-                <span className="font-black text-emerald-800 text-sm">{smmDepartmentSummary?.avgConversionRate ?? 0}%</span>
-              </div>
-              <div>
-                <span className="text-[10px] text-[#777777] block">Total Revenue</span>
-                <span className="font-black text-amber-800 text-sm">${(smmDepartmentSummary?.totalOrderValue || 0).toLocaleString()}</span>
-              </div>
-              <div>
-                <span className="text-[10px] text-[#777777] block">Avg Score</span>
-                <span className="font-black text-[#101010] text-sm">{smmDepartmentSummary?.avgScore ?? 0}</span>
-              </div>
-            </div>
-          </div>
+            );
+          })}
         </div>
       )}
     </div>

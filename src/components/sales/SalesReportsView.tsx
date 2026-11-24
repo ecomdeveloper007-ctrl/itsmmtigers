@@ -3,29 +3,23 @@ import { useSales } from '../../context/SalesContext';
 import { useApp } from '../../context/AppContext';
 import { SalesProfileSummary } from '../../types/sales';
 import {
-  FileText,
   Download,
   Printer,
-  FileSpreadsheet,
-  Award,
-  Building,
-  Users,
-  CheckCircle2,
-  Share2,
 } from 'lucide-react';
 
 export const SalesReportsView: React.FC = () => {
   const {
     salesLeaderboardData,
-    salesEmployees,
     salesSettings,
     itDepartmentSummary,
     smmDepartmentSummary,
+    departmentSummaries,
     profileSummaries,
-    salesRecords,
   } = useSales();
 
-  const { selectedMonth, selectedYear } = useApp();
+  const { selectedMonth, selectedYear, teams } = useApp();
+  const activeTeams = teams.filter((t) => t.isActive);
+  const currSymbol = salesSettings.currencySymbol || '₹';
 
   const [reportType, setReportType] = useState<
     'leaderboard' | 'department' | 'profiles'
@@ -34,6 +28,18 @@ export const SalesReportsView: React.FC = () => {
   const items = salesLeaderboardData.items;
   const profileList: SalesProfileSummary[] = Object.values(profileSummaries) as SalesProfileSummary[];
 
+  const departmentList =
+    activeTeams.length > 0
+      ? activeTeams.map((t) => ({
+          code: t.code,
+          name: t.name,
+          summary: departmentSummaries[t.code] || (t.code === 'IT' ? itDepartmentSummary : smmDepartmentSummary),
+        }))
+      : [
+          { code: 'IT', name: 'IT Sales Division', summary: itDepartmentSummary },
+          { code: 'SMM', name: 'SMM Sales Division', summary: smmDepartmentSummary },
+        ];
+
   const handlePrint = () => {
     window.print();
   };
@@ -41,18 +47,25 @@ export const SalesReportsView: React.FC = () => {
   const handleExportCSV = () => {
     let csv = '';
     if (reportType === 'leaderboard') {
-      csv = `Rank,Employee,Department,Profile,Reachout,Orders,Repeat,Followups,Conversion Rate,Score\n`;
+      csv = `Rank,Employee,Department,Profile,Reachouts,Conversions,Order Value,Followups,Conversion Rate,Score\n`;
       items.forEach((i) => {
-        csv += `${i.rank},"${i.employeeName}","${i.department}","${i.profileCode}",${i.totalReachout},${i.orderConvert},${i.repeatOrders},${i.followupSent},${i.conversionRate}%,${i.totalPerformanceScore}\n`;
+        const reachouts = i.reachouts ?? i.totalReachout ?? 0;
+        const conversions = i.conversions ?? i.orderConvert ?? 0;
+        const followups = i.followups ?? i.followupSent ?? 0;
+        csv += `${i.rank},"${i.employeeName}","${i.department}","${i.profileCode}",${reachouts},${conversions},${i.orderValue || 0},${followups},${i.conversionRate}%,${i.totalPerformanceScore}\n`;
       });
     } else if (reportType === 'department') {
-      csv = `Department,Employees,Reachout,Orders,Repeat,Followups,Conversion Rate,Avg Score\n`;
-      csv += `"IT Sales",${itDepartmentSummary.employeeCount},${itDepartmentSummary.totalReachout},${itDepartmentSummary.totalOrders},${itDepartmentSummary.totalRepeatOrders},${itDepartmentSummary.totalFollowups},${itDepartmentSummary.overallConversionRate}%,${itDepartmentSummary.avgScore}\n`;
-      csv += `"SMM Sales",${smmDepartmentSummary.employeeCount},${smmDepartmentSummary.totalReachout},${smmDepartmentSummary.totalOrders},${smmDepartmentSummary.totalRepeatOrders},${smmDepartmentSummary.totalFollowups},${smmDepartmentSummary.overallConversionRate}%,${smmDepartmentSummary.avgScore}\n`;
+      csv = `Department,Employees,Reachouts,Conversions,Order Value,Followups,Conversion Rate,Avg Score\n`;
+      departmentList.forEach(({ name, summary }) => {
+        if (!summary) return;
+        csv += `"${name}",${summary.employeeCount},${summary.totalReachout},${summary.totalConversions},${summary.totalOrderValue},${summary.totalFollowups},${summary.overallConversionRate}%,${summary.avgScore}\n`;
+      });
     } else if (reportType === 'profiles') {
-      csv = `Profile,Department,Employees,Avg Reachout,Avg Orders,Avg Repeat,Avg Conversion,Avg Score\n`;
+      csv = `Profile,Department,Employees,Avg Reachout,Avg Conversions,Avg Order Value,Avg Conversion,Avg Score\n`;
       profileList.forEach((p) => {
-        csv += `"${p.profileCode}","${p.department}",${p.employeeCount},${p.avgReachout},${p.avgOrders},${p.avgRepeatOrders},${p.avgConversionRate}%,${p.avgScore}\n`;
+        const convRate = p.conversionRate ?? p.avgConversionRate ?? 0;
+        const avgConv = p.avgConversions ?? p.avgOrders ?? 0;
+        csv += `"${p.profileCode}","${p.department}",${p.employeeCount},${p.avgReachout},${avgConv},${p.avgOrderValue},${convRate}%,${p.avgScore}\n`;
       });
     }
 
@@ -125,7 +138,7 @@ export const SalesReportsView: React.FC = () => {
               : 'bg-white text-[#555555] border border-[#e2ebd9] hover:bg-[#f8faf6]'
           }`}
         >
-          Department Summary (IT vs SMM)
+          Department Summary
         </button>
         <button
           onClick={() => setReportType('profiles')}
@@ -135,7 +148,7 @@ export const SalesReportsView: React.FC = () => {
               : 'bg-white text-[#555555] border border-[#e2ebd9] hover:bg-[#f8faf6]'
           }`}
         >
-          Profile Benchmarks (PR, WR, HW, DR, RR)
+          Profile Benchmarks ({profileList.length})
         </button>
       </div>
 
@@ -146,7 +159,7 @@ export const SalesReportsView: React.FC = () => {
           <div>
             <div className="flex items-center gap-2">
               <span className="font-black text-sm text-[#436320] tracking-wider uppercase">
-                IT & SMM Sales CRM
+                Sales CRM
               </span>
               <span className="text-xs text-[#777777]">• Official Performance Audit</span>
             </div>
@@ -162,7 +175,7 @@ export const SalesReportsView: React.FC = () => {
 
           <div className="text-right">
             <span className="text-[10px] text-[#777777] uppercase font-bold block">Active Sales Reps</span>
-            <span className="text-2xl font-black text-[#436320]">
+            <span className="text-2xl font-black text-[#436320] tabular-nums">
               {items.length} Reps
             </span>
           </div>
@@ -178,9 +191,9 @@ export const SalesReportsView: React.FC = () => {
                   <th className="p-3">Employee</th>
                   <th className="p-3">Department</th>
                   <th className="p-3">Profile</th>
-                  <th className="p-3 text-right">Reachout</th>
-                  <th className="p-3 text-right">Orders</th>
-                  <th className="p-3 text-right">Repeat</th>
+                  <th className="p-3 text-right">Reachouts</th>
+                  <th className="p-3 text-right">Conversions</th>
+                  <th className="p-3 text-right">Order Value</th>
                   <th className="p-3 text-right">Conv. Rate</th>
                   <th className="p-3 text-right">Score</th>
                   <th className="p-3 text-center">Status</th>
@@ -189,18 +202,18 @@ export const SalesReportsView: React.FC = () => {
               <tbody className="divide-y divide-[#f0f4ec]">
                 {items.map((i) => (
                   <tr key={i.id}>
-                    <td className="p-3 text-center font-black">#{i.rank}</td>
+                    <td className="p-3 text-center font-black tabular-nums">#{i.rank}</td>
                     <td className="p-3 font-bold text-[#101010]">{i.employeeName}</td>
                     <td className="p-3">{i.department}</td>
                     <td className="p-3 font-black text-[#436320]">{i.profileCode}</td>
-                    <td className="p-3 text-right">{i.totalReachout}</td>
-                    <td className="p-3 text-right font-bold text-[#101010]">{i.orderConvert}</td>
-                    <td className="p-3 text-right">{i.repeatOrders}</td>
-                    <td className="p-3 text-right font-black text-emerald-700">{i.conversionRate}%</td>
-                    <td className="p-3 text-right font-black text-base text-[#101010]">{i.totalPerformanceScore}</td>
+                    <td className="p-3 text-right tabular-nums">{i.reachouts ?? i.totalReachout ?? 0}</td>
+                    <td className="p-3 text-right font-bold text-[#101010] tabular-nums">{i.conversions ?? i.orderConvert ?? 0}</td>
+                    <td className="p-3 text-right font-bold text-amber-800 tabular-nums">{currSymbol}{(i.orderValue || 0).toLocaleString()}</td>
+                    <td className="p-3 text-right font-black text-emerald-700 tabular-nums">{i.conversionRate}%</td>
+                    <td className="p-3 text-right font-black text-base text-[#101010] tabular-nums">{i.totalPerformanceScore}</td>
                     <td className="p-3 text-center font-bold">
-                      <span className={i.conversionRate >= 10 ? 'text-emerald-700' : 'text-amber-600'}>
-                        {i.conversionRate >= 10 ? 'Met Target' : 'In Progress'}
+                      <span className={i.rewardEligibility === 'Eligible' ? 'text-emerald-700' : 'text-amber-600'}>
+                        {i.rewardEligibility === 'Eligible' ? 'Eligible' : 'In Progress'}
                       </span>
                     </td>
                   </tr>
@@ -211,48 +224,37 @@ export const SalesReportsView: React.FC = () => {
         )}
 
         {reportType === 'department' && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-2 gap-4">
-              {/* IT */}
-              <div className="p-5 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {departmentList.map(({ code, name, summary }) => (
+              <div key={code} className="p-5 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-black text-base text-[#101010]">IT Sales Division</h3>
-                  <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                    {itDepartmentSummary.employeeCount} Reps
+                  <h3 className="font-black text-base text-[#101010]">{name}</h3>
+                  <span
+                    className={`text-xs font-bold px-2 py-0.5 rounded border ${
+                      code === 'IT'
+                        ? 'text-blue-700 bg-blue-50 border-blue-200'
+                        : 'text-purple-700 bg-purple-50 border-purple-200'
+                    }`}
+                  >
+                    {summary?.employeeCount ?? 0} Reps
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-2 text-xs text-center">
+                <div className="grid grid-cols-3 gap-2 text-xs text-center">
                   <div className="p-2 rounded-xl bg-white border border-[#e2ebd9]">
                     <span className="text-[10px] text-[#777777] block">Conversion</span>
-                    <span className="font-black text-emerald-700">{itDepartmentSummary.overallConversionRate}%</span>
+                    <span className="font-black text-emerald-700 tabular-nums">{summary?.overallConversionRate ?? 0}%</span>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white border border-[#e2ebd9]">
+                    <span className="text-[10px] text-[#777777] block">Order Value</span>
+                    <span className="font-black text-amber-800 tabular-nums">{currSymbol}{(summary?.totalOrderValue || 0).toLocaleString()}</span>
                   </div>
                   <div className="p-2 rounded-xl bg-white border border-[#e2ebd9]">
                     <span className="text-[10px] text-[#777777] block">Avg Score</span>
-                    <span className="font-black text-[#101010]">{itDepartmentSummary.avgScore}</span>
+                    <span className="font-black text-[#101010] tabular-nums">{summary?.avgScore ?? 0}</span>
                   </div>
                 </div>
               </div>
-
-              {/* SMM */}
-              <div className="p-5 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-black text-base text-[#101010]">SMM Sales Division</h3>
-                  <span className="text-xs font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
-                    {smmDepartmentSummary.employeeCount} Reps
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-xs text-center">
-                  <div className="p-2 rounded-xl bg-white border border-[#e2ebd9]">
-                    <span className="text-[10px] text-[#777777] block">Conversion</span>
-                    <span className="font-black text-emerald-700">{smmDepartmentSummary.overallConversionRate}%</span>
-                  </div>
-                  <div className="p-2 rounded-xl bg-white border border-[#e2ebd9]">
-                    <span className="text-[10px] text-[#777777] block">Avg Score</span>
-                    <span className="font-black text-[#101010]">{smmDepartmentSummary.avgScore}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
+            ))}
           </div>
         )}
 
@@ -265,10 +267,10 @@ export const SalesReportsView: React.FC = () => {
                   <th className="p-3">Profile Name</th>
                   <th className="p-3">Department</th>
                   <th className="p-3 text-center">Reps</th>
-                  <th className="p-3 text-right">Avg Reachout</th>
-                  <th className="p-3 text-right">Avg Orders</th>
-                  <th className="p-3 text-right">Avg Repeat</th>
-                  <th className="p-3 text-right">Avg Conv. Rate</th>
+                  <th className="p-3 text-right">Avg Reachouts</th>
+                  <th className="p-3 text-right">Avg Conversions</th>
+                  <th className="p-3 text-right">Avg Order Value</th>
+                  <th className="p-3 text-right">Conv. Rate</th>
                   <th className="p-3 text-right">Avg Score</th>
                 </tr>
               </thead>
@@ -278,12 +280,12 @@ export const SalesReportsView: React.FC = () => {
                     <td className="p-3 font-black text-[#436320]">{p.profileCode}</td>
                     <td className="p-3 font-bold text-[#101010]">{p.profileName}</td>
                     <td className="p-3">{p.department}</td>
-                    <td className="p-3 text-center font-bold">{p.employeeCount}</td>
-                    <td className="p-3 text-right">{p.avgReachout}</td>
-                    <td className="p-3 text-right font-bold text-[#101010]">{p.avgOrders}</td>
-                    <td className="p-3 text-right">{p.avgRepeatOrders}</td>
-                    <td className="p-3 text-right font-black text-emerald-700">{p.avgConversionRate}%</td>
-                    <td className="p-3 text-right font-black text-[#101010]">{p.avgScore}</td>
+                    <td className="p-3 text-center font-bold tabular-nums">{p.employeeCount}</td>
+                    <td className="p-3 text-right tabular-nums">{p.avgReachout}</td>
+                    <td className="p-3 text-right font-bold text-[#101010] tabular-nums">{p.avgConversions ?? p.avgOrders ?? 0}</td>
+                    <td className="p-3 text-right font-bold text-amber-800 tabular-nums">{currSymbol}{(p.avgOrderValue || 0).toLocaleString()}</td>
+                    <td className="p-3 text-right font-black text-emerald-700 tabular-nums">{p.conversionRate ?? p.avgConversionRate ?? 0}%</td>
+                    <td className="p-3 text-right font-black text-[#101010] tabular-nums">{p.avgScore}</td>
                   </tr>
                 ))}
               </tbody>
