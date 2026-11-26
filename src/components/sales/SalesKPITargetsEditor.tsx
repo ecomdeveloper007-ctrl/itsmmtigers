@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSales } from '../../context/SalesContext';
+import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   SalesRewardSettings,
   SalesProfileCode,
@@ -8,9 +10,7 @@ import {
 } from '../../types/sales';
 import {
   sanitizeSalesNumber,
-  getProfileSettings,
   DEFAULT_SALES_SETTINGS,
-  formatSalesCurrency,
 } from '../../services/salesCalculationService';
 import {
   Target,
@@ -19,27 +19,23 @@ import {
   Sparkles,
   Zap,
   Layers,
-  RefreshCw,
   Save,
   CheckCircle2,
   AlertCircle,
   Divide,
   Calculator,
   Copy,
-  TrendingUp,
   Users,
   Building,
   ShieldCheck,
   DollarSign,
   Percent,
-  ArrowRight,
   RotateCcw,
-  HelpCircle,
-  Award,
+  Lock,
 } from 'lucide-react';
 
 type TargetCadence = 'monthly' | 'weekly';
-type TargetScope = 'all' | SalesProfileCode | 'it_dept' | 'smm_dept';
+type TargetScope = string;
 
 const MONTH_NAMES = [
   'January',
@@ -64,6 +60,20 @@ interface SalesKPITargetsEditorProps {
 
 export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ onSaved }) => {
   const { salesSettings, saveSalesRewardSettings, resetSalesRewardSettings, selectedMonth, selectedYear } = useSales();
+  const { teams, profiles } = useApp();
+  const {
+    hasPermission,
+    canManageKPIConfigs,
+    canAccessProfile,
+    filterScopedTeams,
+    filterScopedProfiles,
+    isScopeRestricted,
+  } = usePermissions();
+
+  const canEditTargets =
+    canManageKPIConfigs() ||
+    hasPermission('sales.targets', 'edit') ||
+    hasPermission('sales.settings', 'edit');
 
   const [targetCadence, setTargetCadence] = useState<TargetCadence>('weekly');
   const [targetScope, setTargetScope] = useState<TargetScope>('PR');
@@ -76,6 +86,7 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
     JSON.parse(JSON.stringify(salesSettings || DEFAULT_SALES_SETTINGS))
   );
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [confirmingReset, setConfirmingReset] = useState<boolean>(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   useEffect(() => {
@@ -84,25 +95,98 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
     }
   }, [salesSettings]);
 
+  const scopedTeams = useMemo(() => {
+    return filterScopedTeams(teams.filter((t) => t.isActive));
+  }, [filterScopedTeams, teams]);
+
+  const scopedProfiles = useMemo(() => {
+    const activeScoped = filterScopedProfiles(profiles.filter((p) => p.isActive));
+    if (activeScoped.length > 0) {
+      return activeScoped.map((p) => ({
+        code: p.code,
+        name: p.name || SALES_PROFILES_META[p.code]?.name || `${p.code} Profile`,
+        teamId: p.teamId || SALES_PROFILES_META[p.code]?.department || 'IT',
+      }));
+    }
+    if (!isScopeRestricted) {
+      return (['PR', 'WR', 'HW', 'DR', 'RR'] as SalesProfileCode[]).map((code) => ({
+        code,
+        name: SALES_PROFILES_META[code]?.name || `${code} Profile`,
+        teamId: SALES_PROFILES_META[code]?.department || 'IT',
+      }));
+    }
+    return (['PR', 'WR', 'HW', 'DR', 'RR'] as SalesProfileCode[])
+      .filter((code) => canAccessProfile(code))
+      .map((code) => ({
+        code,
+        name: SALES_PROFILES_META[code]?.name || `${code} Profile`,
+        teamId: SALES_PROFILES_META[code]?.department || 'IT',
+      }));
+  }, [filterScopedProfiles, profiles, isScopeRestricted, canAccessProfile]);
+
+  const availableProfileCodes = useMemo(() => scopedProfiles.map((p) => p.code), [scopedProfiles]);
+
+  useEffect(() => {
+    if (availableProfileCodes.length === 0) return;
+    const isTeamScope = targetScope.startsWith('team:');
+    const isValid =
+      targetScope === 'all' ||
+      (isTeamScope && scopedTeams.some((t) => `team:${t.id}` === targetScope)) ||
+      targetScope === 'it_dept' ||
+      targetScope === 'smm_dept' ||
+      availableProfileCodes.includes(targetScope);
+    if (!isValid) {
+      setTargetScope(availableProfileCodes[0]);
+    }
+  }, [availableProfileCodes, scopedTeams, targetScope]);
+
+  const getFallbackProfileConfig = (code: SalesProfileCode): SalesProfileTargetConfig => {
+    const base =
+      DEFAULT_SALES_SETTINGS.profiles[code] ||
+      JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS.profiles.PR));
+    const profMeta = scopedProfiles.find((p) => p.code === code) || SALES_PROFILES_META[code];
+    return {
+      ...JSON.parse(JSON.stringify(base)),
+      profileCode: code,
+      profileName: profMeta?.name || `${code} Profile`,
+      department:
+        (profMeta && 'teamId' in profMeta ? profMeta.teamId : SALES_PROFILES_META[code]?.department) ||
+        'IT',
+    };
+  };
+
   // Profiles affected by current scope
   const targetProfiles: SalesProfileCode[] = useMemo(() => {
-    if (targetScope === 'all') return ['PR', 'WR', 'HW', 'DR', 'RR'];
-    if (targetScope === 'it_dept') return ['PR', 'WR', 'HW'];
-    if (targetScope === 'smm_dept') return ['DR', 'RR'];
-    return [targetScope];
-  }, [targetScope]);
+    if (targetScope === 'all') return availableProfileCodes;
+    if (targetScope === 'it_dept') {
+      return availableProfileCodes.filter((c) => {
+        const p = scopedProfiles.find((sp) => sp.code === c);
+        return (p?.teamId || SALES_PROFILES_META[c]?.department || '').toUpperCase() === 'IT';
+      });
+    }
+    if (targetScope === 'smm_dept') {
+      return availableProfileCodes.filter((c) => {
+        const p = scopedProfiles.find((sp) => sp.code === c);
+        return (p?.teamId || SALES_PROFILES_META[c]?.department || '').toUpperCase() === 'SMM';
+      });
+    }
+    if (targetScope.startsWith('team:')) {
+      const tid = targetScope.slice(5).toLowerCase();
+      return availableProfileCodes.filter((c) => {
+        const p = scopedProfiles.find((sp) => sp.code === c);
+        return (p?.teamId || SALES_PROFILES_META[c]?.department || '').toLowerCase() === tid;
+      });
+    }
+    return availableProfileCodes.includes(targetScope) ? [targetScope] : availableProfileCodes.slice(0, 1);
+  }, [targetScope, availableProfileCodes, scopedProfiles]);
 
   // Primary representative profile for form display
   const primaryProfileCode: SalesProfileCode = useMemo(() => {
-    return targetProfiles[0] || 'PR';
-  }, [targetProfiles]);
+    return targetProfiles[0] || availableProfileCodes[0] || 'PR';
+  }, [targetProfiles, availableProfileCodes]);
 
   const currentConfig: SalesProfileTargetConfig = useMemo(() => {
-    return (
-      localSettings.profiles?.[primaryProfileCode] ||
-      DEFAULT_SALES_SETTINGS.profiles[primaryProfileCode] ||
-      DEFAULT_SALES_SETTINGS.profiles.PR
-    );
+    return localSettings.profiles?.[primaryProfileCode] || getFallbackProfileConfig(primaryProfileCode);
   }, [localSettings, primaryProfileCode]);
 
   // Get current target for a specific profile in current cadence/period
@@ -110,7 +194,7 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
     profileCode: SalesProfileCode,
     metricKey: 'conversionTarget' | 'followupTarget' | 'orderValueTarget' | 'reachoutBenchmark'
   ): number => {
-    const pConfig = localSettings.profiles?.[profileCode] || DEFAULT_SALES_SETTINGS.profiles[profileCode];
+    const pConfig = localSettings.profiles?.[profileCode] || getFallbackProfileConfig(profileCode);
     const pt = pConfig.periodTargets || localSettings.periodTargets || {};
 
     if (targetCadence === 'weekly') {
@@ -164,6 +248,7 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
     metricKey: 'conversionTarget' | 'followupTarget' | 'orderValueTarget' | 'reachoutBenchmark',
     value: number
   ) => {
+    if (!canEditTargets) return;
     const cleanVal = sanitizeSalesNumber(value);
 
     setLocalSettings((prev) => {
@@ -172,7 +257,7 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
 
       targetProfiles.forEach((code) => {
         if (!next.profiles[code]) {
-          next.profiles[code] = JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS.profiles[code]));
+          next.profiles[code] = getFallbackProfileConfig(code);
         }
         const cfg = next.profiles[code];
         if (!cfg.periodTargets) cfg.periodTargets = {};
@@ -233,12 +318,13 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
 
   // Quick Action 1: Auto-divide monthly targets by 4 to set weekly targets
   const handleAutoDivideMonthly = () => {
+    if (!canEditTargets) return;
     setLocalSettings((prev) => {
       const next = JSON.parse(JSON.stringify(prev)) as SalesRewardSettings;
       if (!next.periodTargets) next.periodTargets = {};
 
       targetProfiles.forEach((code) => {
-        const cfg = next.profiles[code] || JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS.profiles[code]));
+        const cfg = next.profiles[code] || getFallbackProfileConfig(code);
         if (!cfg.periodTargets) cfg.periodTargets = {};
 
         const monthlyConv = getProfileTargetValue(code, 'conversionTarget');
@@ -285,12 +371,13 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
 
   // Quick Action 2: Auto-multiply weekly targets by 4 to set monthly targets
   const handleAutoMultiplyWeekly = () => {
+    if (!canEditTargets) return;
     setLocalSettings((prev) => {
       const next = JSON.parse(JSON.stringify(prev)) as SalesRewardSettings;
       if (!next.periodTargets) next.periodTargets = {};
 
       targetProfiles.forEach((code) => {
-        const cfg = next.profiles[code] || JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS.profiles[code]));
+        const cfg = next.profiles[code] || getFallbackProfileConfig(code);
         if (!cfg.periodTargets) cfg.periodTargets = {};
 
         const weeklyConv = getProfileTargetValue(code, 'conversionTarget');
@@ -331,12 +418,13 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
 
   // Quick Action 3: Copy selected week's targets across all 5 weeks
   const handleApplyWeekToAllWeeks = () => {
+    if (!canEditTargets) return;
     setLocalSettings((prev) => {
       const next = JSON.parse(JSON.stringify(prev)) as SalesRewardSettings;
       if (!next.periodTargets) next.periodTargets = {};
 
       targetProfiles.forEach((code) => {
-        const cfg = next.profiles[code] || JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS.profiles[code]));
+        const cfg = next.profiles[code] || getFallbackProfileConfig(code);
         if (!cfg.periodTargets) cfg.periodTargets = {};
 
         const weeklyConv = getProfileTargetValue(code, 'conversionTarget');
@@ -369,18 +457,20 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
 
   // Preset benchmarks loader
   const handleLoadPresets = (dept: 'it' | 'smm' | 'all') => {
+    if (!canEditTargets) return;
     setLocalSettings((prev) => {
       const next = JSON.parse(JSON.stringify(prev)) as SalesRewardSettings;
-      const codesToReset: SalesProfileCode[] =
+      const codesToReset: SalesProfileCode[] = (
         dept === 'it'
           ? ['PR', 'WR', 'HW']
           : dept === 'smm'
           ? ['DR', 'RR']
-          : ['PR', 'WR', 'HW', 'DR', 'RR'];
+          : ['PR', 'WR', 'HW', 'DR', 'RR']
+      ).filter((c) => availableProfileCodes.includes(c));
 
       codesToReset.forEach((code) => {
         const def = DEFAULT_SALES_SETTINGS.profiles[code];
-        next.profiles[code] = JSON.parse(JSON.stringify(def));
+        if (def) next.profiles[code] = JSON.parse(JSON.stringify(def));
       });
 
       return next;
@@ -394,6 +484,10 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
 
   // Save changes
   const handleSaveTargets = async () => {
+    if (!canEditTargets) {
+      setFeedbackMsg({ type: 'error', text: '403 Forbidden: You do not have permission to modify sales KPI targets.' });
+      return;
+    }
     setIsSaving(true);
     setFeedbackMsg(null);
     try {
@@ -421,16 +515,16 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
   };
 
   const handleResetToDefault = async () => {
-    if (confirm('Reset all sales KPI targets and reward settings to standard organizational defaults?')) {
-      setIsSaving(true);
-      await resetSalesRewardSettings();
-      setLocalSettings(JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS)));
-      setIsSaving(false);
-      setFeedbackMsg({
-        type: 'info',
-        text: 'All Sales KPI targets have been reset to standard baselines.',
-      });
-    }
+    if (!canEditTargets) return;
+    setIsSaving(true);
+    setConfirmingReset(false);
+    await resetSalesRewardSettings();
+    setLocalSettings(JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS)));
+    setIsSaving(false);
+    setFeedbackMsg({
+      type: 'info',
+      text: 'All Sales KPI targets have been reset to standard baselines.',
+    });
   };
 
   const currSymbol = localSettings.currencySymbol || '₹';
@@ -473,24 +567,53 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleResetToDefault}
-            disabled={isSaving}
-            className="px-4 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-bold text-xs border border-[#e2ebd9] transition-all flex items-center gap-2 cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4 text-[#598327]" />
-            <span>Reset Defaults</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSaveTargets}
-            disabled={isSaving}
-            className="px-6 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            <span>{isSaving ? 'Saving...' : 'Save KPI Targets'}</span>
-          </button>
+          {canEditTargets ? (
+            <>
+              {!confirmingReset ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingReset(true)}
+                  disabled={isSaving}
+                  className="px-4 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-bold text-xs border border-[#e2ebd9] transition-all flex items-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4 text-[#598327]" />
+                  <span>Reset Defaults</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs">
+                  <span className="font-bold text-amber-900">Reset all?</span>
+                  <button
+                    type="button"
+                    onClick={handleResetToDefault}
+                    disabled={isSaving}
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-black hover:bg-amber-700 cursor-pointer"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingReset(false)}
+                    className="px-2 py-1 rounded-lg font-bold text-[#666666] hover:bg-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveTargets}
+                disabled={isSaving}
+                className="px-6 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSaving ? 'Saving...' : 'Save KPI Targets'}</span>
+              </button>
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+              <Lock className="w-3.5 h-3.5" /> Read-Only Access
+            </span>
+          )}
         </div>
       </div>
 
@@ -588,53 +711,52 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
             Target Profile Scope:
           </label>
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            <button
-              type="button"
-              onClick={() => setTargetScope('all')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                targetScope === 'all'
-                  ? 'bg-[#101010] text-white shadow-xs'
-                  : 'bg-[#f8faf6] text-[#555555] border border-[#e2ebd9] hover:bg-white'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>🌟 All Profiles (Global)</span>
-            </button>
+            {availableProfileCodes.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setTargetScope('all')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                  targetScope === 'all'
+                    ? 'bg-[#101010] text-white shadow-xs'
+                    : 'bg-[#f8faf6] text-[#555555] border border-[#e2ebd9] hover:bg-white'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <span>🌟 {isScopeRestricted ? 'All Accessible Profiles' : 'All Profiles (Global)'}</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setTargetScope('it_dept')}
-              className={`px-3 py-2 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                targetScope === 'it_dept'
-                  ? 'bg-[#101010] text-white shadow-xs'
-                  : 'bg-[#f8faf6] text-[#555555] border border-[#e2ebd9] hover:bg-white'
-              }`}
-            >
-              <Building className="w-3.5 h-3.5 text-cyan-600" />
-              <span>💻 IT Sales (PR, WR, HW)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setTargetScope('smm_dept')}
-              className={`px-3 py-2 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                targetScope === 'smm_dept'
-                  ? 'bg-[#101010] text-white shadow-xs'
-                  : 'bg-[#f8faf6] text-[#555555] border border-[#e2ebd9] hover:bg-white'
-              }`}
-            >
-              <TrendingUp className="w-3.5 h-3.5 text-pink-600" />
-              <span>📱 SMM Sales (DR, RR)</span>
-            </button>
-
-            {(['PR', 'WR', 'HW', 'DR', 'RR'] as SalesProfileCode[]).map((code) => {
-              const meta = SALES_PROFILES_META[code];
-              const isSelected = targetScope === code;
+            {scopedTeams.map((team) => {
+              const scopeKey = `team:${team.id}`;
+              const teamProfCount = availableProfileCodes.filter((c) => {
+                const p = scopedProfiles.find((sp) => sp.code === c);
+                return (p?.teamId || SALES_PROFILES_META[c]?.department || '').toLowerCase() === team.id.toLowerCase();
+              }).length;
+              if (teamProfCount === 0) return null;
               return (
                 <button
-                  key={code}
+                  key={team.id}
                   type="button"
-                  onClick={() => setTargetScope(code)}
+                  onClick={() => setTargetScope(scopeKey)}
+                  className={`px-3 py-2 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                    targetScope === scopeKey
+                      ? 'bg-[#101010] text-white shadow-xs'
+                      : 'bg-[#f8faf6] text-[#555555] border border-[#e2ebd9] hover:bg-white'
+                  }`}
+                >
+                  <Building className="w-3.5 h-3.5 text-[#598327]" />
+                  <span>{team.name}</span>
+                </button>
+              );
+            })}
+
+            {scopedProfiles.map((prof) => {
+              const isSelected = targetScope === prof.code;
+              return (
+                <button
+                  key={prof.code}
+                  type="button"
+                  onClick={() => setTargetScope(prof.code)}
                   className={`px-3 py-2 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
                     isSelected
                       ? 'bg-[#101010] text-white shadow-xs'
@@ -642,9 +764,9 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
                   }`}
                 >
                   <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#8cc540] text-[#101010] font-black">
-                    {code}
+                    {prof.code}
                   </span>
-                  <span>{meta.name.split('(')[0].trim()}</span>
+                  <span>{prof.name.split('(')[0].trim()}</span>
                 </button>
               );
             })}
@@ -707,24 +829,30 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
           )}
 
           {/* Quick Preset Buttons */}
-          <div className="flex flex-wrap items-center gap-2 pt-2 sm:pt-4">
-            <button
-              type="button"
-              onClick={() => handleLoadPresets('it')}
-              className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-cyan-50 text-cyan-800 border border-cyan-200 hover:bg-cyan-100 transition-colors cursor-pointer"
-              title="Load standard IT Sales benchmarks"
-            >
-              💻 IT Presets
-            </button>
-            <button
-              type="button"
-              onClick={() => handleLoadPresets('smm')}
-              className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-pink-50 text-pink-800 border border-pink-200 hover:bg-pink-100 transition-colors cursor-pointer"
-              title="Load standard SMM Sales benchmarks"
-            >
-              📱 SMM Presets
-            </button>
-          </div>
+          {canEditTargets && (
+            <div className="flex flex-wrap items-center gap-2 pt-2 sm:pt-4">
+              {['PR', 'WR', 'HW'].some((c) => availableProfileCodes.includes(c)) && (
+                <button
+                  type="button"
+                  onClick={() => handleLoadPresets('it')}
+                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-cyan-50 text-cyan-800 border border-cyan-200 hover:bg-cyan-100 transition-colors cursor-pointer"
+                  title="Load standard IT Sales benchmarks"
+                >
+                  💻 IT Presets
+                </button>
+              )}
+              {['DR', 'RR'].some((c) => availableProfileCodes.includes(c)) && (
+                <button
+                  type="button"
+                  onClick={() => handleLoadPresets('smm')}
+                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-pink-50 text-pink-800 border border-pink-200 hover:bg-pink-100 transition-colors cursor-pointer"
+                  title="Load standard SMM Sales benchmarks"
+                >
+                  📱 SMM Presets
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Row 4: Smart Converter & Quick Action Tools */}
@@ -735,51 +863,51 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
               Target Scope Active:{' '}
               <strong className="text-[#101010] font-black">
                 {targetScope === 'all'
-                  ? 'All Profiles (PR, WR, HW, DR, RR)'
-                  : targetScope === 'it_dept'
-                  ? 'IT Sales (PR, WR, HW)'
-                  : targetScope === 'smm_dept'
-                  ? 'SMM Sales (DR, RR)'
-                  : `${SALES_PROFILES_META[targetScope]?.name || targetScope}`}{' '}
+                  ? `All Accessible (${targetProfiles.join(', ')})`
+                  : targetScope.startsWith('team:')
+                  ? `${scopedTeams.find((t) => `team:${t.id}` === targetScope)?.name || targetScope.slice(5)} (${targetProfiles.join(', ')})`
+                  : `${scopedProfiles.find((p) => p.code === targetScope)?.name || SALES_PROFILES_META[targetScope]?.name || targetScope}`}{' '}
                 • {targetMonth} {targetYear} {targetCadence === 'weekly' ? `(${targetWeek})` : '(Full Month)'}
               </strong>
             </span>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            {targetCadence === 'monthly' ? (
-              <button
-                type="button"
-                onClick={handleAutoDivideMonthly}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black bg-white hover:bg-[#edf4e8] text-[#3d591d] border border-[#e2ebd9] shadow-2xs transition-colors cursor-pointer"
-                title="Auto-calculate and set weekly targets = monthly / 4"
-              >
-                <Divide className="w-3.5 h-3.5 text-[#598327]" />
-                Auto-Divide to 4 Weeks (/4)
-              </button>
-            ) : (
-              <>
+          {canEditTargets && (
+            <div className="flex items-center gap-2 flex-wrap">
+              {targetCadence === 'monthly' ? (
                 <button
                   type="button"
-                  onClick={handleAutoMultiplyWeekly}
+                  onClick={handleAutoDivideMonthly}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black bg-white hover:bg-[#edf4e8] text-[#3d591d] border border-[#e2ebd9] shadow-2xs transition-colors cursor-pointer"
-                  title="Auto-calculate and set monthly target = weekly * 4"
+                  title="Auto-calculate and set weekly targets = monthly / 4"
                 >
-                  <Calculator className="w-3.5 h-3.5 text-[#598327]" />
-                  Auto-Multiply to Month (*4)
+                  <Divide className="w-3.5 h-3.5 text-[#598327]" />
+                  Auto-Divide to 4 Weeks (/4)
                 </button>
-                <button
-                  type="button"
-                  onClick={handleApplyWeekToAllWeeks}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black bg-white hover:bg-[#edf4e8] text-amber-800 border border-amber-200 shadow-2xs transition-colors cursor-pointer"
-                  title="Apply current week's targets to all 5 weeks"
-                >
-                  <Copy className="w-3.5 h-3.5 text-amber-600" />
-                  Apply Week to All 5 Weeks
-                </button>
-              </>
-            )}
-          </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleAutoMultiplyWeekly}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black bg-white hover:bg-[#edf4e8] text-[#3d591d] border border-[#e2ebd9] shadow-2xs transition-colors cursor-pointer"
+                    title="Auto-calculate and set monthly target = weekly * 4"
+                  >
+                    <Calculator className="w-3.5 h-3.5 text-[#598327]" />
+                    Auto-Multiply to Month (*4)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleApplyWeekToAllWeeks}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black bg-white hover:bg-[#edf4e8] text-amber-800 border border-amber-200 shadow-2xs transition-colors cursor-pointer"
+                    title="Apply current week's targets to all 5 weeks"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-amber-600" />
+                    Apply Week to All 5 Weeks
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -816,9 +944,10 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
                   step="0.1"
                   min="0.1"
                   max="100"
+                  disabled={!canEditTargets}
                   value={valConversion ?? ''}
                   onChange={(e) => handleTargetChange('conversionTarget', Number(e.target.value))}
-                  className="w-full bg-[#f8faf6] border border-emerald-300 rounded-2xl px-4 py-3 text-base font-black text-emerald-950 focus:ring-2 focus:ring-emerald-500 focus:outline-none pr-12 shadow-inner"
+                  className="w-full bg-[#f8faf6] border border-emerald-300 rounded-2xl px-4 py-3 text-base font-black text-emerald-950 focus:ring-2 focus:ring-emerald-500 focus:outline-none pr-12 shadow-inner disabled:opacity-60"
                 />
                 <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm font-black text-emerald-700">
                   %
@@ -866,9 +995,10 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
                   type="number"
                   min="1"
                   step="1"
+                  disabled={!canEditTargets}
                   value={valFollowup ?? ''}
                   onChange={(e) => handleTargetChange('followupTarget', Number(e.target.value))}
-                  className="w-full bg-[#f8faf6] border border-blue-300 rounded-2xl px-4 py-3 text-base font-black text-blue-950 focus:ring-2 focus:ring-blue-500 focus:outline-none pr-28 shadow-inner"
+                  className="w-full bg-[#f8faf6] border border-blue-300 rounded-2xl px-4 py-3 text-base font-black text-blue-950 focus:ring-2 focus:ring-blue-500 focus:outline-none pr-28 shadow-inner disabled:opacity-60"
                 />
                 <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-blue-700">
                   Follow-ups
@@ -920,9 +1050,10 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
                   type="number"
                   min="1"
                   step="500"
+                  disabled={!canEditTargets}
                   value={valOrderValue ?? ''}
                   onChange={(e) => handleTargetChange('orderValueTarget', Number(e.target.value))}
-                  className="w-full bg-[#f8faf6] border border-amber-300 rounded-2xl px-4 py-3 text-base font-black text-amber-950 focus:ring-2 focus:ring-amber-500 focus:outline-none pr-12 shadow-inner"
+                  className="w-full bg-[#f8faf6] border border-amber-300 rounded-2xl px-4 py-3 text-base font-black text-amber-950 focus:ring-2 focus:ring-amber-500 focus:outline-none pr-12 shadow-inner disabled:opacity-60"
                 />
                 <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm font-black text-amber-700">
                   {currSymbol}
@@ -974,9 +1105,10 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
                   type="number"
                   min="1"
                   step="5"
+                  disabled={!canEditTargets}
                   value={valReachout ?? ''}
                   onChange={(e) => handleTargetChange('reachoutBenchmark', Number(e.target.value))}
-                  className="w-full bg-[#f8faf6] border border-slate-300 rounded-2xl px-4 py-3 text-base font-black text-slate-900 focus:ring-2 focus:ring-slate-400 focus:outline-none pr-28 shadow-inner"
+                  className="w-full bg-[#f8faf6] border border-slate-300 rounded-2xl px-4 py-3 text-base font-black text-slate-900 focus:ring-2 focus:ring-slate-400 focus:outline-none pr-28 shadow-inner disabled:opacity-60"
                 />
                 <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-600">
                   Reachouts
@@ -1033,8 +1165,9 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
               </thead>
               <tbody className="divide-y divide-[#f0f4ec]">
                 {targetProfiles.map((code) => {
-                  const meta = SALES_PROFILES_META[code];
-                  const pConfig = localSettings.profiles?.[code] || DEFAULT_SALES_SETTINGS.profiles[code];
+                  const profMeta = scopedProfiles.find((p) => p.code === code);
+                  const metaName = profMeta?.name || SALES_PROFILES_META[code]?.name || `${code} Profile`;
+                  const pConfig = localSettings.profiles?.[code] || getFallbackProfileConfig(code);
                   const pt = pConfig.periodTargets || localSettings.periodTargets || {};
 
                   // Monthly values
@@ -1082,7 +1215,7 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
                             <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#8cc540] text-[#101010] font-black">
                               {code}
                             </span>
-                            <span>{meta.name}</span>
+                            <span>{metaName}</span>
                             <span className="text-[11px] font-medium text-[#666666]">
                               ({pConfig.department} Sales)
                             </span>
@@ -1126,17 +1259,19 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
           </span>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={handleSaveTargets}
-            disabled={isSaving}
-            className="px-6 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer w-full sm:w-auto justify-center"
-          >
-            <Save className="w-4 h-4" />
-            <span>{isSaving ? 'Saving Targets...' : 'Save All Targets'}</span>
-          </button>
-        </div>
+        {canEditTargets && (
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={handleSaveTargets}
+              disabled={isSaving}
+              className="px-6 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer w-full sm:w-auto justify-center"
+            >
+              <Save className="w-4 h-4" />
+              <span>{isSaving ? 'Saving Targets...' : 'Save All Targets'}</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

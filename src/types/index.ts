@@ -1,4 +1,4 @@
-import { UserPermissionOverride } from './permissions';
+import { TeamVisibilityMode, UserPermissionOverride } from './permissions';
 
 export type UserRole = 'super_admin' | 'admin' | 'team_member' | 'sales_member' | 'viewer' | string;
 
@@ -193,6 +193,8 @@ export interface UserProfile {
   team?: string;
   teamId?: string;
   profileCode?: ProfileCode;
+  assignedTeams?: string[];
+  assignedProfiles?: string[];
   managerId?: string;
   managerName?: string;
   moduleAssignment?: ModuleAssignment;
@@ -200,6 +202,8 @@ export interface UserProfile {
   salesProfileCode?: string;
   salesAssignedProfiles?: string[];
   permissionOverride?: UserPermissionOverride;
+  leaderboardVisibilityMode?: TeamVisibilityMode;
+  visibleLeaderboardTeams?: string[];
   joiningDate?: string;
   lastLogin?: string;
   registrationNotes?: string;

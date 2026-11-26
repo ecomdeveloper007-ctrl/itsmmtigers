@@ -1,18 +1,17 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   Calendar,
   Lock,
   Unlock,
   Plus,
-  CheckCircle2,
   AlertTriangle,
   X,
   Save,
   Target,
   Filter,
   Search,
-  ShieldCheck,
   Clock,
   Trash2,
 } from 'lucide-react';
@@ -31,6 +30,9 @@ export const PeriodManagement: React.FC = () => {
     setSelectedMonth,
     setSelectedYear,
   } = useApp();
+  const { hasPermission, canManageKPIConfigs } = usePermissions();
+  const canManagePeriods = hasPermission('pm.week_lock', 'edit') || hasPermission('pm.week_lock', 'manage');
+  const canViewKpiSettings = hasPermission('pm.kpis', 'view') || canManageKPIConfigs();
 
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [formMonth, setFormMonth] = useState<string>(selectedMonth || 'September');
@@ -188,14 +190,16 @@ export const PeriodManagement: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsAddOpen(true)}
-          className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-2 shadow-xs transition-all cursor-pointer transform hover:scale-[1.02] active:scale-[0.98] self-start md:self-auto"
-        >
-          <Plus className="w-4 h-4 text-[#101010]" />
-          <span>Create New Week / Month</span>
-        </button>
+        {canManagePeriods && (
+          <button
+            type="button"
+            onClick={() => setIsAddOpen(true)}
+            className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-2 shadow-xs transition-all cursor-pointer transform hover:scale-[1.02] active:scale-[0.98] self-start md:self-auto"
+          >
+            <Plus className="w-4 h-4 text-[#101010]" />
+            <span>Create New Week / Month</span>
+          </button>
+        )}
       </div>
 
       {/* Summary KPI Counters */}
@@ -370,41 +374,45 @@ export const PeriodManagement: React.FC = () => {
                         )}
                       </td>
                       <td className="py-4 px-5 text-right whitespace-nowrap space-x-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedMonth(p.month);
-                            setSelectedYear(p.year);
-                            setActiveTab('kpi-settings');
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#f8faf6] text-[#436320] border border-[#e2ebd9] hover:bg-[#edf3e7] hover:text-[#101010] transition-all cursor-pointer shadow-2xs"
-                          title="Set weekly or monthly targets for this period"
-                        >
-                          <Target className="w-3.5 h-3.5" />
-                          <span>Set Targets</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenConfirm(p)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer shadow-2xs ${
-                            isLocked
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100 hover:text-emerald-900'
-                              : 'bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 hover:text-amber-950'
-                          }`}
-                        >
-                          {isLocked ? (
-                            <>
-                              <Unlock className="w-3.5 h-3.5" />
-                              <span>Unlock Period</span>
-                            </>
-                          ) : (
-                            <>
-                              <Lock className="w-3.5 h-3.5" />
-                              <span>Lock Period</span>
-                            </>
-                          )}
-                        </button>
-                        {isManualPeriod(p) && (
+                        {canViewKpiSettings && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedMonth(p.month);
+                              setSelectedYear(p.year);
+                              setActiveTab('kpi-settings');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#f8faf6] text-[#436320] border border-[#e2ebd9] hover:bg-[#edf3e7] hover:text-[#101010] transition-all cursor-pointer shadow-2xs"
+                            title="Set weekly or monthly targets for this period"
+                          >
+                            <Target className="w-3.5 h-3.5" />
+                            <span>Set Targets</span>
+                          </button>
+                        )}
+                        {canManagePeriods && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenConfirm(p)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer shadow-2xs ${
+                              isLocked
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100 hover:text-emerald-900'
+                                : 'bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 hover:text-amber-950'
+                            }`}
+                          >
+                            {isLocked ? (
+                              <>
+                                <Unlock className="w-3.5 h-3.5" />
+                                <span>Unlock Period</span>
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>Lock Period</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {canManagePeriods && isManualPeriod(p) && (
                           <button
                             type="button"
                             onClick={() => handleOpenDelete(p)}
@@ -414,6 +422,9 @@ export const PeriodManagement: React.FC = () => {
                             <Trash2 className="w-3.5 h-3.5 text-rose-600" />
                             <span>Delete Week</span>
                           </button>
+                        )}
+                        {!canManagePeriods && !canViewKpiSettings && (
+                          <span className="text-[11px] text-[#888888] font-medium">Read-only</span>
                         )}
                       </td>
                     </tr>

@@ -47,7 +47,13 @@ export const CRMHomePage: React.FC = () => {
     selectedYear,
   } = useApp();
 
-  const { canAccessModule, canAccessSection } = usePermissions();
+  const {
+    canAccessModule,
+    canAccessSection,
+    hasPermission,
+    filterLeaderboardTeams,
+    canViewAllTeamLeaderboards,
+  } = usePermissions();
   const { salesDashboardSummary, setSalesActiveTab, openSalesEntryModal, salesRecords } = useSales();
 
   const [analyticsViewExpanded, setAnalyticsViewExpanded] = useState<boolean>(true);
@@ -96,14 +102,16 @@ export const CRMHomePage: React.FC = () => {
     return '0.00';
   }, [rawAverageScore, teamStats, rankings]);
 
+  const scopedTeams = useMemo(() => filterLeaderboardTeams(teams), [filterLeaderboardTeams, teams]);
+
   const selectedTeamObj = useMemo(
     () =>
-      teams.find(
+      scopedTeams.find(
         (t) =>
           t.id.toLowerCase() === selectedTeam.toLowerCase() ||
           t.code.toLowerCase() === selectedTeam.toLowerCase()
       ),
-    [teams, selectedTeam]
+    [scopedTeams, selectedTeam]
   );
 
   const totalProjectsClosed = useMemo(() => {
@@ -219,7 +227,7 @@ export const CRMHomePage: React.FC = () => {
                 </button>
               )}
 
-              {isTeamMember && (
+              {(isTeamMember || hasPermission('pm.my_performance', 'create') || hasPermission('pm.submissions', 'create')) && (
                 <button
                   type="button"
                   id="hero-btn-submit-performance"
@@ -227,11 +235,11 @@ export const CRMHomePage: React.FC = () => {
                   className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#101010] hover:bg-[#252525] text-white shadow-md shadow-[#101010]/20 flex items-center gap-2 cursor-pointer transition-all whitespace-nowrap shrink-0"
                 >
                   <PlusCircle className="w-4 h-4 text-[#8cc540]" />
-                  <span>Submit My Performance</span>
+                  <span>Submit Performance</span>
                 </button>
               )}
 
-              {canAccessModule('sales') && (
+              {canAccessModule('sales') && hasPermission('sales.performance_entry', 'create') && (
                 <button
                   type="button"
                   id="hero-btn-sales-record"
@@ -243,7 +251,7 @@ export const CRMHomePage: React.FC = () => {
                 </button>
               )}
 
-              {isAdmin && (
+              {(isAdmin || canAccessSection('pm.winner')) && (
                 <button
                   type="button"
                   id="hero-btn-announce-winner"
@@ -387,15 +395,27 @@ export const CRMHomePage: React.FC = () => {
               <span>Sales Pipeline</span>
               <TrendingUp className="w-4 h-4 text-[#598327]" />
             </div>
-            <div className="text-xl font-black text-[#101010] mt-2 tabular-nums">
-              ₹{(salesDashboardSummary?.totalOrderValue ?? 0).toLocaleString()}
-            </div>
-            <div className="text-xs text-[#436320] font-bold mt-1 flex items-center justify-between tabular-nums">
-              <span>Conv: {salesDashboardSummary?.overallConversionRate?.toFixed(1) ?? '0.0'}%</span>
-              <span className="text-[#888888] font-normal">
-                {salesDashboardSummary?.totalConversions ?? 0} Won Deals
-              </span>
-            </div>
+            {canAccessModule('sales') ? (
+              <>
+                <div className="text-xl font-black text-[#101010] mt-2 tabular-nums">
+                  ₹{(salesDashboardSummary?.totalOrderValue ?? 0).toLocaleString()}
+                </div>
+                <div className="text-xs text-[#436320] font-bold mt-1 flex items-center justify-between tabular-nums">
+                  <span>Conv: {salesDashboardSummary?.overallConversionRate?.toFixed(1) ?? '0.0'}%</span>
+                  <span className="text-[#888888] font-normal">
+                    {salesDashboardSummary?.totalConversions ?? 0} Won Deals
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-base font-black text-[#888888] mt-2 flex items-center gap-1.5">
+                  <Lock className="w-4 h-4" />
+                  <span>Restricted</span>
+                </div>
+                <div className="text-xs text-[#888888] mt-1">No Sales module access assigned</div>
+              </>
+            )}
           </div>
         </div>
       </section>
@@ -434,31 +454,39 @@ export const CRMHomePage: React.FC = () => {
                 </p>
               </div>
 
-              <div className="p-4 rounded-2xl bg-[#f5f5f5] border border-[#e4ece0] grid grid-cols-3 gap-3 text-center tabular-nums">
-                <div>
-                  <div className="text-[10px] font-bold text-[#777777] uppercase">Total Revenue</div>
-                  <div className="text-sm font-black text-[#101010] mt-0.5">
-                    ₹{(salesDashboardSummary?.totalOrderValue ?? 0).toLocaleString()}
+              {canAccessModule('sales') ? (
+                <div className="p-4 rounded-2xl bg-[#f5f5f5] border border-[#e4ece0] grid grid-cols-3 gap-3 text-center tabular-nums">
+                  <div>
+                    <div className="text-[10px] font-bold text-[#777777] uppercase">Total Revenue</div>
+                    <div className="text-sm font-black text-[#101010] mt-0.5">
+                      ₹{(salesDashboardSummary?.totalOrderValue ?? 0).toLocaleString()}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold text-[#777777] uppercase">Conversion</div>
+                    <div className="text-sm font-black text-[#436320] mt-0.5">
+                      {salesDashboardSummary?.overallConversionRate?.toFixed(1) ?? '0.0'}%
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold text-[#777777] uppercase">Won Deals</div>
+                    <div className="text-sm font-black text-[#101010] mt-0.5">
+                      {salesDashboardSummary?.totalConversions ?? 0}
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <div className="text-[10px] font-bold text-[#777777] uppercase">Conversion</div>
-                  <div className="text-sm font-black text-[#436320] mt-0.5">
-                    {salesDashboardSummary?.overallConversionRate?.toFixed(1) ?? '0.0'}%
-                  </div>
+              ) : (
+                <div className="p-4 rounded-2xl bg-[#f5f5f5] border border-[#e4ece0] text-center text-xs text-[#777777] font-semibold">
+                  Sales figures are restricted to roles with Sales module access.
                 </div>
-                <div>
-                  <div className="text-[10px] font-bold text-[#777777] uppercase">Won Deals</div>
-                  <div className="text-sm font-black text-[#101010] mt-0.5">
-                    {salesDashboardSummary?.totalConversions ?? 0}
-                  </div>
-                </div>
-              </div>
+              )}
             </div>
 
             <div className="pt-6 border-t border-[#f0f4ec] mt-6 flex items-center justify-between">
               <span className="text-xs text-[#666666] font-medium tabular-nums">
-                {salesDashboardSummary?.totalEmployees ?? 0} Sales Team Members
+                {canAccessModule('sales')
+                  ? `${salesDashboardSummary?.totalEmployees ?? 0} Sales Team Members`
+                  : 'Access Restricted'}
               </span>
 
               {canAccessModule('sales') ? (
@@ -551,14 +579,16 @@ export const CRMHomePage: React.FC = () => {
             <div>
               <h2 className="text-lg font-black text-[#101010] tracking-tight flex items-center gap-2">
                 <Trophy className="w-5 h-5 text-amber-500" />
-                Team Recognition Spotlight
+                {selectedTeamObj ? `${selectedTeamObj.name} Recognition Spotlight` : 'Team Recognition Spotlight'}
               </h2>
               <p className="text-xs text-[#666666]">
-                Honoring high performers and celebrating champion milestones
+                {selectedTeamObj
+                  ? `Honoring top performers and achievements within ${selectedTeamObj.name}`
+                  : 'Honoring high performers and celebrating champion milestones'}
               </p>
             </div>
 
-            {isAdmin && (
+            {(isAdmin || canAccessSection('pm.winner')) && (
               <button
                 type="button"
                 onClick={() => openWinnerModal('pm')}
@@ -661,10 +691,12 @@ export const CRMHomePage: React.FC = () => {
             <div>
               <h2 className="text-lg font-black text-[#101010] tracking-tight flex items-center gap-2">
                 <Medal className="w-5 h-5 text-[#598327]" />
-                Leaderboard Preview
+                {selectedTeamObj ? `${selectedTeamObj.name} Leaderboard Preview` : 'Leaderboard Preview'}
               </h2>
               <p className="text-xs text-[#666666]">
-                Top ranked employees by weighted multi-tier score
+                {selectedTeamObj
+                  ? `Top ranked ${selectedTeamObj.name} members by weighted score`
+                  : 'Top ranked employees by weighted multi-tier score'}
               </p>
             </div>
 
@@ -797,7 +829,7 @@ export const CRMHomePage: React.FC = () => {
           <div className="space-y-8 animate-in fade-in duration-200">
             <TeamDashboardSwitcher />
 
-            {selectedTeam === 'all' && <TeamComparisonCard />}
+            {selectedTeam === 'all' && canViewAllTeamLeaderboards && scopedTeams.length > 1 && <TeamComparisonCard />}
 
             <KPISummaryCards />
 

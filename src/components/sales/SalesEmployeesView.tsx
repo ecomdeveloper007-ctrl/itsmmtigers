@@ -34,14 +34,23 @@ export const SalesEmployeesView: React.FC = () => {
   } = useSales();
 
   const { selectedMonth, selectedYear, teams, profiles, addToast } = useApp();
-  const activeTeams = teams.filter((t) => t.isActive);
-  const activeProfiles = profiles.filter((p) => p.isActive);
+  const {
+    hasPermission,
+    filterScopedTeams,
+    filterScopedProfiles,
+    canAccessProfile,
+    isScopeRestricted,
+  } = usePermissions();
+  const activeTeams = filterScopedTeams(teams.filter((t) => t.isActive));
+  const activeProfiles = filterScopedProfiles(profiles.filter((p) => p.isActive));
   const currSymbol = salesSettings.currencySymbol || '₹';
-  const { hasPermission } = usePermissions();
 
   const canCreate = hasPermission('sales.members', 'create');
   const canEdit = hasPermission('sales.members', 'edit');
   const canDelete = hasPermission('sales.members', 'delete');
+  const canCreateEntry =
+    hasPermission('sales.performance_entry', 'create') ||
+    hasPermission('sales.performance_records', 'create');
 
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState<'all' | string>('all');
@@ -146,18 +155,20 @@ export const SalesEmployeesView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            value={deptFilter}
-            onChange={(e) => setDeptFilter(e.target.value as any)}
-            className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
-          >
-            <option value="all">All Departments</option>
-            {activeTeams.map((team) => (
-              <option key={team.id} value={team.code}>
-                {team.name}
-              </option>
-            ))}
-          </select>
+          {(activeTeams.length > 1 || !isScopeRestricted) && (
+            <select
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value as any)}
+              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
+            >
+              <option value="all">All Departments</option>
+              {activeTeams.map((team) => (
+                <option key={team.id} value={team.code}>
+                  {team.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           <select
             value={profileFilter}
@@ -165,7 +176,10 @@ export const SalesEmployeesView: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
           >
             <option value="all">All Profiles</option>
-            {Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)])).map((code) => {
+            {(isScopeRestricted
+              ? activeProfiles.map((p) => p.code).filter((c) => canAccessProfile(c))
+              : Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)]))
+            ).map((code) => {
               const prof = activeProfiles.find((p) => p.code === code);
               return (
                 <option key={code} value={code}>
@@ -313,16 +327,18 @@ export const SalesEmployeesView: React.FC = () => {
                 ) : (
                   <div className="flex items-center justify-between text-[#777777]">
                     <span className="text-[11px]">No entries in {selectedMonth} {selectedYear}</span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openSalesEntryModal(undefined, emp.id, assignedList[0]);
-                      }}
-                      className="px-2 py-1 rounded-lg bg-[#8cc540]/20 hover:bg-[#8cc540]/30 text-[#436320] text-[10px] font-black flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      Add Entry
-                    </button>
+                    {canCreateEntry && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openSalesEntryModal(undefined, emp.id, assignedList[0]);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-[#8cc540]/20 hover:bg-[#8cc540]/30 text-[#436320] text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        Add Entry
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

@@ -15,6 +15,8 @@ import {
   UserProfile,
 } from '../types';
 import { DataService } from '../services/dataService';
+import { PermissionService } from '../services/permissionService';
+import { AppRole } from '../types/permissions';
 import {
   DEFAULT_KPIS,
   DEFAULT_SETTINGS,
@@ -109,18 +111,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [records, setRecords] = useState<PerformanceRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [roles, setRoles] = useState<AppRole[]>(() => PermissionService.getCachedRolesSync());
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   // Filters - Default to current operational month September 2026
   const [selectedMonth, setSelectedMonth] = useState<string>('September');
   const [selectedYear, setSelectedYear] = useState<number>(2026);
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('all');
-  const [selectedTeam, setSelectedTeam] = useState<TeamType>('all');
+  const [selectedTeam, setSelectedTeamState] = useState<TeamType>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   // UI state
   const [activeModule, setActiveModule] = useState<'pm' | 'sales'>('pm');
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'leaderboard' | 'my-performance' | 'admin-data' | 'user-management' | 'period-management' | 'kpi-settings' | 'audit-logs' | 'reports'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'leaderboard' | 'my-performance' | 'admin-data' | 'user-management' | 'period-management' | 'kpi-settings' | 'audit-logs' | 'reports' | 'roles-permissions'>('dashboard');
   const [isWinnerModalOpen, setIsWinnerModalOpen] = useState<boolean>(false);
   const [winnerModalModule, setWinnerModalModule] = useState<'pm' | 'sales'>('pm');
   const [isDataEntryModalOpen, setIsDataEntryModalOpen] = useState<boolean>(false);
@@ -168,9 +171,35 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   useEffect(() => {
+    let isCancelled = false;
+
+    if (!currentUser?.uid) {
+      // On public Login/Register screen: only load lightweight settings for team/profile dropdowns,
+      // and do not attach real-time Firestore WatchStreams until user is authenticated.
+      setIsLoading(true);
+      DataService.getSettings()
+        .then((fetchedSettings) => {
+          if (!isCancelled) setSettings(fetchedSettings);
+        })
+        .catch((e) => {
+          console.warn('Error loading public settings:', e);
+        })
+        .finally(() => {
+          if (!isCancelled) {
+            setPeriods([]);
+            setRecords([]);
+            setAuditLogs([]);
+            setIsLoading(false);
+          }
+        });
+      return () => {
+        isCancelled = true;
+      };
+    }
+
     refreshAllData();
 
-    // Attach real-time subscriptions to backend Firestore collections
+    // Attach real-time subscriptions to backend Firestore collections only when authenticated
     const unsubRecords = DataService.subscribeToRecords((liveRecords) => {
       if (liveRecords) setRecords(liveRecords);
     });
@@ -191,14 +220,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (liveLogs) setAuditLogs(liveLogs);
     });
 
+    const unsubRoles = PermissionService.subscribeToRoles((liveRoles) => {
+      if (liveRoles && liveRoles.length > 0) setRoles(liveRoles);
+    });
+
     return () => {
+      isCancelled = true;
       unsubRecords();
       unsubPeriods();
       unsubKPIs();
       unsubSettings();
       unsubAudit();
+      unsubRoles();
     };
-  }, []);
+  }, [currentUser?.uid]);
 
   // Derive configured Teams & Profiles cleanly in memory from Settings + existing Users
   const teams = useMemo(() => {
@@ -209,32 +244,133 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return resolveProfilesList(settings.profiles, teams, allUsers);
   }, [settings.profiles, teams, allUsers]);
 
-  // Compute available months & years dynamically from periods and records
-  const { availableMonths, availableYears } = useMemo(() => {
-    return getAvailableMonthsAndYears(records, periods);
-  }, [periods, records]);
+  // Authoritative data scope for current user
+  const userDataScope = useMemo(() => {
+    return PermissionService.resolveUserDataScope(currentUser, roles, teams, profiles);
+  }, [currentUser, roles, teams, profiles]);
 
-  // Compute Real-Time Leaderboard with tie-breakers and metrics for currently selected team
+  // Scope-filtered Users, Records, and Audit Logs
+  const scopedUsers = useMemo(() => {
+    if (!currentUser) return [];
+    return PermissionService.filterUsersByScope(currentUser, allUsers, roles, teams, profiles);
+  }, [currentUser, allUsers, roles, teams, profiles]);
+
+  const scopedRecords = useMemo(() => {
+    if (!currentUser) return [];
+    return PermissionService.filterPMRecordsByScope(currentUser, records, allUsers, roles, teams, profiles);
+  }, [currentUser, records, allUsers, roles, teams, profiles]);
+
+  const scopedAuditLogs = useMemo(() => {
+    if (!currentUser) return [];
+    if (userDataScope.isUnrestricted) return auditLogs;
+    if (userDataScope.isInactiveRole) return [];
+    const allowedUserKeys = new Set(
+      scopedUsers.flatMap((u) => [u.uid, u.userId, u.email]).filter(Boolean).map((s) => s.toLowerCase())
+    );
+    return auditLogs.filter((log) => {
+      const logUid = (log.userId || '').toLowerCase();
+      const entId = (log.entityId || '').toLowerCase();
+      if (logUid && (logUid === currentUser.uid.toLowerCase() || logUid === currentUser.userId.toLowerCase())) {
+        return true;
+      }
+      if (logUid && allowedUserKeys.has(logUid)) return true;
+      if (entId && allowedUserKeys.has(entId)) return true;
+      return false;
+    });
+  }, [currentUser, auditLogs, scopedUsers, userDataScope]);
+
+  // Authoritative leaderboard visibility scope (own team by default for members & managers)
+  const leaderboardVisibilityScope = useMemo(() => {
+    return PermissionService.resolveLeaderboardVisibilityScope(currentUser, roles, teams, profiles);
+  }, [currentUser, roles, teams, profiles]);
+
+  const visibleLeaderboardTeams = useMemo(() => {
+    return PermissionService.filterTeamsForLeaderboard(
+      currentUser,
+      teams.filter((t) => t.isActive !== false),
+      roles,
+      profiles
+    );
+  }, [currentUser, teams, roles, profiles]);
+
+  const leaderboardUsers = useMemo(() => {
+    if (!currentUser) return [];
+    return PermissionService.filterUsersForLeaderboard(currentUser, allUsers, roles, teams, profiles);
+  }, [currentUser, allUsers, roles, teams, profiles]);
+
+  const leaderboardRecords = useMemo(() => {
+    if (!currentUser) return [];
+    return PermissionService.filterPMRecordsForLeaderboard(currentUser, records, allUsers, roles, teams, profiles);
+  }, [currentUser, records, allUsers, roles, teams, profiles]);
+
+  // Guarded selectedTeam setter & auto-correction when user or leaderboard visibility changes
+  const setSelectedTeam = (nextTeam: TeamType) => {
+    if (currentUser) {
+      if (nextTeam === 'all') {
+        if (!leaderboardVisibilityScope.isAllTeams) {
+          addToast('error', '403 Forbidden', 'You do not have permission to view consolidated all-team data.');
+          return;
+        }
+      } else if (!PermissionService.canViewTeamLeaderboard(currentUser, nextTeam, roles, teams, profiles)) {
+        addToast('error', '403 Forbidden', 'You do not have permission to view that team leaderboard.');
+        return;
+      }
+    }
+    setSelectedTeamState(nextTeam);
+  };
+
+  useEffect(() => {
+    if (!currentUser) return;
+    if (leaderboardVisibilityScope.isAllTeams) return;
+
+    const firstAllowed =
+      visibleLeaderboardTeams[0]?.id ||
+      leaderboardVisibilityScope.allowedTeamIds[0] ||
+      leaderboardVisibilityScope.allowedTeamKeys[0] ||
+      '__no_team__';
+
+    const isSelectedValid =
+      selectedTeam !== 'all' &&
+      selectedTeam !== '__no_team__' &&
+      PermissionService.canViewTeamLeaderboard(currentUser, selectedTeam, roles, teams, profiles);
+
+    if (!isSelectedValid && selectedTeam !== firstAllowed) {
+      setSelectedTeamState(firstAllowed);
+    }
+  }, [currentUser, selectedTeam, leaderboardVisibilityScope, visibleLeaderboardTeams, roles, teams, profiles]);
+
+  // Compute available months & years dynamically from periods and visible records
+  const { availableMonths, availableYears } = useMemo(() => {
+    return getAvailableMonthsAndYears(
+      leaderboardRecords.length > 0 ? leaderboardRecords : scopedRecords,
+      periods
+    );
+  }, [periods, leaderboardRecords, scopedRecords]);
+
+  // Compute Real-Time Leaderboard strictly from leaderboard-visible users & records
   const leaderboardData = useMemo(() => {
+    const emptyCheck = selectedTeam === '__no_team__';
     return calculateLeaderboard(
-      allUsers,
-      records,
+      emptyCheck ? [] : leaderboardUsers,
+      emptyCheck ? [] : leaderboardRecords,
       kpis,
       settings,
       selectedMonth,
       selectedYear,
       selectedPeriodId,
-      selectedTeam,
+      emptyCheck ? 'all' : selectedTeam,
       teams,
       profiles
     );
-  }, [allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, selectedTeam, teams, profiles]);
+  }, [leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, selectedTeam, teams, profiles]);
 
-  // Compute dedicated IT Team Leaderboard
+  // Compute dedicated IT Team Leaderboard (gated by leaderboard visibility)
   const itLeaderboardData = useMemo(() => {
+    const canViewIT =
+      !currentUser || PermissionService.canViewTeamLeaderboard(currentUser, 'it', roles, teams, profiles);
     return calculateLeaderboard(
-      allUsers,
-      records,
+      canViewIT ? leaderboardUsers : [],
+      canViewIT ? leaderboardRecords : [],
       kpis,
       settings,
       selectedMonth,
@@ -244,13 +380,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       teams,
       profiles
     );
-  }, [allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, teams, profiles]);
+  }, [currentUser, leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, roles, teams, profiles]);
 
-  // Compute dedicated SMM Team Leaderboard
+  // Compute dedicated SMM Team Leaderboard (gated by leaderboard visibility)
   const smmLeaderboardData = useMemo(() => {
+    const canViewSMM =
+      !currentUser || PermissionService.canViewTeamLeaderboard(currentUser, 'smm', roles, teams, profiles);
     return calculateLeaderboard(
-      allUsers,
-      records,
+      canViewSMM ? leaderboardUsers : [],
+      canViewSMM ? leaderboardRecords : [],
       kpis,
       settings,
       selectedMonth,
@@ -260,32 +398,37 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       teams,
       profiles
     );
-  }, [allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, teams, profiles]);
+  }, [currentUser, leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, roles, teams, profiles]);
 
-  // Compute dedicated leaderboard slices per active/configured dynamic Team
+  // Compute dedicated leaderboard slices ONLY for teams visible in user's leaderboard scope
   const teamLeaderboards = useMemo(() => {
-    const map: Record<string, LeaderboardData> = {
-      it: itLeaderboardData,
-      smm: smmLeaderboardData,
-    };
-    for (const t of teams) {
+    const map: Record<string, LeaderboardData> = {};
+    const visibleTeamsList = currentUser
+      ? PermissionService.filterTeamsForLeaderboard(currentUser, teams, roles, profiles)
+      : teams;
+    for (const t of visibleTeamsList) {
       const tid = t.id.toLowerCase();
-      if (tid === 'it' || tid === 'smm') continue;
-      map[tid] = calculateLeaderboard(
-        allUsers,
-        records,
-        kpis,
-        settings,
-        selectedMonth,
-        selectedYear,
-        selectedPeriodId,
-        t.id,
-        teams,
-        profiles
-      );
+      if (tid === 'it') {
+        map.it = itLeaderboardData;
+      } else if (tid === 'smm') {
+        map.smm = smmLeaderboardData;
+      } else {
+        map[tid] = calculateLeaderboard(
+          leaderboardUsers,
+          leaderboardRecords,
+          kpis,
+          settings,
+          selectedMonth,
+          selectedYear,
+          selectedPeriodId,
+          t.id,
+          teams,
+          profiles
+        );
+      }
     }
     return map;
-  }, [teams, itLeaderboardData, smmLeaderboardData, allUsers, records, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, profiles]);
+  }, [currentUser, teams, roles, profiles, itLeaderboardData, smmLeaderboardData, leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId]);
 
   // Helpers
   const getMemberSummary = (userId: string): MemberPerformanceSummary | undefined => {
@@ -337,6 +480,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const closeWinnerModal = () => setIsWinnerModalOpen(false);
 
   const openDataEntryModal = (record?: PerformanceRecord, periodId?: string) => {
+    if (
+      record &&
+      currentUser &&
+      !PermissionService.canAccessTargetEntity(
+        currentUser,
+        {
+          teamId: record.teamId,
+          team: record.teamName,
+          department: record.department,
+          profileCode: record.profileCode,
+        },
+        roles,
+        teams,
+        profiles
+      )
+    ) {
+      addToast('error', '403 Forbidden', 'You cannot open or modify performance records outside your assigned team/profile scope.');
+      return;
+    }
     const targetPeriodId = periodId || record?.periodId;
     if (targetPeriodId && isPeriodLocked(targetPeriodId, record?.month, record?.year, record?.weekName)) {
       addToast('warning', 'Period Locked', 'This week is locked and performance submission is no longer allowed.');
@@ -354,9 +516,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const savePerformanceRecord = async (record: PerformanceRecord): Promise<boolean> => {
-    if (!actorPayload) return false;
+    if (!actorPayload || !currentUser) return false;
     if (isPeriodLocked(record.periodId, record.month, record.year, record.weekName)) {
       addToast('error', 'Submission Rejected', 'This week is locked and performance submission is no longer allowed.');
+      return false;
+    }
+    const targetOwner = allUsers.find((u) => u.uid === record.userId || u.userId === record.userId);
+    const targetEntity = targetOwner || {
+      uid: record.userId,
+      userId: record.userId,
+      teamId: record.teamId,
+      team: record.teamName,
+      department: record.department,
+      profileCode: record.profileCode,
+    };
+    if (!PermissionService.canSubmitForEmployee(currentUser, targetEntity, teams, roles, profiles)) {
+      addToast('error', '403 Forbidden', 'You do not have permission to submit or modify performance outside your assigned team/profile scope.');
       return false;
     }
     try {
@@ -561,11 +736,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       value={{
         kpis,
         periods,
-        records,
+        records: scopedRecords,
         settings,
         teams,
         profiles,
-        auditLogs,
+        auditLogs: scopedAuditLogs,
         leaderboardData,
         itLeaderboardData,
         smmLeaderboardData,

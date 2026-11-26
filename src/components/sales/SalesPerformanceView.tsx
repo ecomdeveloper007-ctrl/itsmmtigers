@@ -35,11 +35,24 @@ export const SalesPerformanceView: React.FC = () => {
   } = useSales();
 
   const { selectedMonth, selectedYear, teams, profiles, addToast } = useApp();
-  const activeTeams = teams.filter((t) => t.isActive);
-  const activeProfiles = profiles.filter((p) => p.isActive);
   const currSymbol = salesSettings.currencySymbol || '₹';
   const { currentUser, isAdmin, isSuperAdmin } = useAuth();
-  const { hasPermission } = usePermissions();
+  const {
+    hasPermission,
+    roles,
+    filterScopedTeams,
+    filterScopedProfiles,
+    canAccessProfile,
+    isScopeRestricted,
+  } = usePermissions();
+  const activeTeams = filterScopedTeams(teams.filter((t) => t.isActive));
+  const activeProfiles = filterScopedProfiles(profiles.filter((p) => p.isActive));
+  const canCreateRecord =
+    hasPermission('sales.performance_entry', 'create') ||
+    hasPermission('sales.performance_records', 'create');
+  const canImportExport =
+    hasPermission('sales.import_export', 'import') ||
+    hasPermission('sales.import_export', 'export');
   const canEditRecord = hasPermission('sales.performance_records', 'edit');
   const canDeleteRecord = hasPermission('sales.performance_records', 'delete');
 
@@ -85,7 +98,7 @@ export const SalesPerformanceView: React.FC = () => {
 
   const handleDeleteClick = (e: React.MouseEvent, rec: SalesPerformanceRecord) => {
     e.stopPropagation();
-    if (!canUserManageRecord(rec, userForAuth, salesEmployees, canDeleteRecord)) {
+    if (!canUserManageRecord(rec, userForAuth, salesEmployees, canDeleteRecord, roles, teams, profiles)) {
       addToast('error', 'Unauthorized Action', 'Security Violation: You can only delete your own performance records or require delete permission.');
       return;
     }
@@ -134,20 +147,24 @@ export const SalesPerformanceView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button
-            onClick={() => openSalesEntryModal()}
-            className="px-4 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>+ Enter Performance</span>
-          </button>
-          <button
-            onClick={() => setIsSalesImportModalOpen(true)}
-            className="px-3.5 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-bold text-xs border border-[#e2ebd9] transition-all flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-4 h-4 text-[#598327]" />
-            <span>CSV Actions</span>
-          </button>
+          {canCreateRecord && (
+            <button
+              onClick={() => openSalesEntryModal()}
+              className="px-4 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>+ Enter Performance</span>
+            </button>
+          )}
+          {canImportExport && (
+            <button
+              onClick={() => setIsSalesImportModalOpen(true)}
+              className="px-3.5 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-bold text-xs border border-[#e2ebd9] transition-all flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-[#598327]" />
+              <span>CSV Actions</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -179,18 +196,20 @@ export const SalesPerformanceView: React.FC = () => {
             <option value="Week 5">Week 5</option>
           </select>
 
-          <select
-            value={deptFilter}
-            onChange={(e) => setDeptFilter(e.target.value as any)}
-            className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
-          >
-            <option value="all">All Departments</option>
-            {activeTeams.map((team) => (
-              <option key={team.id} value={team.code}>
-                {team.name}
-              </option>
-            ))}
-          </select>
+          {(activeTeams.length > 1 || !isScopeRestricted) && (
+            <select
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value as any)}
+              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
+            >
+              <option value="all">All Departments</option>
+              {activeTeams.map((team) => (
+                <option key={team.id} value={team.code}>
+                  {team.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           <select
             value={profileFilter}
@@ -198,7 +217,10 @@ export const SalesPerformanceView: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
           >
             <option value="all">All Profiles</option>
-            {Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)])).map((code) => {
+            {(isScopeRestricted
+              ? activeProfiles.map((p) => p.code).filter((c) => canAccessProfile(c))
+              : Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)]))
+            ).map((code) => {
               const prof = activeProfiles.find((p) => p.code === code);
               return (
                 <option key={code} value={code}>
@@ -340,9 +362,9 @@ export const SalesPerformanceView: React.FC = () => {
 
                     <td className="p-4 text-center">
                       <div className="flex items-center justify-center gap-1" onClick={(e) => e.stopPropagation()}>
-                        {canUserManageRecord(rec, userForAuth, salesEmployees, canEditRecord || canDeleteRecord) ? (
+                        {canUserManageRecord(rec, userForAuth, salesEmployees, canEditRecord || canDeleteRecord, roles, teams, profiles) ? (
                           <>
-                            {canUserManageRecord(rec, userForAuth, salesEmployees, canEditRecord) && (
+                            {canUserManageRecord(rec, userForAuth, salesEmployees, canEditRecord, roles, teams, profiles) && (
                               <button
                                 onClick={() => openSalesEntryModal(rec)}
                                 className="p-1.5 rounded-lg text-[#666666] hover:text-[#101010] hover:bg-[#edf4e8] transition-colors cursor-pointer"
@@ -351,7 +373,7 @@ export const SalesPerformanceView: React.FC = () => {
                                 <Edit2 className="w-3.5 h-3.5" />
                               </button>
                             )}
-                            {canUserManageRecord(rec, userForAuth, salesEmployees, canDeleteRecord) && (
+                            {canUserManageRecord(rec, userForAuth, salesEmployees, canDeleteRecord, roles, teams, profiles) && (
                               <button
                                 onClick={(e) => handleDeleteClick(e, rec)}
                                 className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"

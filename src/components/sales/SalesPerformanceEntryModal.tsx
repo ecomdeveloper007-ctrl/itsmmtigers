@@ -82,19 +82,46 @@ export const SalesPerformanceEntryModal: React.FC = () => {
 
   const activeEmployees = useMemo(() => salesEmployees.filter((e) => e.status === 'active'), [salesEmployees]);
   const { isSuperAdmin } = useAuth();
-  const { hasPermission } = usePermissions();
+  const {
+    hasPermission,
+    roles,
+    filterScopedProfiles,
+    canAccessProfile,
+    isScopeRestricted,
+  } = usePermissions();
   const canManageOthers = isSuperAdmin || hasPermission('sales.performance_records', 'edit');
+  const canDeleteOthers = isSuperAdmin || hasPermission('sales.performance_records', 'delete');
   const isPrivileged = canManageOthers;
+
+  const activeProfileCodes = useMemo(() => {
+    const scopedActive = filterScopedProfiles(profiles.filter((p) => p.isActive)).map((p) => p.code);
+    if (isScopeRestricted) {
+      if (scopedActive.length > 0) return scopedActive;
+      return ['PR', 'WR', 'HW', 'DR', 'RR'].filter((c) => canAccessProfile(c));
+    }
+    return Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...scopedActive]));
+  }, [profiles, filterScopedProfiles, isScopeRestricted, canAccessProfile]);
 
   // Find matching sales employee for current logged in user if team member
   const matchedUserEmp = useMemo(() => {
     const found = findMatchingSalesEmployee(currentUser, activeEmployees);
     if (found) return found;
     if (currentUser) {
-      const code: SalesProfileCode = (['PR', 'WR', 'HW', 'DR', 'RR'].includes((currentUser as any).profileCode)
-        ? (currentUser as any).profileCode
-        : ((currentUser as any).team === 'SMM' ? 'DR' : 'PR')) as SalesProfileCode;
-      const dept: SalesDepartment = ['PR', 'WR', 'HW'].includes(code) ? 'IT' : 'SMM';
+      const userProf = (currentUser as any).profileCode;
+      const code: SalesProfileCode = (userProf && (!isScopeRestricted || canAccessProfile(userProf))
+        ? userProf
+        : activeProfileCodes[0] || ((currentUser as any).team === 'SMM' ? 'DR' : 'PR')) as SalesProfileCode;
+      const matchedProf = profiles.find((p) => p.code === code);
+      const matchedTeamObj = matchedProf
+        ? teams.find((t) => t.id === matchedProf.teamId || t.code === matchedProf.teamId)
+        : undefined;
+      const dept: SalesDepartment =
+        matchedTeamObj?.code ||
+        matchedProf?.teamName ||
+        (currentUser as any).team ||
+        (currentUser as any).department ||
+        (['DR', 'RR'].includes(code) ? 'SMM' : 'IT');
+      const allowedList = activeProfileCodes.length > 0 ? activeProfileCodes : [code];
       return {
         id: `sales_emp_${currentUser.uid || currentUser.userId || 'user'}`,
         userId: currentUser.userId || currentUser.uid,
@@ -103,7 +130,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
         avatarUrl: currentUser.avatarUrl,
         department: dept,
         profileCode: code,
-        assignedProfiles: ['PR', 'WR', 'HW', 'DR', 'RR'],
+        assignedProfiles: allowedList,
         joiningDate: new Date().toISOString().split('T')[0],
         status: 'active',
         createdAt: new Date().toISOString(),
@@ -111,13 +138,13 @@ export const SalesPerformanceEntryModal: React.FC = () => {
       } as SalesEmployee;
     }
     return undefined;
-  }, [currentUser, activeEmployees]);
+  }, [currentUser, activeEmployees, activeProfileCodes, isScopeRestricted, canAccessProfile, profiles, teams]);
 
   // Check if current user has edit permission for the record being edited
   const isAuthorizedToEdit = useMemo(() => {
     if (!editingSalesRecord) return true;
-    return canUserManageRecord(editingSalesRecord, currentUser, salesEmployees, canManageOthers);
-  }, [editingSalesRecord, currentUser, salesEmployees, canManageOthers]);
+    return canUserManageRecord(editingSalesRecord, currentUser, salesEmployees, canManageOthers, roles, teams, profiles);
+  }, [editingSalesRecord, currentUser, salesEmployees, canManageOthers, roles, teams, profiles]);
 
   const selectedEmp = useMemo(() => {
     if (!isPrivileged) {
@@ -126,18 +153,17 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     return activeEmployees.find((e) => e.id === employeeId) || (matchedUserEmp || activeEmployees[0]);
   }, [isPrivileged, matchedUserEmp, activeEmployees, employeeId]);
 
-  const activeProfileCodes = useMemo(() => {
-    return Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...profiles.filter((p) => p.isActive).map((p) => p.code)]));
-  }, [profiles]);
-
-  // Available profiles for this employee
+  // Available profiles for this employee (strictly bounded by user scope when restricted)
   const employeeProfiles: SalesProfileCode[] = useMemo(() => {
-    if (!selectedEmp) return activeProfileCodes;
-    if (selectedEmp.assignedProfiles && selectedEmp.assignedProfiles.length > 0) {
-      return selectedEmp.assignedProfiles;
-    }
-    return activeProfileCodes;
-  }, [selectedEmp, activeProfileCodes]);
+    const raw =
+      selectedEmp && selectedEmp.assignedProfiles && selectedEmp.assignedProfiles.length > 0
+        ? selectedEmp.assignedProfiles
+        : selectedEmp?.profileCode
+        ? [selectedEmp.profileCode]
+        : activeProfileCodes;
+    const filtered = isScopeRestricted ? raw.filter((c) => canAccessProfile(c)) : raw;
+    return filtered.length > 0 ? filtered : activeProfileCodes;
+  }, [selectedEmp, activeProfileCodes, isScopeRestricted, canAccessProfile]);
 
   const matchedProfMeta = profiles.find((p) => p.code === profileCode);
   const matchedTeam = matchedProfMeta
@@ -147,6 +173,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     matchedTeam?.code ||
     matchedProfMeta?.teamName ||
     SALES_PROFILES_META[profileCode]?.department ||
+    selectedEmp?.department ||
     (['DR', 'RR'].includes(profileCode) ? 'SMM' : 'IT');
   const profileConfig = getProfileSettings(salesSettings, profileCode);
 
@@ -190,7 +217,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
 
   useEffect(() => {
     if (editingSalesRecord) {
-      if (!canUserManageRecord(editingSalesRecord, currentUser, salesEmployees, canManageOthers)) {
+      if (!canUserManageRecord(editingSalesRecord, currentUser, salesEmployees, canManageOthers, roles, teams, profiles)) {
         setFormError('Security Violation: You are not authorized to edit another member\'s performance record.');
       } else {
         setFormError('');
@@ -200,7 +227,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
         setEntryDate(editingSalesRecord.entryDate);
       }
       setEmployeeId(editingSalesRecord.employeeId || '');
-      setProfileCode(editingSalesRecord.profileCode || 'PR');
+      setProfileCode(editingSalesRecord.profileCode || activeProfileCodes[0] || 'PR');
       setWeek(editingSalesRecord.week || 'Week 1');
       setMonth(editingSalesRecord.month || selectedMonth);
       setYear(editingSalesRecord.year || selectedYear);
@@ -217,13 +244,14 @@ export const SalesPerformanceEntryModal: React.FC = () => {
       setEmployeeId(initialEmpId);
 
       const targetEmp = activeEmployees.find((e) => e.id === initialEmpId);
-      const initialProfiles = targetEmp?.assignedProfiles && targetEmp.assignedProfiles.length > 0
+      const rawProfiles = targetEmp?.assignedProfiles && targetEmp.assignedProfiles.length > 0
         ? targetEmp.assignedProfiles
-        : [targetEmp?.profileCode || 'PR'];
+        : [targetEmp?.profileCode || activeProfileCodes[0] || 'PR'];
+      const initialProfiles = isScopeRestricted ? rawProfiles.filter((c) => canAccessProfile(c)) : rawProfiles;
 
       const initialProfile = defaultProfileForEntry && initialProfiles.includes(defaultProfileForEntry)
         ? defaultProfileForEntry
-        : initialProfiles[0] || 'PR';
+        : initialProfiles[0] || activeProfileCodes[0] || 'PR';
 
       setProfileCode(initialProfile);
       setEntryType(defaultEntryTypeForEntry || 'daily');
@@ -253,6 +281,13 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     isPrivileged,
     currentUser,
     salesEmployees,
+    canManageOthers,
+    roles,
+    teams,
+    profiles,
+    activeProfileCodes,
+    isScopeRestricted,
+    canAccessProfile,
   ]);
 
   // Load existing duplicate values for easy updating
@@ -271,11 +306,12 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     if (!isPrivileged) return;
     setEmployeeId(newEmpId);
     const emp = activeEmployees.find((e) => e.id === newEmpId);
-    const profs = emp?.assignedProfiles && emp.assignedProfiles.length > 0
+    const rawProfs = emp?.assignedProfiles && emp.assignedProfiles.length > 0
       ? emp.assignedProfiles
-      : [emp?.profileCode || 'PR'];
+      : [emp?.profileCode || activeProfileCodes[0] || 'PR'];
+    const profs = isScopeRestricted ? rawProfs.filter((c) => canAccessProfile(c)) : rawProfs;
     if (!profs.includes(profileCode)) {
-      setProfileCode(profs[0] || 'PR');
+      setProfileCode(profs[0] || activeProfileCodes[0] || 'PR');
     }
   };
 
@@ -315,7 +351,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     }
 
     // Backend validation check
-    const accessCheck = validateRecordAccess(currentUser, selectedEmp.id, profileCode, salesEmployees);
+    const accessCheck = validateRecordAccess(currentUser, selectedEmp.id, profileCode, salesEmployees, canManageOthers, roles, teams, profiles);
     if (!accessCheck.allowed) {
       setFormError(accessCheck.message || 'Security Violation: Access Denied.');
       return;
@@ -795,7 +831,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
               {(editingSalesRecord || existingDuplicateRecord) && (
                 (() => {
                   const targetRec = editingSalesRecord || existingDuplicateRecord;
-                  if (!targetRec || !canUserManageRecord(targetRec, currentUser, salesEmployees, canManageOthers)) return null;
+                  if (!targetRec || !canUserManageRecord(targetRec, currentUser, salesEmployees, canDeleteOthers, roles, teams, profiles)) return null;
                   return (
                     <div>
                       {!isConfirmingDelete ? (

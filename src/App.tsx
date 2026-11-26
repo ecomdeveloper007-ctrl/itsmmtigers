@@ -21,7 +21,7 @@ import { MonthlyReportView } from './components/reports/MonthlyReportView';
 import { ImportExportModal } from './components/admin/ImportExportModal';
 import { ProfileRevenueAnalysisCard } from './components/dashboard/ProfileRevenueAnalysisCard';
 import { CRMHomePage } from './components/dashboard/CRMHomePage';
-import { SalesProvider } from './context/SalesContext';
+import { SalesProvider, useSales } from './context/SalesContext';
 import { PermissionProvider, usePermissions } from './context/PermissionContext';
 import { SalesModuleRoot } from './components/sales/SalesModuleRoot';
 import { RolesPermissionsManagement } from './components/admin/RolesPermissionsManagement';
@@ -29,8 +29,6 @@ import { SalesPerformanceEntryModal } from './components/sales/SalesPerformanceE
 import { SalesEmployeeModal } from './components/sales/SalesEmployeeModal';
 import { SalesEmployeeDetailModal } from './components/sales/SalesEmployeeDetailModal';
 import { SalesImportExportModal } from './components/sales/SalesImportExportModal';
-import { OrgProvider } from './context/OrgContext';
-import { OrgModuleRoot } from './components/org/OrgModuleRoot';
 import { Trophy, Crown, Sparkles, ArrowRight, Flame, ShieldAlert } from 'lucide-react';
 
 const TAB_SECTION_MAP: Record<string, string> = {
@@ -47,23 +45,29 @@ const TAB_SECTION_MAP: Record<string, string> = {
 };
 
 const AppContent: React.FC = () => {
-  const { isAuthenticated, isLoading, isSuperAdmin } = useAuth();
-  const { activeModule, setActiveModule, activeTab, setActiveTab, openWinnerModal } = useApp();
-  const { canAccessSection, canAccessModule } = usePermissions();
+  const { isAuthenticated, isLoading, isSuperAdmin, allUsers, logout } = useAuth();
+  const { activeModule, setActiveModule, activeTab, setActiveTab, openWinnerModal, selectedTeam, setSelectedTeam, teams, addToast } = useApp();
+  const { setSelectedDepartment, setSelectedProfile, setSelectedMemberId, salesEmployees } = useSales();
+  const {
+    canAccessSection,
+    canAccessModule,
+    canAccessTeam,
+    canAccessProfile,
+    canAccessTarget,
+    canViewTeamLeaderboard,
+    canViewTargetInLeaderboard,
+    canViewAllTeamLeaderboards,
+    visibleLeaderboardTeams,
+    userDataScope,
+  } = usePermissions();
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
 
   // Module Guard: Ensure user only accesses enabled modules
   React.useEffect(() => {
-    const canOrg = canAccessModule('organization') || canAccessModule('evaluation');
     if (activeModule === 'pm' && !canAccessModule('pm')) {
       if (canAccessModule('sales')) setActiveModule('sales');
-      else if (canOrg) setActiveModule('org');
     } else if (activeModule === 'sales' && !canAccessModule('sales')) {
       if (canAccessModule('pm')) setActiveModule('pm');
-      else if (canOrg) setActiveModule('org');
-    } else if (activeModule === 'org' && !canOrg) {
-      if (canAccessModule('pm')) setActiveModule('pm');
-      else if (canAccessModule('sales')) setActiveModule('sales');
     }
   }, [activeModule, canAccessModule, setActiveModule]);
 
@@ -89,18 +93,95 @@ const AppContent: React.FC = () => {
     }
   }, [activeTab, activeModule, canAccessSection, canAccessModule, setActiveTab, setActiveModule]);
 
-  // URL / Direct Access Handling: Support direct tab / action checks
+  // URL / Direct Access Handling: Validate tabs, teams, profiles, and user/employee IDs against role permissions & data scope
   React.useEffect(() => {
     const handleUrlNavigation = () => {
+      if (!isAuthenticated) return;
       try {
         const params = new URLSearchParams(window.location.search);
-        const tabParam = params.get('tab') || window.location.hash.replace('#', '');
-        if (tabParam === 'roles-permissions') {
-          setActiveTab('roles-permissions');
+        const modParam = params.get('module');
+        if (modParam === 'sales' || modParam === 'pm') {
+          if (canAccessModule(modParam)) {
+            setActiveModule(modParam);
+          } else {
+            addToast('error', '403 Forbidden', 'You do not have permission to access that module.');
+          }
         }
+
+        const tabParam = params.get('tab') || window.location.hash.replace('#', '');
+        if (tabParam) {
+          if (tabParam === 'roles-permissions') {
+            setActiveTab('roles-permissions');
+          } else if (TAB_SECTION_MAP[tabParam]) {
+            if (canAccessSection(TAB_SECTION_MAP[tabParam])) {
+              setActiveTab(tabParam as any);
+            } else {
+              addToast('error', '403 Forbidden', 'You do not have permission to access that section.');
+            }
+          }
+        }
+
+        const teamParam = params.get('team') || params.get('department');
+        if (teamParam) {
+          const isAllReq = teamParam.toLowerCase() === 'all';
+          const allowedTeamView = isAllReq
+            ? canViewAllTeamLeaderboards
+            : canViewTeamLeaderboard(teamParam) || canAccessTeam(teamParam);
+
+          if (allowedTeamView) {
+            setSelectedTeam(teamParam as any);
+            setSelectedDepartment(teamParam);
+          } else {
+            addToast('error', '403 Forbidden', 'Access denied: Requested team leaderboard is outside your assigned visibility scope.');
+            const fallbackPm = visibleLeaderboardTeams[0]?.id;
+            const fallbackSales = visibleLeaderboardTeams[0]?.code;
+            if (fallbackPm) setSelectedTeam(fallbackPm as any);
+            if (fallbackSales) setSelectedDepartment(fallbackSales);
+          }
+        }
+
+        const profileParam = params.get('profile');
+        if (profileParam && profileParam !== 'all') {
+          if (canAccessProfile(profileParam)) {
+            setSelectedProfile(profileParam.toUpperCase());
+          } else {
+            addToast('error', '403 Forbidden', 'Access denied: Requested profile is outside your assigned scope.');
+            setSelectedProfile('all');
+          }
+        }
+
+        const targetIdParam = params.get('userId') || params.get('employeeId');
+        if (targetIdParam) {
+          const pmUser = allUsers.find((u) => u.uid === targetIdParam || u.userId === targetIdParam);
+          const salesEmp = salesEmployees.find((e) => e.id === targetIdParam || e.userId === targetIdParam);
+          const targetEntity = pmUser
+            ? {
+                teamId: pmUser.teamId,
+                team: pmUser.team,
+                department: pmUser.department,
+                profileCode: pmUser.profileCode,
+                assignedTeams: pmUser.assignedTeams,
+                assignedProfiles: pmUser.assignedProfiles,
+              }
+            : salesEmp
+            ? {
+                team: salesEmp.department,
+                department: salesEmp.department,
+                profileCode: salesEmp.profileCode,
+                assignedProfiles: salesEmp.assignedProfiles,
+              }
+            : null;
+          if (!targetEntity || (!canAccessTarget(targetEntity) && !canViewTargetInLeaderboard(targetEntity))) {
+            addToast('error', '403 Forbidden', 'Access denied: Requested member is outside your assigned scope.');
+            setSelectedMemberId('all');
+          } else if (salesEmp) {
+            setSelectedMemberId(salesEmp.id);
+          }
+        }
+
         const switchParam = params.get('switchView') || params.get('switchUser');
         if (switchParam && !isSuperAdmin) {
-          console.error('403 Forbidden\nYou do not have permission to access this feature.');
+          addToast('error', '403 Forbidden', 'You do not have permission to access this feature.');
         }
       } catch (err) {
         console.error('URL navigation parse error:', err);
@@ -113,7 +194,28 @@ const AppContent: React.FC = () => {
       window.removeEventListener('popstate', handleUrlNavigation);
       window.removeEventListener('hashchange', handleUrlNavigation);
     };
-  }, [isSuperAdmin, setActiveTab]);
+  }, [
+    isAuthenticated,
+    isSuperAdmin,
+    allUsers,
+    salesEmployees,
+    canAccessModule,
+    canAccessSection,
+    canAccessTeam,
+    canAccessProfile,
+    canAccessTarget,
+    canViewTeamLeaderboard,
+    canViewTargetInLeaderboard,
+    canViewAllTeamLeaderboards,
+    visibleLeaderboardTeams,
+    setActiveModule,
+    setActiveTab,
+    setSelectedTeam,
+    setSelectedDepartment,
+    setSelectedProfile,
+    setSelectedMemberId,
+    addToast,
+  ]);
 
   if (isLoading) {
     return (
@@ -137,6 +239,29 @@ const AppContent: React.FC = () => {
     );
   }
 
+  if (userDataScope.isInactiveRole && !isSuperAdmin) {
+    return (
+      <div className="min-h-screen bg-[#f3f8ef] flex flex-col items-center justify-center p-6">
+        <div className="bg-white rounded-3xl p-10 border border-rose-200 text-center max-w-md w-full shadow-sm space-y-4">
+          <div className="w-16 h-16 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <h2 className="text-xl font-black text-[#101010]">Role Inactive or Restricted</h2>
+          <p className="text-sm text-[#666666]">
+            Your assigned role ({userDataScope.roleName}) is currently deactivated or has no active scope. Please contact your Super Administrator.
+          </p>
+          <button
+            onClick={logout}
+            className="px-5 py-2.5 rounded-xl bg-[#101010] text-white text-xs font-black hover:bg-[#2a2a2a] transition-all cursor-pointer"
+          >
+            Sign Out
+          </button>
+        </div>
+        <ToastContainer />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#f3f8ef] text-[#101010] flex flex-col selection:bg-[#8cc540] selection:text-[#101010]">
       {/* Global Header */}
@@ -146,35 +271,48 @@ const AppContent: React.FC = () => {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
         {activeModule === 'sales' ? (
           <SalesModuleRoot />
-        ) : activeModule === 'org' ? (
-          <OrgModuleRoot />
         ) : (
           <>
             {/* DASHBOARD / HOME PAGE TAB */}
             {activeTab === 'dashboard' && <CRMHomePage />}
 
             {/* LEADERBOARD TAB */}
-            {activeTab === 'leaderboard' && (
-              <div className="space-y-6">
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                  <div>
-                    <h1 className="text-2xl font-black text-[#101010] tracking-tight">Full Team Leaderboard</h1>
-                    <p className="text-xs text-[#666666]">
-                      Performance ranking sorted by weighted scores and verified tie-breakers
-                    </p>
+            {activeTab === 'leaderboard' && (() => {
+              const activeTeamObj = teams.find(
+                (t) =>
+                  t.id.toLowerCase() === selectedTeam.toLowerCase() ||
+                  t.code.toLowerCase() === selectedTeam.toLowerCase()
+              );
+              const lbHeading =
+                selectedTeam !== 'all' && activeTeamObj
+                  ? `${activeTeamObj.name} Leaderboard`
+                  : canViewAllTeamLeaderboards
+                  ? 'Full Team Leaderboard'
+                  : visibleLeaderboardTeams[0]
+                  ? `${visibleLeaderboardTeams[0].name} Leaderboard`
+                  : 'Team Leaderboard';
+              return (
+                <div className="space-y-6">
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                    <div>
+                      <h1 className="text-2xl font-black text-[#101010] tracking-tight">{lbHeading}</h1>
+                      <p className="text-xs text-[#666666]">
+                        Performance ranking sorted by weighted scores and verified tie-breakers
+                      </p>
+                    </div>
+                    <button
+                      onClick={openWinnerModal}
+                      className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-md shadow-[#8cc540]/25 cursor-pointer transition-all"
+                    >
+                      🏆 View Winner Podium
+                    </button>
                   </div>
-                  <button
-                    onClick={openWinnerModal}
-                    className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-md shadow-[#8cc540]/25 cursor-pointer transition-all"
-                  >
-                    🏆 View Winner Podium
-                  </button>
+                  <TeamDashboardSwitcher />
+                  <LeaderboardTable />
+                  <PerformanceCharts />
                 </div>
-                <TeamDashboardSwitcher />
-                <LeaderboardTable />
-                <PerformanceCharts />
-              </div>
-            )}
+              );
+            })()}
 
             {/* MY PERFORMANCE TAB */}
             {activeTab === 'my-performance' && canAccessSection('pm.my_performance') && <MemberDashboard />}
@@ -250,18 +388,59 @@ const AppContent: React.FC = () => {
   );
 };
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  declare props: { children: React.ReactNode };
+  state: { hasError: boolean; message: string } = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected application error' };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('Application ErrorBoundary caught error:', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#f3f8ef] flex flex-col items-center justify-center p-6">
+          <div className="bg-white rounded-3xl p-10 border border-rose-200 text-center max-w-md w-full shadow-sm space-y-4">
+            <div className="w-16 h-16 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+              <ShieldAlert className="w-8 h-8" />
+            </div>
+            <h2 className="text-xl font-black text-[#101010]">Something went wrong</h2>
+            <p className="text-sm text-[#666666]">
+              An unexpected error occurred while loading the workspace. Please reload to continue.
+            </p>
+            <button
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 rounded-xl bg-[#101010] text-white text-xs font-black hover:bg-[#2a2a2a] transition-all cursor-pointer"
+            >
+              Reload Application
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <AuthProvider>
-      <AppProvider>
-        <PermissionProvider>
-          <SalesProvider>
-            <OrgProvider>
+    <AppErrorBoundary>
+      <AuthProvider>
+        <AppProvider>
+          <PermissionProvider>
+            <SalesProvider>
               <AppContent />
-            </OrgProvider>
-          </SalesProvider>
-        </PermissionProvider>
-      </AppProvider>
-    </AuthProvider>
+            </SalesProvider>
+          </PermissionProvider>
+        </AppProvider>
+      </AuthProvider>
+    </AppErrorBoundary>
   );
 }

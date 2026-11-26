@@ -58,6 +58,7 @@ export const SalesDashboard: React.FC = () => {
     setIsSalesImportModalOpen,
     setSelectedEmployeeForDetail,
     salesEmployees,
+    leaderboardSalesEmployees,
     salesSettings,
     salesRecords,
     itDepartmentSummary,
@@ -67,18 +68,30 @@ export const SalesDashboard: React.FC = () => {
 
   const { selectedMonth, selectedYear, teams, profiles } = useApp();
   const currSymbol = salesSettings.currencySymbol || '₹';
-  const activeTeams = teams.filter((t) => t.isActive);
-  const activeProfiles = profiles.filter((p) => p.isActive);
   const { currentUser } = useAuth();
-  const { hasPermission, canAccessSection } = usePermissions();
+  const {
+    hasPermission,
+    canAccessSection,
+    filterLeaderboardTeams,
+    filterScopedProfiles,
+    canAccessProfile,
+    canViewAllTeamLeaderboards,
+    isScopeRestricted,
+  } = usePermissions();
+  const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
+  const activeProfiles = filterScopedProfiles(profiles.filter((p) => p.isActive !== false));
+  const activeDeptObj = activeTeams.find(
+    (t) =>
+      t.code.toLowerCase() === selectedDepartment.toLowerCase() ||
+      t.id.toLowerCase() === selectedDepartment.toLowerCase()
+  );
   const matchedMember = findMatchingSalesEmployee(currentUser, salesEmployees);
 
   const canManageSales =
     canAccessSection('sales.members') ||
     canAccessSection('sales.performance_records') ||
     currentUser?.role === 'admin' ||
-    currentUser?.role === 'super_admin' ||
-    !matchedMember;
+    currentUser?.role === 'super_admin';
 
   const canAccessAuditLogs = canAccessSection('sales.audit_logs');
   const canCreateEntry =
@@ -132,10 +145,7 @@ export const SalesDashboard: React.FC = () => {
     : items;
 
   const handleViewEmployee = (empId: string) => {
-    if (!canManageSales && matchedMember && empId !== matchedMember.id) {
-      return;
-    }
-    const emp = salesEmployees.find((e) => e.id === empId);
+    const emp = leaderboardSalesEmployees.find((e) => e.id === empId);
     if (emp) setSelectedEmployeeForDetail(emp);
   };
 
@@ -318,24 +328,26 @@ export const SalesDashboard: React.FC = () => {
           )}
 
           {/* Department Filter */}
-          {canManageSales && (
+          {(canViewAllTeamLeaderboards || activeTeams.length > 1) && (
             <div className="flex flex-wrap items-center gap-1">
-              <button
-                onClick={() => setSelectedDepartment('all')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  selectedDepartment === 'all'
-                    ? 'bg-[#8cc540] text-[#101010]'
-                    : 'bg-[#f8faf6] text-[#666666] hover:bg-[#edf4e8]'
-                }`}
-              >
-                All Depts
-              </button>
+              {canViewAllTeamLeaderboards && (
+                <button
+                  onClick={() => setSelectedDepartment('all')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    selectedDepartment === 'all'
+                      ? 'bg-[#8cc540] text-[#101010]'
+                      : 'bg-[#f8faf6] text-[#666666] hover:bg-[#edf4e8]'
+                  }`}
+                >
+                  All Depts
+                </button>
+              )}
               {activeTeams.map((team) => (
                 <button
                   key={team.id}
                   onClick={() => setSelectedDepartment(team.code)}
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                    selectedDepartment === team.code
+                    selectedDepartment.toLowerCase() === team.code.toLowerCase()
                       ? 'bg-[#8cc540] text-[#101010]'
                       : 'bg-[#f8faf6] text-[#666666] hover:bg-[#edf4e8]'
                   }`}
@@ -355,7 +367,10 @@ export const SalesDashboard: React.FC = () => {
               className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-1.5 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
             >
               <option value="all">All Sales Profiles</option>
-              {Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)])).map((code) => {
+              {(isScopeRestricted
+                ? activeProfiles.map((p) => p.code).filter((c) => canAccessProfile(c))
+                : Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)]))
+              ).map((code) => {
                 const prof = activeProfiles.find((p) => p.code === code);
                 return (
                   <option key={code} value={code}>
@@ -700,7 +715,7 @@ export const SalesDashboard: React.FC = () => {
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-black text-[#101010] tracking-tight">
-                Sales Leaderboard Rankings
+                {activeDeptObj ? `${activeDeptObj.name} Sales Leaderboard` : 'Sales Leaderboard Rankings'}
               </h2>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-[#8cc540]/20 text-[#436320]">
                 {items.length} Performers
@@ -892,13 +907,13 @@ export const SalesDashboard: React.FC = () => {
       {/* 6. Performance Breakdown & Department Insights */}
       {canManageSales && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {(activeTeams.length > 0 ? activeTeams : [
+          {(activeTeams.length > 0 ? activeTeams : (canViewAllTeamLeaderboards && teams.length === 0 ? [
             { id: 'it', code: 'IT', name: 'IT Sales', description: 'PR, WR, and HW Profiles' },
             { id: 'smm', code: 'SMM', name: 'SMM Sales', description: 'DR and RR Profiles' },
-          ]).map((team) => {
+          ] : [])).map((team) => {
             const deptSum =
               departmentSummaries[team.code] ||
-              (team.code === 'IT' ? itDepartmentSummary : team.code === 'SMM' ? smmDepartmentSummary : undefined);
+              (canViewAllTeamLeaderboards ? (team.code === 'IT' ? itDepartmentSummary : team.code === 'SMM' ? smmDepartmentSummary : undefined) : undefined);
             const isIT = team.code === 'IT';
             const teamProfileCodes = activeProfiles
               .filter((p) => p.teamId === team.id || p.teamId === team.code || p.teamName === team.name)

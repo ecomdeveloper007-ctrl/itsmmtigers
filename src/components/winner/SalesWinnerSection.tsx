@@ -1,8 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useSales } from '../../context/SalesContext';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import { calculateSalesLeaderboard } from '../../services/salesCalculationService';
-import { SalesDepartment } from '../../types/sales';
 import {
   Trophy,
   Crown,
@@ -11,8 +11,6 @@ import {
   Briefcase,
   Users,
   Award,
-  Calendar,
-  Layers,
   ChevronRight,
   CheckCircle2,
 } from 'lucide-react';
@@ -23,8 +21,8 @@ interface SalesWinnerSectionProps {
 
 export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelectEmployee }) => {
   const {
-    salesEmployees,
-    salesRecords,
+    leaderboardSalesEmployees,
+    leaderboardSalesRecords,
     salesSettings,
     selectedPeriodType: initialPeriodType,
     selectedWeek: initialWeek,
@@ -32,7 +30,13 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
     setSelectedEmployeeForDetail,
   } = useSales();
 
-  const { selectedMonth, selectedYear } = useApp();
+  const { selectedMonth, selectedYear, teams } = useApp();
+  const { filterLeaderboardTeams, canViewAllTeamLeaderboards } = usePermissions();
+
+  const scopedTeams = useMemo(
+    () => filterLeaderboardTeams(teams.filter((t) => t.isActive !== false)),
+    [filterLeaderboardTeams, teams]
+  );
 
   // Period filter states: daily, weekly, monthly
   const [periodType, setPeriodType] = useState<'daily' | 'weekly' | 'monthly'>(
@@ -45,14 +49,40 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
     initialDate || '2026-09-07'
   );
 
-  // Department / division filter
-  const [salesDivision, setSalesDivision] = useState<'all' | 'IT' | 'SMM'>('all');
+  // Department / division filter (dynamic visible teams)
+  const [salesDivision, setSalesDivision] = useState<string>(() =>
+    canViewAllTeamLeaderboards ? 'all' : scopedTeams[0]?.code || '__NO_TEAM__'
+  );
+
+  useEffect(() => {
+    if (canViewAllTeamLeaderboards) {
+      if (
+        salesDivision !== 'all' &&
+        !scopedTeams.some((t) => t.code.toUpperCase() === salesDivision.toUpperCase())
+      ) {
+        setSalesDivision('all');
+      }
+      return;
+    }
+    const firstCode = scopedTeams[0]?.code || '__NO_TEAM__';
+    if (
+      salesDivision === 'all' ||
+      !scopedTeams.some((t) => t.code.toUpperCase() === salesDivision.toUpperCase())
+    ) {
+      if (salesDivision !== firstCode) {
+        setSalesDivision(firstCode);
+      }
+    }
+  }, [salesDivision, scopedTeams, canViewAllTeamLeaderboards]);
 
   // Compute leaderboard with existing calculation logic
   const dataset = useMemo(() => {
+    if (salesDivision === '__NO_TEAM__') {
+      return calculateSalesLeaderboard([], [], salesSettings, selectedMonth, selectedYear, 'all');
+    }
     return calculateSalesLeaderboard(
-      salesEmployees,
-      salesRecords,
+      leaderboardSalesEmployees,
+      leaderboardSalesRecords,
       salesSettings,
       selectedMonth,
       selectedYear,
@@ -65,8 +95,8 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
       periodType === 'daily' ? selectedDate : undefined
     );
   }, [
-    salesEmployees,
-    salesRecords,
+    leaderboardSalesEmployees,
+    leaderboardSalesRecords,
     salesSettings,
     selectedMonth,
     selectedYear,
@@ -79,7 +109,7 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
   const { winner, top3, items } = dataset;
 
   const handleEmpClick = (empId: string) => {
-    const emp = salesEmployees.find((e) => e.id === empId);
+    const emp = leaderboardSalesEmployees.find((e) => e.id === empId);
     if (emp) {
       setSelectedEmployeeForDetail(emp);
     }
@@ -94,6 +124,10 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
     return `Full Month: ${selectedMonth} ${selectedYear}`;
   }, [periodType, selectedDate, selectedWeek, selectedMonth, selectedYear]);
 
+  const activeDivisionTeam = scopedTeams.find(
+    (t) => t.code.toUpperCase() === salesDivision.toUpperCase()
+  );
+
   return (
     <div className="space-y-6">
       {/* Sales Winner Headline & Period Controls */}
@@ -105,10 +139,10 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
         </div>
 
         <h1 className="text-2xl sm:text-4xl font-black text-[#101010] uppercase tracking-tight">
-          {salesDivision === 'IT'
-            ? 'IT SALES CHAMPION'
-            : salesDivision === 'SMM'
-            ? 'SMM SALES CHAMPION'
+          {activeDivisionTeam
+            ? `${activeDivisionTeam.name} Champion`
+            : scopedTeams.length === 1 && !canViewAllTeamLeaderboards
+            ? `${scopedTeams[0].name} Champion`
             : 'SALES WINNER OF THE PERIOD'}
         </h1>
 
@@ -179,42 +213,47 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
           )}
         </div>
 
-        {/* Division Switching Buttons */}
-        <div className="flex items-center justify-center gap-2 pt-1 print:hidden">
-          <button
-            type="button"
-            onClick={() => setSalesDivision('all')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
-              salesDivision === 'all'
-                ? 'bg-[#8cc540] text-[#101010] shadow-sm'
-                : 'bg-[#f5f5f5] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
-            }`}
-          >
-            🌟 Overall Sales Winner
-          </button>
-          <button
-            type="button"
-            onClick={() => setSalesDivision('IT')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
-              salesDivision === 'IT'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'bg-[#f5f5f5] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
-            }`}
-          >
-            💻 IT Sales Winner
-          </button>
-          <button
-            type="button"
-            onClick={() => setSalesDivision('SMM')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
-              salesDivision === 'SMM'
-                ? 'bg-purple-600 text-white shadow-sm'
-                : 'bg-[#f5f5f5] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
-            }`}
-          >
-            📱 SMM Sales Winner
-          </button>
-        </div>
+        {/* Dynamic Scoped Division Switching Buttons */}
+        {(canViewAllTeamLeaderboards || scopedTeams.length > 1) && (
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1 print:hidden">
+            {canViewAllTeamLeaderboards && (
+              <button
+                type="button"
+                onClick={() => setSalesDivision('all')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                  salesDivision === 'all'
+                    ? 'bg-[#8cc540] text-[#101010] shadow-sm'
+                    : 'bg-[#f5f5f5] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
+                }`}
+              >
+                🌟 Overall Sales Winner
+              </button>
+            )}
+            {scopedTeams.map((team) => {
+              const isSelected = salesDivision.toUpperCase() === team.code.toUpperCase();
+              const activeCls =
+                team.code.toUpperCase() === 'IT'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : team.code.toUpperCase() === 'SMM'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'bg-blue-600 text-white shadow-sm';
+              return (
+                <button
+                  key={team.id}
+                  type="button"
+                  onClick={() => setSalesDivision(team.code)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                    isSelected
+                      ? activeCls
+                      : 'bg-[#f5f5f5] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
+                  }`}
+                >
+                  {team.name} Winner
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {winner ? (

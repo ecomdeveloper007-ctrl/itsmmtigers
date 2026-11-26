@@ -1,7 +1,8 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useSales } from '../../context/SalesContext';
 import { useApp } from '../../context/AppContext';
-import { X, Upload, Download, FileText, CheckCircle2, AlertTriangle, FileSpreadsheet } from 'lucide-react';
+import { usePermissions } from '../../context/PermissionContext';
+import { X, Upload, Download, CheckCircle2, AlertTriangle, FileSpreadsheet } from 'lucide-react';
 
 export const SalesImportExportModal: React.FC = () => {
   const {
@@ -9,26 +10,49 @@ export const SalesImportExportModal: React.FC = () => {
     setIsSalesImportModalOpen,
     importSalesCSV,
     salesLeaderboardData,
-    salesSettings,
-    salesRecords,
+    salesEmployees,
   } = useSales();
 
-  const { selectedMonth, selectedYear } = useApp();
+  const { selectedMonth, selectedYear, teams, profiles, addToast } = useApp();
+  const { hasPermission, filterScopedTeams, filterScopedProfiles } = usePermissions();
 
-  const [activeTab, setActiveTab] = useState<'import' | 'export'>('import');
+  const canImport =
+    hasPermission('sales.import_export', 'import') ||
+    hasPermission('sales.performance_records', 'create');
+  const canExport =
+    hasPermission('sales.import_export', 'export') ||
+    hasPermission('sales.reports', 'export');
+
+  const [activeTab, setActiveTab] = useState<'import' | 'export'>(canImport ? 'import' : 'export');
   const [csvText, setCsvText] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [resultMessage, setResultMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  if (!isSalesImportModalOpen) return null;
+  useEffect(() => {
+    if (activeTab === 'import' && !canImport && canExport) {
+      setActiveTab('export');
+    } else if (activeTab === 'export' && !canExport && canImport) {
+      setActiveTab('import');
+    }
+  }, [activeTab, canImport, canExport]);
 
-  const sampleCsvTemplate = `Employee,Department,Profile,Month,Total Reachout,Order Convert,Repeat Orders,Follow-up Sent
-Rahul Sharma,IT,PR,September,220,23,9,115
-Vikram Verma,IT,WR,September,185,19,8,95
-Amit Kumar,IT,HW,September,155,16,7,82
-Divya Nair,SMM,DR,September,270,28,11,130
-Pooja Joshi,SMM,RR,September,235,24,10,118`;
+  const sampleCsvTemplate = useMemo(() => {
+    const header = 'Employee,Department,Profile,Month,Total Reachout,Order Convert,Repeat Orders,Follow-up Sent';
+    const scopedTeams = filterScopedTeams(teams.filter((t) => t.isActive));
+    const scopedProfiles = filterScopedProfiles(profiles.filter((p) => p.isActive));
+    if (salesEmployees.length > 0) {
+      const sampleRows = salesEmployees.slice(0, 3).map((emp) =>
+        `${emp.name},${emp.department},${emp.profileCode},${selectedMonth},200,20,8,100`
+      );
+      return `${header}\n${sampleRows.join('\n')}`;
+    }
+    const sampleDept = scopedTeams[0]?.code || 'TEAM';
+    const sampleProf = scopedProfiles[0]?.code || 'PROFILE';
+    return `${header}\nEmployee Name,${sampleDept},${sampleProf},${selectedMonth},200,20,8,100`;
+  }, [salesEmployees, teams, profiles, filterScopedTeams, filterScopedProfiles, selectedMonth]);
+
+  if (!isSalesImportModalOpen) return null;
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -43,6 +67,10 @@ Pooja Joshi,SMM,RR,September,235,24,10,118`;
   };
 
   const handleRunImport = async () => {
+    if (!canImport) {
+      addToast('error', '403 Forbidden', 'You do not have permission to import Sales CSV data.');
+      return;
+    }
     if (!csvText.trim()) {
       setResultMessage({ type: 'error', text: 'Please upload a CSV file or paste data into the text box.' });
       return;
@@ -80,6 +108,10 @@ Pooja Joshi,SMM,RR,September,235,24,10,118`;
   };
 
   const exportCurrentLeaderboardCsv = () => {
+    if (!canExport) {
+      addToast('error', '403 Forbidden', 'You do not have permission to export Sales CSV data.');
+      return;
+    }
     const items = salesLeaderboardData.items;
     let csv = `Rank,Employee,Department,Profile,Reachout,Order Convert,Repeat Orders,Follow-up Sent,Conversion Rate %,Score,Reward Level,Reward Amount,Eligibility,Remarks\n`;
 
@@ -131,22 +163,26 @@ Pooja Joshi,SMM,RR,September,235,24,10,118`;
         <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-6">
           {/* Tab Switcher */}
           <div className="flex rounded-xl bg-[#f5f5f5] p-1 border border-[#e2ebd9]">
-          <button
-            onClick={() => setActiveTab('import')}
-            className={`flex-1 py-2 text-xs font-black rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer ${
-              activeTab === 'import' ? 'bg-[#8cc540] text-[#101010] shadow-xs' : 'text-[#666666] hover:text-[#101010]'
-            }`}
-          >
-            <Upload className="w-4 h-4" /> Import CSV Data
-          </button>
-          <button
-            onClick={() => setActiveTab('export')}
-            className={`flex-1 py-2 text-xs font-black rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer ${
-              activeTab === 'export' ? 'bg-[#8cc540] text-[#101010] shadow-xs' : 'text-[#666666] hover:text-[#101010]'
-            }`}
-          >
-            <Download className="w-4 h-4" /> Export Reports
-          </button>
+          {canImport && (
+            <button
+              onClick={() => setActiveTab('import')}
+              className={`flex-1 py-2 text-xs font-black rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                activeTab === 'import' ? 'bg-[#8cc540] text-[#101010] shadow-xs' : 'text-[#666666] hover:text-[#101010]'
+              }`}
+            >
+              <Upload className="w-4 h-4" /> Import CSV Data
+            </button>
+          )}
+          {canExport && (
+            <button
+              onClick={() => setActiveTab('export')}
+              className={`flex-1 py-2 text-xs font-black rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                activeTab === 'export' ? 'bg-[#8cc540] text-[#101010] shadow-xs' : 'text-[#666666] hover:text-[#101010]'
+              }`}
+            >
+              <Download className="w-4 h-4" /> Export Reports
+            </button>
+          )}
         </div>
 
         {resultMessage && (
@@ -166,7 +202,7 @@ Pooja Joshi,SMM,RR,September,235,24,10,118`;
           </div>
         )}
 
-        {activeTab === 'import' ? (
+        {activeTab === 'import' && canImport ? (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-black text-[#101010]">Upload CSV File</span>

@@ -66,14 +66,29 @@ export const KPISettings: React.FC = () => {
     saveAppSettings,
     addToast,
   } = useApp();
-  const { canManageKPIConfigs } = usePermissions();
+  const {
+    canManageKPIConfigs,
+    filterScopedTeams,
+    filterScopedProfiles,
+    isScopeRestricted,
+  } = usePermissions();
   const canEditKpis = canManageKPIConfigs();
+
+  const scopedTeams = React.useMemo(
+    () => filterScopedTeams(teams.filter((t) => t.isActive)),
+    [filterScopedTeams, teams]
+  );
+  const scopedProfiles = React.useMemo(
+    () => filterScopedProfiles(profiles.filter((p) => p.isActive)),
+    [filterScopedProfiles, profiles]
+  );
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('targets');
   const [localKpis, setLocalKpis] = useState<KPIConfig[]>(kpis);
   const [localSettings, setLocalSettings] = useState<AppSettings>(settings);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [confirmingReset, setConfirmingReset] = useState<boolean>(false);
 
   // Target Editor State
   const [targetCadence, setTargetCadence] = useState<TargetCadence>('monthly');
@@ -104,6 +119,26 @@ export const KPISettings: React.FC = () => {
     setLocalKpis(kpis);
     setLocalSettings(settings);
   }, [kpis, settings]);
+
+  useEffect(() => {
+    if (
+      isScopeRestricted &&
+      scopedTeams.length > 0 &&
+      (targetTeam === 'all' || !scopedTeams.some((t) => t.id.toLowerCase() === targetTeam.toLowerCase()))
+    ) {
+      setTargetTeam(scopedTeams[0].id);
+    }
+  }, [isScopeRestricted, scopedTeams, targetTeam]);
+
+  useEffect(() => {
+    if (
+      isScopeRestricted &&
+      scopedProfiles.length > 0 &&
+      (targetProfile === 'all' || !scopedProfiles.some((p) => p.code.toUpperCase() === targetProfile.toUpperCase()))
+    ) {
+      setTargetProfile(scopedProfiles[0].code);
+    }
+  }, [isScopeRestricted, scopedProfiles, targetProfile]);
 
   const validation = validateKPIWeights(localKpis);
 
@@ -213,12 +248,21 @@ export const KPISettings: React.FC = () => {
 
   // Convert monthly targets to weekly (monthly / 4)
   const handleAutoDivideMonthly = () => {
-    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam}` : '';
+    const teamKey = targetTeam !== 'all' ? targetTeam.toLowerCase() : '';
+    const teamSuffix = teamKey ? `_${teamKey}` : '';
     setLocalKpis((prev) =>
       prev.map((kpi) => {
         const pt = { ...(kpi.periodTargets || {}) };
         const monthlyKey = `month_${targetMonth}_${targetYear}${teamSuffix}`;
-        const currentMonthTarget = pt[monthlyKey] ?? kpi.defaultTarget;
+        const currentMonthTarget =
+          pt[monthlyKey] ??
+          (teamKey && kpi.teamTargets?.[teamKey] !== undefined
+            ? kpi.teamTargets[teamKey]
+            : teamKey === 'it' && kpi.itMonthlyTarget
+            ? kpi.itMonthlyTarget
+            : teamKey === 'smm' && kpi.smmMonthlyTarget
+            ? kpi.smmMonthlyTarget
+            : kpi.defaultTarget);
         const calculatedWeekly = kpi.isRating
           ? currentMonthTarget
           : Math.round((currentMonthTarget / 4) * 100) / 100;
@@ -227,11 +271,15 @@ export const KPISettings: React.FC = () => {
           pt[`week_${targetMonth}_${targetYear}_${w}${teamSuffix}`] = calculatedWeekly;
         });
 
+        const nextTeamWeekly = { ...(kpi.teamWeeklyTargets || {}) };
+        if (teamKey) nextTeamWeekly[teamKey] = calculatedWeekly;
+
         return {
           ...kpi,
           weeklyTarget: targetTeam === 'all' ? calculatedWeekly : kpi.weeklyTarget,
-          itWeeklyTarget: targetTeam === 'it' ? calculatedWeekly : kpi.itWeeklyTarget,
-          smmWeeklyTarget: targetTeam === 'smm' ? calculatedWeekly : kpi.smmWeeklyTarget,
+          itWeeklyTarget: teamKey === 'it' ? calculatedWeekly : kpi.itWeeklyTarget,
+          smmWeeklyTarget: teamKey === 'smm' ? calculatedWeekly : kpi.smmWeeklyTarget,
+          teamWeeklyTargets: nextTeamWeekly,
           periodTargets: pt,
         };
       })
@@ -241,22 +289,31 @@ export const KPISettings: React.FC = () => {
 
   // Convert weekly targets to monthly (weekly * 4)
   const handleAutoMultiplyWeekly = () => {
-    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam}` : '';
+    const teamKey = targetTeam !== 'all' ? targetTeam.toLowerCase() : '';
+    const teamSuffix = teamKey ? `_${teamKey}` : '';
     setLocalKpis((prev) =>
       prev.map((kpi) => {
         const pt = { ...(kpi.periodTargets || {}) };
         const weeklyKey = `week_${targetMonth}_${targetYear}_${targetWeek}${teamSuffix}`;
         const currentWeeklyTarget =
-          pt[weeklyKey] ?? (kpi.isRating ? kpi.defaultTarget : Math.round((kpi.defaultTarget / 4) * 100) / 100);
+          pt[weeklyKey] ??
+          (teamKey && kpi.teamWeeklyTargets?.[teamKey] !== undefined
+            ? kpi.teamWeeklyTargets[teamKey]
+            : kpi.isRating
+            ? kpi.defaultTarget
+            : Math.round((kpi.defaultTarget / 4) * 100) / 100);
         const calculatedMonthly = kpi.isRating ? currentWeeklyTarget : currentWeeklyTarget * 4;
 
         pt[`month_${targetMonth}_${targetYear}${teamSuffix}`] = calculatedMonthly;
+        const nextTeamTargets = { ...(kpi.teamTargets || {}) };
+        if (teamKey) nextTeamTargets[teamKey] = calculatedMonthly;
 
         return {
           ...kpi,
           defaultTarget: targetTeam === 'all' ? calculatedMonthly : kpi.defaultTarget,
-          itMonthlyTarget: targetTeam === 'it' ? calculatedMonthly : kpi.itMonthlyTarget,
-          smmMonthlyTarget: targetTeam === 'smm' ? calculatedMonthly : kpi.smmMonthlyTarget,
+          itMonthlyTarget: teamKey === 'it' ? calculatedMonthly : kpi.itMonthlyTarget,
+          smmMonthlyTarget: teamKey === 'smm' ? calculatedMonthly : kpi.smmMonthlyTarget,
+          teamTargets: nextTeamTargets,
           periodTargets: pt,
         };
       })
@@ -266,13 +323,19 @@ export const KPISettings: React.FC = () => {
 
   // Copy target from active week to all 4 weeks of the month
   const handleApplyWeekToAllWeeks = () => {
-    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam}` : '';
+    const teamKey = targetTeam !== 'all' ? targetTeam.toLowerCase() : '';
+    const teamSuffix = teamKey ? `_${teamKey}` : '';
     setLocalKpis((prev) =>
       prev.map((kpi) => {
         const pt = { ...(kpi.periodTargets || {}) };
         const sourceKey = `week_${targetMonth}_${targetYear}_${targetWeek}${teamSuffix}`;
         const sourceVal =
-          pt[sourceKey] ?? (kpi.isRating ? kpi.defaultTarget : Math.round((kpi.defaultTarget / 4) * 100) / 100);
+          pt[sourceKey] ??
+          (teamKey && kpi.teamWeeklyTargets?.[teamKey] !== undefined
+            ? kpi.teamWeeklyTargets[teamKey]
+            : kpi.isRating
+            ? kpi.defaultTarget
+            : Math.round((kpi.defaultTarget / 4) * 100) / 100);
 
         ['Week 1', 'Week 2', 'Week 3', 'Week 4'].forEach((w) => {
           pt[`week_${targetMonth}_${targetYear}_${w}${teamSuffix}`] = sourceVal;
@@ -442,11 +505,10 @@ export const KPISettings: React.FC = () => {
 
   // Reset to initial standard benchmarks
   const handleResetDefaults = () => {
-    if (confirm('Are you sure you want to reset all KPIs & Targets to initial default values?')) {
-      setLocalKpis(DEFAULT_KPIS);
-      setLocalSettings(DEFAULT_SETTINGS);
-      addToast('info', 'Reset Complete', 'Default KPI weights, targets, and scoring thresholds restored.');
-    }
+    setConfirmingReset(false);
+    setLocalKpis(DEFAULT_KPIS);
+    setLocalSettings(DEFAULT_SETTINGS);
+    addToast('info', 'Reset Complete', 'Default KPI weights, targets, and scoring thresholds restored.');
   };
 
   // Load IT Division Preset Benchmark Targets
@@ -542,7 +604,8 @@ export const KPISettings: React.FC = () => {
   // Matrix inline change for a specific week
   const handleMatrixWeekTargetChange = (kpiId: string, week: string, val: number) => {
     const cleanVal = sanitizeNumber(val);
-    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam}` : '';
+    const teamKey = targetTeam !== 'all' ? targetTeam.toLowerCase() : '';
+    const teamSuffix = teamKey ? `_${teamKey}` : '';
     const key = `week_${targetMonth}_${targetYear}_${week}${teamSuffix}`;
 
     setLocalKpis((prev) =>
@@ -550,7 +613,9 @@ export const KPISettings: React.FC = () => {
         if (kpi.id !== kpiId) return kpi;
         const pt = { ...(kpi.periodTargets || {}) };
         pt[key] = cleanVal;
-        return { ...kpi, periodTargets: pt };
+        const nextTeamWeekly = { ...(kpi.teamWeeklyTargets || {}) };
+        if (teamKey) nextTeamWeekly[teamKey] = cleanVal;
+        return { ...kpi, teamWeeklyTargets: nextTeamWeekly, periodTargets: pt };
       })
     );
   };
@@ -558,7 +623,8 @@ export const KPISettings: React.FC = () => {
   // Matrix inline change for month
   const handleMatrixMonthTargetChange = (kpiId: string, val: number) => {
     const cleanVal = sanitizeNumber(val);
-    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam}` : '';
+    const teamKey = targetTeam !== 'all' ? targetTeam.toLowerCase() : '';
+    const teamSuffix = teamKey ? `_${teamKey}` : '';
     const key = `month_${targetMonth}_${targetYear}${teamSuffix}`;
 
     setLocalKpis((prev) =>
@@ -566,7 +632,9 @@ export const KPISettings: React.FC = () => {
         if (kpi.id !== kpiId) return kpi;
         const pt = { ...(kpi.periodTargets || {}) };
         pt[key] = cleanVal;
-        return { ...kpi, periodTargets: pt };
+        const nextTeamTargets = { ...(kpi.teamTargets || {}) };
+        if (teamKey) nextTeamTargets[teamKey] = cleanVal;
+        return { ...kpi, teamTargets: nextTeamTargets, periodTargets: pt };
       })
     );
   };
@@ -648,14 +716,34 @@ export const KPISettings: React.FC = () => {
                 <Plus className="w-4 h-4" />
                 <span>Add Custom KPI</span>
               </button>
-              <button
-                type="button"
-                onClick={handleResetDefaults}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-[#f8faf6] hover:bg-[#edf3e7] text-[#555555] hover:text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
-              >
-                <RefreshCw className="w-3.5 h-3.5 text-[#888888]" />
-                <span>Reset Defaults</span>
-              </button>
+              {!confirmingReset ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingReset(true)}
+                  className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-[#f8faf6] hover:bg-[#edf3e7] text-[#555555] hover:text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[#888888]" />
+                  <span>Reset Defaults</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-xs">
+                  <span className="font-bold text-amber-900">Reset all?</span>
+                  <button
+                    type="button"
+                    onClick={handleResetDefaults}
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-black hover:bg-amber-700 cursor-pointer"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingReset(false)}
+                    className="px-2 py-1 rounded-lg font-bold text-[#666666] hover:bg-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
             </>
           )}
           {!canEditKpis && (
@@ -853,33 +941,33 @@ export const KPISettings: React.FC = () => {
                   Team Scope:
                 </span>
                 <div className="inline-flex flex-wrap p-1 rounded-xl bg-[#f8faf6] border border-[#e2ebd9] gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setTargetTeam('all')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      targetTeam === 'all'
-                        ? 'bg-white text-[#101010] shadow-2xs font-black border border-[#e2ebd9]'
-                        : 'text-[#666666] hover:text-[#101010]'
-                    }`}
-                  >
-                    🌟 All Teams
-                  </button>
-                  {teams
-                    .filter((t) => t.isActive)
-                    .map((team) => (
-                      <button
-                        key={team.id}
-                        type="button"
-                        onClick={() => setTargetTeam(team.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                          targetTeam.toLowerCase() === team.id.toLowerCase()
-                            ? 'bg-blue-50 text-blue-800 shadow-2xs font-black border border-blue-200'
-                            : 'text-[#666666] hover:text-[#101010]'
-                        }`}
-                      >
-                        {team.name}
-                      </button>
-                    ))}
+                  {!isScopeRestricted && (
+                    <button
+                      type="button"
+                      onClick={() => setTargetTeam('all')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        targetTeam === 'all'
+                          ? 'bg-white text-[#101010] shadow-2xs font-black border border-[#e2ebd9]'
+                          : 'text-[#666666] hover:text-[#101010]'
+                      }`}
+                    >
+                      🌟 All Teams
+                    </button>
+                  )}
+                  {scopedTeams.map((team) => (
+                    <button
+                      key={team.id}
+                      type="button"
+                      onClick={() => setTargetTeam(team.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        targetTeam.toLowerCase() === team.id.toLowerCase()
+                          ? 'bg-blue-50 text-blue-800 shadow-2xs font-black border border-blue-200'
+                          : 'text-[#666666] hover:text-[#101010]'
+                      }`}
+                    >
+                      {team.name}
+                    </button>
+                  ))}
                 </div>
 
                 <select
@@ -888,9 +976,11 @@ export const KPISettings: React.FC = () => {
                   className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-1.5 text-xs font-bold text-[#436320] cursor-pointer"
                   title="Optional profile-specific target override"
                 >
-                  <option value="all">All Profiles (Team/Global)</option>
-                  {profiles
-                    .filter((p) => p.isActive && (targetTeam === 'all' || p.teamId.toLowerCase() === targetTeam.toLowerCase()))
+                  {!isScopeRestricted && (
+                    <option value="all">All Profiles (Team/Global)</option>
+                  )}
+                  {scopedProfiles
+                    .filter((p) => targetTeam === 'all' || p.teamId.toLowerCase() === targetTeam.toLowerCase())
                     .map((p) => (
                       <option key={p.code} value={p.code}>
                         {p.code} — {p.name}
@@ -1179,14 +1269,12 @@ export const KPISettings: React.FC = () => {
                   onChange={(e) => setTargetTeam(e.target.value)}
                   className="bg-[#f8faf6] text-xs font-bold text-[#436320] rounded-xl px-3 py-2 border border-[#8cc540]/40 cursor-pointer"
                 >
-                  <option value="all">🌟 All Teams</option>
-                  {teams
-                    .filter((t) => t.isActive)
-                    .map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} ({t.code})
-                      </option>
-                    ))}
+                  {!isScopeRestricted && <option value="all">🌟 All Teams</option>}
+                  {scopedTeams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.code})
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -1210,13 +1298,16 @@ export const KPISettings: React.FC = () => {
                 <tbody className="divide-y divide-[#edf3e7]">
                   {localKpis.map((kpi) => {
                     const pt = kpi.periodTargets || {};
-                    const teamSuffix = targetTeam !== 'all' ? `_${targetTeam}` : '';
+                    const teamKey = targetTeam !== 'all' ? targetTeam.toLowerCase() : '';
+                    const teamSuffix = teamKey ? `_${teamKey}` : '';
 
                     const monthVal =
                       pt[`month_${targetMonth}_${targetYear}${teamSuffix}`] ??
-                      (targetTeam === 'it'
+                      (teamKey && kpi.teamTargets?.[teamKey] !== undefined
+                        ? kpi.teamTargets[teamKey]
+                        : teamKey === 'it'
                         ? kpi.itMonthlyTarget ?? kpi.defaultTarget
-                        : targetTeam === 'smm'
+                        : teamKey === 'smm'
                         ? kpi.smmMonthlyTarget ?? kpi.defaultTarget
                         : kpi.defaultTarget);
 

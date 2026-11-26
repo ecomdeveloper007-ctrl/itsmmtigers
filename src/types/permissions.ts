@@ -8,7 +8,7 @@ export type PermissionAction =
   | 'export'
   | 'manage';
 
-export type SystemModule = 'pm' | 'sales' | 'organization' | 'evaluation' | 'admin';
+export type SystemModule = 'pm' | 'sales' | 'admin';
 
 export interface ModuleSectionDef {
   id: string; // e.g. 'pm.dashboard', 'sales.performance_records', 'admin.roles_permissions'
@@ -35,12 +35,19 @@ export interface UserPermissionOverride {
   };
 }
 
+export type RoleScopeType = 'global' | 'team' | 'profile' | 'both';
+
+export type TeamVisibilityMode = 'own_only' | 'custom' | 'all';
+
 export interface AppRole {
   id: string; // 'super_admin' | 'admin' | 'team_member' | 'sales_member' | 'viewer' | custom slug
   name: string;
   description: string;
   status: 'active' | 'inactive';
   isSystem?: boolean; // built-in roles cannot be deleted
+  scopeType?: RoleScopeType; // 'global' | 'team' | 'profile' | 'both'
+  assignedTeams?: string[]; // team IDs / codes restricted by this role
+  assignedProfiles?: string[]; // profile codes restricted by this role
   permissions: RolePermissions;
   createdAt: string;
   updatedAt: string;
@@ -204,56 +211,6 @@ export const SYSTEM_MODULE_SECTIONS: ModuleSectionDef[] = [
     module: 'sales',
     label: 'Audit Logs',
     description: 'Track all sales performance entries, edits, and administrative adjustments',
-    supportedActions: ['view', 'export'],
-  },
-
-  // -------------------------------------------------------------
-  // ORGANIZATION SETTINGS MODULE
-  // -------------------------------------------------------------
-  {
-    id: 'org.teams',
-    module: 'organization',
-    label: 'Team Management',
-    description: 'Create and edit teams/departments, assign members, managers, and status',
-    supportedActions: ['view', 'create', 'edit', 'delete', 'manage'],
-  },
-  {
-    id: 'org.profiles',
-    module: 'organization',
-    label: 'Profile Management',
-    description: 'Create and manage dynamic role profiles, team links, and member assignments',
-    supportedActions: ['view', 'create', 'edit', 'delete', 'manage'],
-  },
-  {
-    id: 'org.kpis',
-    module: 'organization',
-    label: 'KPI Management',
-    description: 'Configure dynamic team/profile KPIs, units, targets, weights, and scoring methods',
-    supportedActions: ['view', 'create', 'edit', 'delete', 'manage'],
-  },
-  {
-    id: 'org.team_members',
-    module: 'organization',
-    label: 'Authorized Team Members',
-    description: 'View and manage team members within authorized teams',
-    supportedActions: ['view', 'manage'],
-  },
-
-  // -------------------------------------------------------------
-  // PERFORMANCE EVALUATION MODULE
-  // -------------------------------------------------------------
-  {
-    id: 'eval.evaluations',
-    module: 'evaluation',
-    label: 'Individual Evaluation',
-    description: 'Submit, edit draft, review, and approve individual employee KPI evaluations',
-    supportedActions: ['view', 'create', 'edit', 'delete', 'approve', 'manage'],
-  },
-  {
-    id: 'eval.reports',
-    module: 'evaluation',
-    label: 'Evaluation Reports',
-    description: 'View employee-wise, team-wise, KPI-wise performance trends and export reports',
     supportedActions: ['view', 'export'],
   },
 

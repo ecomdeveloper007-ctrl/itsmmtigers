@@ -1,5 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useApp } from '../../context/AppContext';
 import {
   Trophy,
   Lock,
@@ -48,6 +49,10 @@ const AVATAR_OPTIONS = [
 
 export const LoginPage: React.FC = () => {
   const { login, register } = useAuth();
+  const { teams, profiles, addToast } = useApp();
+
+  const activeTeams = useMemo(() => teams.filter((t) => t.isActive !== false), [teams]);
+  const activeProfiles = useMemo(() => profiles.filter((p) => p.isActive !== false), [profiles]);
 
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
   const [showPassword, setShowPassword] = useState<boolean>(false);
@@ -69,12 +74,34 @@ export const LoginPage: React.FC = () => {
   const [regEmail, setRegEmail] = useState<string>('');
   const [regPassword, setRegPassword] = useState<string>('');
   const [regConfirmPassword, setRegConfirmPassword] = useState<string>('');
-  const [regDepartment, setRegDepartment] = useState<string>('IT Team');
+  const [regTeamId, setRegTeamId] = useState<string>('');
+  const [regProfileCode, setRegProfileCode] = useState<string>('');
   const [regAvatar, setRegAvatar] = useState<string>(AVATAR_OPTIONS[0]);
   const [regAvatarMode, setRegAvatarMode] = useState<'presets' | 'upload' | 'url'>('presets');
   const [regCustomAvatarUrl, setRegCustomAvatarUrl] = useState<string>('');
   const [regNotes, setRegNotes] = useState<string>('');
   const regFileInputRef = useRef<HTMLInputElement>(null);
+
+  const teamProfiles = useMemo(() => {
+    if (!regTeamId) return activeProfiles;
+    return activeProfiles.filter((p) => p.teamId.toLowerCase() === regTeamId.toLowerCase());
+  }, [activeProfiles, regTeamId]);
+
+  useEffect(() => {
+    if (activeTeams.length > 0 && !activeTeams.some((t) => t.id === regTeamId)) {
+      setRegTeamId(activeTeams[0].id);
+    } else if (activeTeams.length === 0 && regTeamId) {
+      setRegTeamId('');
+    }
+  }, [activeTeams, regTeamId]);
+
+  useEffect(() => {
+    if (teamProfiles.length > 0 && !teamProfiles.some((p) => p.code === regProfileCode)) {
+      setRegProfileCode(teamProfiles[0].code);
+    } else if (teamProfiles.length === 0 && regProfileCode) {
+      setRegProfileCode('');
+    }
+  }, [teamProfiles, regProfileCode]);
 
   const handleRegAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -136,13 +163,24 @@ export const LoginPage: React.FC = () => {
       return;
     }
 
+    const selectedTeam = activeTeams.find((t) => t.id === regTeamId);
+    if (!selectedTeam) {
+      setErrorMessage('Please select an active team to continue.');
+      return;
+    }
+
     setIsLoading(true);
     const res = await register({
       name: regName.trim(),
       userId: regUserId.trim(),
       email: regEmail.trim(),
       password: regPassword,
-      department: regDepartment,
+      teamId: selectedTeam.id,
+      team: selectedTeam.code,
+      department: selectedTeam.name,
+      profileCode: regProfileCode || undefined,
+      assignedTeams: [selectedTeam.id],
+      assignedProfiles: regProfileCode ? [regProfileCode] : [],
       avatarUrl: regAvatar,
       notes: regNotes.trim(),
     });
@@ -585,22 +623,53 @@ export const LoginPage: React.FC = () => {
                       </div>
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-black text-[#101010] uppercase tracking-wider mb-1">
-                        Department / Primary Division *
-                      </label>
-                      <select
-                        value={regDepartment}
-                        onChange={(e) => setRegDepartment(e.target.value)}
-                        className="w-full bg-[#f8faf6] focus:bg-white border border-[#e4ece0] rounded-xl px-3 py-2 text-xs text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 font-medium cursor-pointer"
-                      >
-                        <option value="IT Team">💻 IT Team (PM Solutions & Engineering)</option>
-                        <option value="SMM Team">📱 SMM Team (PM Retainers & Growth)</option>
-                        <option value="IT Sales">💼 IT Sales (PR / WR Solutions)</option>
-                        <option value="SMM Sales">📈 SMM Sales (DR / RR Retainers)</option>
-                        <option value="Dual Operations">⚡ Both (PM & Sales Operations)</option>
-                        <option value="Operations">⚙️ Operations & Support</option>
-                      </select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-black text-[#101010] uppercase tracking-wider mb-1">
+                          Team / Department *
+                        </label>
+                        {activeTeams.length === 0 ? (
+                          <div className="w-full bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-[11px] font-semibold text-amber-800">
+                            No active teams configured yet. Contact an administrator.
+                          </div>
+                        ) : (
+                          <select
+                            value={regTeamId}
+                            onChange={(e) => setRegTeamId(e.target.value)}
+                            required
+                            className="w-full bg-[#f8faf6] focus:bg-white border border-[#e4ece0] rounded-xl px-3 py-2 text-xs text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 font-medium cursor-pointer"
+                          >
+                            {activeTeams.map((team) => (
+                              <option key={team.id} value={team.id}>
+                                {team.name} ({team.code})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-black text-[#101010] uppercase tracking-wider mb-1">
+                          Specialization Profile
+                        </label>
+                        {teamProfiles.length === 0 ? (
+                          <div className="w-full bg-[#f8faf6] border border-[#e4ece0] rounded-xl px-3 py-2 text-[11px] font-medium text-[#666666]">
+                            General / Team Default
+                          </div>
+                        ) : (
+                          <select
+                            value={regProfileCode}
+                            onChange={(e) => setRegProfileCode(e.target.value)}
+                            className="w-full bg-[#f8faf6] focus:bg-white border border-[#e4ece0] rounded-xl px-3 py-2 text-xs text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 font-medium cursor-pointer"
+                          >
+                            {teamProfiles.map((prof) => (
+                              <option key={prof.code} value={prof.code}>
+                                {prof.code} — {prof.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
                     </div>
 
                     {/* Avatar Selection */}
@@ -867,7 +936,7 @@ export const LoginPage: React.FC = () => {
                 <ul className="space-y-2 text-xs font-bold">
                   <li>
                     <button
-                      onClick={() => alert('For privacy inquiries, please contact your workspace administrator.')}
+                      onClick={() => addToast('info', 'Privacy Policy', 'For privacy inquiries, please contact your workspace administrator.')}
                       className="hover:text-[#8cc540] transition-colors cursor-pointer"
                     >
                       Privacy
@@ -875,7 +944,7 @@ export const LoginPage: React.FC = () => {
                   </li>
                   <li>
                     <button
-                      onClick={() => alert('Terms of Service are governed by internal organization policies.')}
+                      onClick={() => addToast('info', 'Terms of Service', 'Terms of Service are governed by internal organization policies.')}
                       className="hover:text-[#8cc540] transition-colors cursor-pointer"
                     >
                       Terms

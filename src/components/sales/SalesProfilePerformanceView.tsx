@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useSales } from '../../context/SalesContext';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   Sparkles,
   Building,
@@ -21,22 +22,39 @@ export const SalesProfilePerformanceView: React.FC = () => {
   } = useSales();
 
   const { selectedMonth, selectedYear, teams, profiles } = useApp();
-  const activeTeams = teams.filter((t) => t.isActive);
-  const activeProfiles = profiles.filter((p) => p.isActive);
+  const { filterScopedTeams, filterScopedProfiles, canAccessProfile, canAccessSection, isScopeRestricted } = usePermissions();
+  const activeTeams = filterScopedTeams(teams.filter((t) => t.isActive));
+  const activeProfiles = filterScopedProfiles(profiles.filter((p) => p.isActive));
   const currSymbol = salesSettings.currencySymbol || '₹';
 
   const [selectedDeptTab, setSelectedDeptTab] = useState<'all' | string>('all');
 
-  const allProfileCodes: SalesProfileCode[] = Array.from(
-    new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code), ...Object.keys(profileSummaries || {})])
-  );
+  useEffect(() => {
+    if (selectedDeptTab !== 'all' && !activeTeams.some((t) => t.code.toUpperCase() === selectedDeptTab.toUpperCase())) {
+      setSelectedDeptTab('all');
+    }
+  }, [activeTeams, selectedDeptTab]);
+
+  const rawCodes: SalesProfileCode[] = isScopeRestricted
+    ? Array.from(new Set([...activeProfiles.map((p) => p.code), ...Object.keys(profileSummaries || {})]))
+    : Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code), ...Object.keys(profileSummaries || {})]));
+
+  const allProfileCodes: SalesProfileCode[] = rawCodes.filter((code) => !isScopeRestricted || canAccessProfile(code));
 
   const profileCodes = allProfileCodes.filter((code) => {
     if (selectedDeptTab === 'all') return true;
     const profDef = activeProfiles.find((p) => p.code === code);
-    const metaDept = profDef?.teamName || profDef?.teamId?.toUpperCase() || SALES_PROFILES_META[code]?.department || 'IT';
+    const matchedTeam = profDef
+      ? activeTeams.find((t) => t.id === profDef.teamId || t.code === profDef.teamId || t.name === profDef.teamName)
+      : undefined;
+    const metaDept = matchedTeam?.code || profDef?.teamName || profDef?.teamId?.toUpperCase() || SALES_PROFILES_META[code]?.department || '';
     return metaDept.toUpperCase() === selectedDeptTab.toUpperCase();
   });
+
+  const canAdjustSettings =
+    canAccessSection('sales.rewards') ||
+    canAccessSection('sales.targets') ||
+    canAccessSection('sales.settings');
 
   return (
     <div className="space-y-6">
@@ -59,13 +77,15 @@ export const SalesProfilePerformanceView: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={() => setSalesActiveTab('sales-settings')}
-          className="px-4 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-black text-xs border border-[#e2ebd9] transition-all flex items-center gap-2 cursor-pointer"
-        >
-          <Sliders className="w-4 h-4 text-[#598327]" />
-          <span>Adjust Profile Targets</span>
-        </button>
+        {canAdjustSettings && (
+          <button
+            onClick={() => setSalesActiveTab('sales-settings')}
+            className="px-4 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-black text-xs border border-[#e2ebd9] transition-all flex items-center gap-2 cursor-pointer"
+          >
+            <Sliders className="w-4 h-4 text-[#598327]" />
+            <span>Adjust Profile Targets</span>
+          </button>
+        )}
       </div>
 
       {/* Department Tabs */}
@@ -80,10 +100,10 @@ export const SalesProfilePerformanceView: React.FC = () => {
         >
           All Profiles ({allProfileCodes.length})
         </button>
-        {(activeTeams.length > 0 ? activeTeams : [
+        {(activeTeams.length > 0 ? activeTeams : (!isScopeRestricted && teams.length === 0 ? [
           { id: 'it', code: 'IT', name: 'IT Sales' },
           { id: 'smm', code: 'SMM', name: 'SMM Sales' },
-        ]).map((team) => (
+        ] : [])).map((team) => (
           <button
             key={team.id}
             onClick={() => setSelectedDeptTab(team.code)}
@@ -106,7 +126,10 @@ export const SalesProfilePerformanceView: React.FC = () => {
           const config = getProfileSettings(salesSettings, code);
           const meta = SALES_PROFILES_META[code];
           const profDef = activeProfiles.find((p) => p.code === code);
-          const displayDept = profDef?.teamName || profDef?.teamId?.toUpperCase() || meta?.department || config.department || 'Sales';
+          const matchedTeam = profDef
+            ? activeTeams.find((t) => t.id === profDef.teamId || t.code === profDef.teamId || t.name === profDef.teamName)
+            : undefined;
+          const displayDept = matchedTeam?.code || profDef?.teamName || profDef?.teamId?.toUpperCase() || meta?.department || config.department || 'Sales';
           const displayName = meta?.name || profDef?.fullName || profDef?.name || `${code} Profile`;
           const displayDesc = meta?.description || profDef?.description || `Sales performance benchmarks for ${code}`;
           const emps = salesEmployees.filter(

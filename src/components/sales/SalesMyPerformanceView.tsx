@@ -3,29 +3,18 @@ import { useSales } from '../../context/SalesContext';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { usePermissions } from '../../context/PermissionContext';
-import { findMatchingSalesEmployee } from '../../utils/salesAuthUtils';
+import { findMatchingSalesEmployee, canUserManageRecord } from '../../utils/salesAuthUtils';
 import { SalesProfileCode, SalesPerformanceRecord } from '../../types/sales';
 import {
   getProfileSettings,
-  calculateSalesPerformanceScore,
-  calculateReward,
   aggregateMonthlyRecords,
 } from '../../services/salesCalculationService';
 import {
-  Trophy,
-  Award,
-  Target,
   Calendar,
-  Clock,
   Plus,
-  Filter,
-  CheckCircle2,
-  TrendingUp,
-  AlertCircle,
   Pencil,
   Trash2,
-  User,
-  Zap,
+  ShieldAlert,
 } from 'lucide-react';
 
 export const SalesMyPerformanceView: React.FC = () => {
@@ -38,9 +27,22 @@ export const SalesMyPerformanceView: React.FC = () => {
     addToast,
   } = useSales();
   const { currentUser } = useAuth();
-  const { selectedMonth, selectedYear } = useApp();
-  const { hasPermission } = usePermissions();
-  const canSwitchMember = hasPermission('sales.performance_records', 'view') || hasPermission('sales.members', 'view');
+  const { selectedMonth, selectedYear, teams, profiles } = useApp();
+  const {
+    hasPermission,
+    roles,
+    canAccessProfile,
+    filterScopedProfiles,
+  } = usePermissions();
+
+  const canSwitchMember =
+    hasPermission('sales.performance_records', 'view') || hasPermission('sales.members', 'view');
+  const canCreateEntry =
+    hasPermission('sales.performance_entry', 'create') ||
+    hasPermission('sales.performance_records', 'create');
+  const canEditRecord = hasPermission('sales.performance_records', 'edit');
+  const canDeleteRecord = hasPermission('sales.performance_records', 'delete');
+  const currSymbol = salesSettings.currencySymbol || '₹';
 
   const [deletingRecord, setDeletingRecord] = useState<SalesPerformanceRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
@@ -50,10 +52,23 @@ export const SalesMyPerformanceView: React.FC = () => {
     return findMatchingSalesEmployee(currentUser, salesEmployees);
   }, [currentUser, salesEmployees]);
 
-  // For users with multi-member view permission, allow viewing as any member
+  // For users with multi-member view permission, allow viewing as any scoped member
   const [selectedEmpIdForView, setSelectedEmpIdForView] = useState<string>(
     currentEmp?.id || (salesEmployees[0]?.id ?? '')
   );
+
+  React.useEffect(() => {
+    if (!canSwitchMember) {
+      if (currentEmp && selectedEmpIdForView !== currentEmp.id) {
+        setSelectedEmpIdForView(currentEmp.id);
+      }
+      return;
+    }
+    const stillValid = salesEmployees.some((e) => e.id === selectedEmpIdForView);
+    if (!stillValid) {
+      setSelectedEmpIdForView(currentEmp?.id || salesEmployees[0]?.id || '');
+    }
+  }, [canSwitchMember, currentEmp, salesEmployees, selectedEmpIdForView]);
 
   const activeEmp = useMemo(() => {
     if (canSwitchMember && selectedEmpIdForView) {
@@ -62,28 +77,42 @@ export const SalesMyPerformanceView: React.FC = () => {
     return currentEmp;
   }, [canSwitchMember, selectedEmpIdForView, salesEmployees, currentEmp]);
 
-  // Profiles assigned to this employee
-  const assignedProfiles: SalesProfileCode[] = useMemo(() => {
-    if (!activeEmp) return ['PR'];
-    if (activeEmp.assignedProfiles && activeEmp.assignedProfiles.length > 0) {
-      return activeEmp.assignedProfiles;
-    }
-    return activeEmp.profileCode ? [activeEmp.profileCode] : ['PR'];
-  }, [activeEmp]);
+  const scopedProfileCodes = useMemo(() => {
+    return filterScopedProfiles(profiles.filter((p) => p.isActive)).map((p) => p.code);
+  }, [filterScopedProfiles, profiles]);
 
-  const [selectedProfile, setSelectedProfile] = useState<SalesProfileCode>(assignedProfiles[0] || 'PR');
+  // Profiles assigned to this employee (intersected with actor's profile scope)
+  const assignedProfiles: SalesProfileCode[] = useMemo(() => {
+    if (!activeEmp) {
+      return scopedProfileCodes;
+    }
+    const raw =
+      activeEmp.assignedProfiles && activeEmp.assignedProfiles.length > 0
+        ? activeEmp.assignedProfiles
+        : activeEmp.profileCode
+        ? [activeEmp.profileCode]
+        : [];
+    const filtered = raw.filter((code) => canAccessProfile(code));
+    return filtered.length > 0 ? filtered : scopedProfileCodes.slice(0, 1);
+  }, [activeEmp, canAccessProfile, scopedProfileCodes]);
+
+  const [selectedProfile, setSelectedProfile] = useState<SalesProfileCode>(
+    assignedProfiles[0] || ''
+  );
   const [viewMode, setViewMode] = useState<'daily' | 'weekly'>('daily');
 
   // Update selectedProfile if assignedProfiles changes
   React.useEffect(() => {
-    if (!assignedProfiles.includes(selectedProfile)) {
-      setSelectedProfile(assignedProfiles[0] || 'PR');
+    if (assignedProfiles.length > 0 && !assignedProfiles.includes(selectedProfile)) {
+      setSelectedProfile(assignedProfiles[0]);
+    } else if (assignedProfiles.length === 0 && selectedProfile !== '') {
+      setSelectedProfile('');
     }
   }, [assignedProfiles, selectedProfile]);
 
   // Records for this employee, profile, and selected month/year
   const empRecords = useMemo(() => {
-    if (!activeEmp) return [];
+    if (!activeEmp || !selectedProfile) return [];
     return salesRecords.filter(
       (r) =>
         r.employeeId === activeEmp.id &&
@@ -106,7 +135,7 @@ export const SalesMyPerformanceView: React.FC = () => {
 
   // Monthly Aggregation
   const monthlyRollup = useMemo(() => {
-    if (!activeEmp) return null;
+    if (!activeEmp || !selectedProfile) return null;
     return aggregateMonthlyRecords(
       empRecords,
       activeEmp.id,
@@ -117,7 +146,19 @@ export const SalesMyPerformanceView: React.FC = () => {
     );
   }, [empRecords, activeEmp, selectedProfile, selectedMonth, selectedYear, salesSettings]);
 
-  const config = getProfileSettings(salesSettings, selectedProfile);
+  const config = getProfileSettings(salesSettings, selectedProfile || 'PR');
+
+  if (!activeEmp && salesEmployees.length === 0) {
+    return (
+      <div className="bg-white rounded-3xl border border-[#e2ebd9] p-10 text-center space-y-2 shadow-xs">
+        <ShieldAlert className="w-8 h-8 text-amber-500 mx-auto" />
+        <h2 className="text-base font-black text-[#101010]">No Sales Member Profile Found</h2>
+        <p className="text-xs text-[#666666] max-w-md mx-auto">
+          No sales member records are available within your assigned team or profile scope.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -135,7 +176,7 @@ export const SalesMyPerformanceView: React.FC = () => {
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-black text-[#101010]">{activeEmp?.name || 'Sales Member'}</h1>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-[#598327]/10 text-[#598327] border border-[#598327]/20">
-                {activeEmp?.department || 'IT'} Dept
+                {activeEmp?.department || 'Sales'} Dept
               </span>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold text-[#666666] bg-slate-100">
                 {selectedMonth} {selectedYear}
@@ -159,7 +200,7 @@ export const SalesMyPerformanceView: React.FC = () => {
 
         {/* Action Buttons & Admin Member Switcher */}
         <div className="flex items-center gap-2 flex-wrap">
-          {canSwitchMember && (
+          {canSwitchMember && salesEmployees.length > 1 && (
             <div className="flex items-center gap-1.5 mr-2">
               <span className="text-xs font-bold text-[#666666]">Viewing:</span>
               <select
@@ -176,21 +217,25 @@ export const SalesMyPerformanceView: React.FC = () => {
             </div>
           )}
 
-          <button
-            onClick={() => openSalesEntryModal(undefined, activeEmp?.id, selectedProfile, 'daily')}
-            className="px-3.5 py-2 rounded-xl text-xs font-black bg-[#8cc540] text-[#101010] hover:bg-[#7cb730] transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Enter Daily</span>
-          </button>
+          {canCreateEntry && selectedProfile && (
+            <>
+              <button
+                onClick={() => openSalesEntryModal(undefined, activeEmp?.id, selectedProfile, 'daily')}
+                className="px-3.5 py-2 rounded-xl text-xs font-black bg-[#8cc540] text-[#101010] hover:bg-[#7cb730] transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Enter Daily</span>
+              </button>
 
-          <button
-            onClick={() => openSalesEntryModal(undefined, activeEmp?.id, selectedProfile, 'weekly')}
-            className="px-3.5 py-2 rounded-xl text-xs font-black bg-[#598327] text-white hover:bg-[#4d7222] transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Enter Weekly</span>
-          </button>
+              <button
+                onClick={() => openSalesEntryModal(undefined, activeEmp?.id, selectedProfile, 'weekly')}
+                className="px-3.5 py-2 rounded-xl text-xs font-black bg-[#598327] text-white hover:bg-[#4d7222] transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Enter Weekly</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -269,12 +314,12 @@ export const SalesMyPerformanceView: React.FC = () => {
             </span>
           </div>
           <div className="text-2xl font-black text-[#101010]">
-            ₹{(config.orderValueTarget || 100000).toLocaleString('en-IN')}/wk
+            {currSymbol}{(config.orderValueTarget || 100000).toLocaleString('en-IN')}/wk
           </div>
           <div className="text-xs text-[#666666] mt-1">
             Total Value:{' '}
             <strong className="text-emerald-700">
-              ₹{(monthlyRollup?.totalOrderValue || 0).toLocaleString('en-IN')}
+              {currSymbol}{(monthlyRollup?.totalOrderValue || 0).toLocaleString('en-IN')}
             </strong>
           </div>
         </div>
@@ -302,7 +347,7 @@ export const SalesMyPerformanceView: React.FC = () => {
           <div className="text-xs text-[#666666] mt-1 flex items-center justify-between">
             <span>Estimated Reward:</span>
             <strong className="text-[#101010] font-black">
-              ₹{(monthlyRollup?.rewardAmount || 0).toLocaleString('en-IN')}
+              {currSymbol}{(monthlyRollup?.rewardAmount || 0).toLocaleString('en-IN')}
             </strong>
           </div>
         </div>
@@ -352,7 +397,7 @@ export const SalesMyPerformanceView: React.FC = () => {
                 <th className="py-3 px-4 text-center">Conversions</th>
                 <th className="py-3 px-4 text-center">Conv. Rate (%)</th>
                 <th className="py-3 px-4 text-center">Follow-ups</th>
-                <th className="py-3 px-4 text-center">Order Value (₹)</th>
+                <th className="py-3 px-4 text-center">Order Value ({currSymbol})</th>
                 <th className="py-3 px-4 text-center">Performance Score</th>
                 <th className="py-3 px-4 text-center">Reward Slab</th>
                 <th className="py-3 px-4 text-right">Actions</th>
@@ -362,19 +407,39 @@ export const SalesMyPerformanceView: React.FC = () => {
               {(viewMode === 'daily' ? dailyRecords : weeklyRecords).length === 0 ? (
                 <tr>
                   <td colSpan={10} className="py-12 text-center text-[#888888]">
-                    No {viewMode} performance records recorded for {selectedProfile} in {selectedMonth} {selectedYear}.
-                    <div className="mt-3">
-                      <button
-                        onClick={() => openSalesEntryModal(undefined, activeEmp?.id, selectedProfile, viewMode)}
-                        className="px-4 py-2 bg-[#598327] text-white rounded-xl text-xs font-black hover:bg-[#4d7222] transition-colors cursor-pointer"
-                      >
-                        + Enter First {viewMode === 'daily' ? 'Daily' : 'Weekly'} Performance
-                      </button>
-                    </div>
+                    No {viewMode} performance records recorded for {selectedProfile || 'selected profile'} in {selectedMonth} {selectedYear}.
+                    {canCreateEntry && selectedProfile && (
+                      <div className="mt-3">
+                        <button
+                          onClick={() => openSalesEntryModal(undefined, activeEmp?.id, selectedProfile, viewMode)}
+                          className="px-4 py-2 bg-[#598327] text-white rounded-xl text-xs font-black hover:bg-[#4d7222] transition-colors cursor-pointer"
+                        >
+                          + Enter First {viewMode === 'daily' ? 'Daily' : 'Weekly'} Performance
+                        </button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               ) : (
                 (viewMode === 'daily' ? dailyRecords : weeklyRecords).map((rec) => {
+                  const canEditThis = canUserManageRecord(
+                    rec,
+                    currentUser,
+                    salesEmployees,
+                    canEditRecord,
+                    roles,
+                    teams,
+                    profiles
+                  );
+                  const canDeleteThis = canUserManageRecord(
+                    rec,
+                    currentUser,
+                    salesEmployees,
+                    canDeleteRecord,
+                    roles,
+                    teams,
+                    profiles
+                  );
                   return (
                     <tr key={rec.id} className="hover:bg-[#f8faf6] transition-colors">
                       {/* Period / Date */}
@@ -430,7 +495,7 @@ export const SalesMyPerformanceView: React.FC = () => {
 
                       {/* Order Value */}
                       <td className="py-3 px-4 text-center font-mono font-bold text-[#101010]">
-                        ₹{(rec.orderValue ?? 0).toLocaleString('en-IN')}
+                        {currSymbol}{(rec.orderValue ?? 0).toLocaleString('en-IN')}
                       </td>
 
                       {/* Total Score */}
@@ -462,20 +527,27 @@ export const SalesMyPerformanceView: React.FC = () => {
                       {/* Actions */}
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => openSalesEntryModal(rec, rec.employeeId, rec.profileCode, rec.entryType)}
-                            title="Edit Record"
-                            className="p-1.5 hover:bg-slate-100 rounded-lg text-[#666666] hover:text-[#101010] cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => setDeletingRecord(rec)}
-                            title="Delete Record"
-                            className="p-1.5 hover:bg-red-50 rounded-lg text-red-500 hover:text-red-700 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canEditThis && (
+                            <button
+                              onClick={() => openSalesEntryModal(rec, rec.employeeId, rec.profileCode, rec.entryType)}
+                              title="Edit Record"
+                              className="p-1.5 hover:bg-slate-100 rounded-lg text-[#666666] hover:text-[#101010] cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDeleteThis && (
+                            <button
+                              onClick={() => setDeletingRecord(rec)}
+                              title="Delete Record"
+                              className="p-1.5 hover:bg-red-50 rounded-lg text-red-500 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {!canEditThis && !canDeleteThis && (
+                            <span className="text-[10px] text-[#888888] font-medium">Read-only</span>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -1,4 +1,6 @@
 import { SalesEmployee, SalesPerformanceRecord, SalesProfileCode } from '../types/sales';
+import { AppRole } from '../types/permissions';
+import { ProfileDefinitionConfig, TeamDefinition, UserProfile } from '../types';
 import { PermissionService } from '../services/permissionService';
 
 /**
@@ -8,9 +10,9 @@ export function isUserSuperAdmin(
   user?: { role?: string; email?: string; userId?: string; uid?: string; id?: string; isSuperAdmin?: boolean } | null
 ): boolean {
   if (!user) return false;
-  // An Admin or Member role is strictly NOT a Super Admin
   const role = (user.role || '').toLowerCase().replace(/[\s_-]/g, '');
-  if (role === 'admin' || role === 'administrator' || role === 'teammember' || role === 'salesmember') {
+  // If an explicit non-superadmin role is set, never treat as Super Admin
+  if (role && role !== 'superadmin') {
     return false;
   }
   if (user.isSuperAdmin === true) return true;
@@ -35,46 +37,35 @@ export function isUserAdminOrSuperAdmin(
   user?: { role?: string; email?: string; userId?: string; uid?: string; id?: string; isSuperAdmin?: boolean; isAdmin?: boolean } | null
 ): boolean {
   if (!user) return false;
-  if (user.isAdmin === true || user.isSuperAdmin === true) return true;
   if (isUserSuperAdmin(user)) return true;
+  if (user.isAdmin === true) return true;
   const role = (user.role || '').toLowerCase().replace(/[\s_-]/g, '');
-  const email = (user.email || '').toLowerCase().trim();
-  const userId = (user.userId || user.id || user.uid || '').toLowerCase().trim();
-  return (
-    role === 'admin' ||
-    role === 'administrator' ||
-    role === 'superadmin' ||
-    role === 'manager' ||
-    role.includes('admin') ||
-    role.includes('super') ||
-    email.includes('admin') ||
-    email.includes('super') ||
-    email === 'ecomdeveloper007@gmail.com' ||
-    email === 'prakash.choudhary@coozmoo.com' ||
-    userId === 'ecomdeveloper007' ||
-    userId === 'prakash.choudhary' ||
-    userId.includes('admin') ||
-    userId.includes('super')
-  );
+  return role === 'admin' || role === 'administrator' || role === 'superadmin';
 }
 
 /**
  * Admin and Super Admin permissions (delegated to PermissionService)
  */
 export function canUserManageSalesMembers(user?: { role?: string; email?: string; userId?: string } | null): boolean {
-  return PermissionService.checkUserPermission(user as any, 'sales.members', 'edit');
+  return PermissionService.checkUserPermission(user as UserProfile, 'sales.members', 'edit');
 }
 
 export function canUserManageSalesConfig(user?: { role?: string; email?: string; userId?: string } | null): boolean {
-  return PermissionService.checkUserPermission(user as any, 'sales.kpi_config', 'edit');
+  return (
+    PermissionService.checkUserPermission(user as UserProfile, 'sales.targets', 'edit') ||
+    PermissionService.checkUserPermission(user as UserProfile, 'sales.rewards', 'edit')
+  );
 }
 
 export function canUserImportExport(user?: { role?: string; email?: string; userId?: string } | null): boolean {
-  return PermissionService.checkUserPermission(user as any, 'sales.performance_records', 'create');
+  return (
+    PermissionService.checkUserPermission(user as UserProfile, 'sales.import_export', 'import') ||
+    PermissionService.checkUserPermission(user as UserProfile, 'sales.performance_records', 'create')
+  );
 }
 
 export function canUserViewAllReports(user?: { role?: string; email?: string; userId?: string } | null): boolean {
-  return PermissionService.checkUserPermission(user as any, 'sales.reports', 'view');
+  return PermissionService.checkUserPermission(user as UserProfile, 'sales.reports', 'view');
 }
 
 /**
@@ -107,19 +98,56 @@ export function findMatchingSalesEmployee(
 }
 
 /**
- * Validate if the authenticated user has permission to edit or delete a given performance record
- * Super Admin can edit/delete any record.
- * Sales Member can ONLY edit/delete their own performance record.
+ * Validate if the authenticated user has permission to edit or delete a given performance record.
+ * Enforces team-wise and profile-wise scope for scoped roles.
  */
 export function canUserManageRecord(
   record: SalesPerformanceRecord,
-  user: { uid?: string; userId?: string; email?: string; name?: string; role?: string; isSuperAdmin?: boolean } | null | undefined,
+  user: (Partial<UserProfile> & { isSuperAdmin?: boolean }) | null | undefined,
   employees: SalesEmployee[],
-  canManageOthers?: boolean
+  canManageOthers?: boolean,
+  roles?: AppRole[],
+  teams: TeamDefinition[] = [],
+  profiles: ProfileDefinitionConfig[] = []
 ): boolean {
   if (!user) return false;
-  if (user.isSuperAdmin === true || isUserSuperAdmin(user) || canManageOthers === true) return true;
-  if (canManageOthers === undefined && PermissionService.checkUserPermission(user as any, 'sales.performance_records', 'edit')) {
+  if (user.isSuperAdmin === true || isUserSuperAdmin(user)) return true;
+
+  const matchedRecordEmployee = employees.find(
+    (e) =>
+      e.id === record.employeeId ||
+      (e.userId && e.userId === record.employeeId) ||
+      e.email.toLowerCase() === (record.employeeId || '').toLowerCase()
+  );
+
+  const scope = PermissionService.resolveUserDataScope(
+    user as UserProfile,
+    roles,
+    teams,
+    profiles
+  );
+  if (scope.isInactiveRole) return false;
+
+  const targetInScope = PermissionService.matchesEntityScope(
+    scope,
+    {
+      team: record.department || matchedRecordEmployee?.department,
+      department: record.department || matchedRecordEmployee?.department,
+      profileCode: record.profileCode || matchedRecordEmployee?.profileCode,
+      assignedProfiles: matchedRecordEmployee?.assignedProfiles,
+    },
+    teams,
+    profiles
+  );
+
+  if (!targetInScope) return false;
+
+  const hasRecordManagePerm =
+    canManageOthers === true ||
+    (canManageOthers === undefined &&
+      PermissionService.checkUserPermission(user as UserProfile, 'sales.performance_records', 'edit', roles));
+
+  if (hasRecordManagePerm) {
     return true;
   }
 
@@ -155,42 +183,87 @@ export function canUserManageRecord(
 }
 
 /**
- * Validate if the authenticated user can record or modify performance for a target employee and profile
+ * Validate if the authenticated user can record or modify performance for a target employee and profile.
+ * Enforces team-wise and profile-wise scope for scoped roles.
  */
 export function validateRecordAccess(
-  user: { uid?: string; userId?: string; email?: string; name?: string; role?: string } | null | undefined,
+  user: Partial<UserProfile> | null | undefined,
   targetEmployeeId: string,
   profileCode: SalesProfileCode,
   employees: SalesEmployee[],
-  canManageOthers?: boolean
+  canManageOthers?: boolean,
+  roles?: AppRole[],
+  teams: TeamDefinition[] = [],
+  profiles: ProfileDefinitionConfig[] = []
 ): { allowed: boolean; message?: string } {
   if (!user) {
     return { allowed: false, message: '403 Forbidden: Authentication required to perform this action.' };
   }
 
-  // Super Admin or users with explicit manage permission can submit/edit for any team member
-  if (
-    isUserSuperAdmin(user) ||
+  if (isUserSuperAdmin(user)) {
+    return { allowed: true };
+  }
+
+  const scope = PermissionService.resolveUserDataScope(
+    user as UserProfile,
+    roles,
+    teams,
+    profiles
+  );
+  if (scope.isInactiveRole) {
+    return { allowed: false, message: '403 Forbidden: Your assigned role is inactive.' };
+  }
+
+  const targetIdLower = (targetEmployeeId || '').trim().toLowerCase();
+  const targetEmployee = employees.find(
+    (e) =>
+      e.id.toLowerCase() === targetIdLower ||
+      (e.userId || '').toLowerCase() === targetIdLower ||
+      (e.email || '').toLowerCase() === targetIdLower ||
+      (e.name || '').toLowerCase() === targetIdLower
+  );
+
+  const inScope = PermissionService.matchesEntityScope(
+    scope,
+    {
+      team: targetEmployee?.department,
+      department: targetEmployee?.department,
+      profileCode: profileCode || targetEmployee?.profileCode,
+      assignedProfiles: targetEmployee?.assignedProfiles,
+    },
+    teams,
+    profiles
+  );
+
+  if (!inScope) {
+    return {
+      allowed: false,
+      message: '403 Forbidden: Access denied outside your assigned team/profile scope.',
+    };
+  }
+
+  const hasManagePerm =
     canManageOthers === true ||
-    (canManageOthers === undefined && PermissionService.checkUserPermission(user as any, 'sales.performance_records', 'create'))
-  ) {
+    (canManageOthers === undefined &&
+      (PermissionService.checkUserPermission(user as UserProfile, 'sales.performance_records', 'create', roles) ||
+        PermissionService.checkUserPermission(user as UserProfile, 'sales.performance_records', 'edit', roles)));
+
+  if (hasManagePerm) {
     return { allowed: true };
   }
 
   const matchedEmp = findMatchingSalesEmployee(user, employees);
-  const targetIdLower = (targetEmployeeId || '').trim().toLowerCase();
   const uIdLower = (user.uid || '').trim().toLowerCase();
   const uUserIdLower = (user.userId || '').trim().toLowerCase();
   const uEmailLower = (user.email || '').trim().toLowerCase();
   const uNameLower = (user.name || '').trim().toLowerCase();
 
   const isSelf =
-    (matchedEmp && (
-      targetIdLower === matchedEmp.id.toLowerCase() ||
-      targetIdLower === (matchedEmp.userId || '').toLowerCase() ||
-      targetIdLower === (matchedEmp.email || '').toLowerCase() ||
-      targetIdLower === (matchedEmp.name || '').toLowerCase()
-    )) ||
+    (matchedEmp &&
+      (targetIdLower === matchedEmp.id.toLowerCase() ||
+        targetIdLower === (matchedEmp.userId || '').toLowerCase() ||
+        targetIdLower === (matchedEmp.email || '').toLowerCase() ||
+        targetIdLower === (matchedEmp.name || '').toLowerCase())) ||
     targetIdLower === uIdLower ||
     targetIdLower === uUserIdLower ||
     targetIdLower === `sales_emp_${uIdLower}` ||
@@ -207,4 +280,3 @@ export function validateRecordAccess(
 
   return { allowed: true };
 }
-

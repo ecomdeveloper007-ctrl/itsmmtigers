@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { DataService } from '../../services/dataService';
 import { PerformanceRecord } from '../../types';
+import { usePermissions } from '../../context/PermissionContext';
 
 interface ImportExportModalProps {
   isOpen: boolean;
@@ -22,7 +23,11 @@ interface ImportExportModalProps {
 
 export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, onClose }) => {
   const { currentUser, allUsers } = useAuth();
-  const { periods, kpis, teams, refreshAllData, addToast } = useApp();
+  const { periods, kpis, teams, profiles, refreshAllData, addToast } = useApp();
+  const { roles, filterScopedUsers, hasPermission } = usePermissions();
+
+  const scopedUsers = filterScopedUsers(allUsers);
+  const canImport = hasPermission('pm.submissions', 'import');
 
   const [csvText, setCsvText] = useState<string>('');
   const [parsedResult, setParsedResult] = useState<{
@@ -54,7 +59,11 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
       setParsedResult(null);
       return;
     }
-    const result = DataService.parseAndValidateCSV(text, allUsers, periods, kpis, teams);
+    const result = DataService.parseAndValidateCSV(text, scopedUsers, periods, kpis, teams, {
+      user: currentUser,
+      roles,
+      profiles,
+    });
     setParsedResult(result);
   };
 
@@ -87,15 +96,17 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
       'Notes',
     ];
     const sampleHeader = `${headerCols.join(',')}\n`;
-    const sampleUser = allUsers.find((u) => u.role === 'team_member' && u.status === 'active');
+    const sampleUser =
+      scopedUsers.find((u) => u.role === 'team_member' && u.status === 'active') ||
+      scopedUsers.find((u) => u.status === 'active');
     const customZeros = customKpis.map(() => '0');
     const sampleRows = sampleUser
       ? `${[
           'rec_sample_01',
           sampleUser.name,
           sampleUser.userId,
-          sampleUser.team || 'IT',
-          sampleUser.profileCode || 'PR',
+          sampleUser.team || teams[0]?.code || '',
+          sampleUser.profileCode || profiles[0]?.code || '',
           'September',
           '2026',
           'Week 1',
@@ -123,6 +134,10 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
 
   const handleCommitImport = async () => {
     if (!parsedResult || parsedResult.validRecords.length === 0 || !currentUser) return;
+    if (!canImport) {
+      addToast('error', '403 Forbidden', 'You do not have permission to import performance records.');
+      return;
+    }
 
     setIsProcessing(true);
     try {
@@ -145,9 +160,9 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
         `Successfully imported ${parsedResult.validRecords.length} performance records.`
       );
       onClose();
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      addToast('error', 'Import Failed', 'An error occurred during database write.');
+      addToast('error', 'Import Failed', e?.message || 'An error occurred during database write.');
     } finally {
       setIsProcessing(false);
     }

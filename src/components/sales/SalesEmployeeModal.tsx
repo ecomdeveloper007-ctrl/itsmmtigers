@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSales } from '../../context/SalesContext';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import { SalesEmployee, SalesProfileCode, SalesDepartment } from '../../types/sales';
 import { X, UserPlus, Trash2, Check } from 'lucide-react';
 
@@ -21,30 +22,52 @@ export const SalesEmployeeModal: React.FC = () => {
     deleteSalesEmployee,
   } = useSales();
   const { teams, profiles } = useApp();
+  const {
+    hasPermission,
+    filterScopedTeams,
+    filterScopedProfiles,
+    canAccessTeam,
+    canAccessProfile,
+    isScopeRestricted,
+  } = usePermissions();
+
+  const canDeleteMember = hasPermission('sales.members', 'delete');
+  const availableTeams = useMemo(() => filterScopedTeams(teams.filter((t) => t.isActive)), [filterScopedTeams, teams]);
 
   const availableProfiles = useMemo(() => {
     const map = new Map<string, { code: SalesProfileCode; name: string; dept: SalesDepartment }>();
-    ALL_SALES_PROFILES.forEach((p) => map.set(p.code, p));
-    profiles
-      .filter((p) => p.isActive)
-      .forEach((p) => {
-        const matchedTeam = teams.find((t) => t.id === p.teamId || t.code === p.teamId || t.name === p.teamName);
-        const dept = matchedTeam?.code || p.teamName || (p.teamId ? p.teamId.toUpperCase() : 'IT');
-        if (!map.has(p.code)) {
-          map.set(p.code, {
-            code: p.code,
-            name: `${p.code} - ${p.fullName || p.name}`,
-            dept,
-          });
+    const scopedActiveProfiles = filterScopedProfiles(profiles.filter((p) => p.isActive));
+
+    scopedActiveProfiles.forEach((p) => {
+      const matchedTeam = teams.find((t) => t.id === p.teamId || t.code === p.teamId || t.name === p.teamName);
+      const dept = matchedTeam?.code || p.teamName || (p.teamId ? p.teamId.toUpperCase() : '');
+      map.set(p.code, {
+        code: p.code,
+        name: `${p.code} - ${p.fullName || p.name}`,
+        dept,
+      });
+    });
+
+    if (!isScopeRestricted || scopedActiveProfiles.length === 0) {
+      ALL_SALES_PROFILES.forEach((p) => {
+        if (!isScopeRestricted || (canAccessTeam(p.dept) && canAccessProfile(p.code))) {
+          if (!map.has(p.code)) {
+            map.set(p.code, p);
+          }
         }
       });
+    }
+
     return Array.from(map.values());
-  }, [profiles, teams]);
+  }, [profiles, teams, filterScopedProfiles, isScopeRestricted, canAccessTeam, canAccessProfile]);
+
+  const defaultDept = availableTeams[0]?.code || availableProfiles[0]?.dept || '';
+  const defaultProfCode = availableProfiles[0]?.code || '';
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [department, setDepartment] = useState<SalesDepartment>('IT');
-  const [assignedProfiles, setAssignedProfiles] = useState<SalesProfileCode[]>(['PR']);
+  const [department, setDepartment] = useState<SalesDepartment>(defaultDept);
+  const [assignedProfiles, setAssignedProfiles] = useState<SalesProfileCode[]>(defaultProfCode ? [defaultProfCode] : []);
   const [joiningDate, setJoiningDate] = useState(new Date().toISOString().split('T')[0]);
   const [status, setStatus] = useState<'active' | 'inactive'>('active');
   const [avatarUrl, setAvatarUrl] = useState('');
@@ -57,26 +80,26 @@ export const SalesEmployeeModal: React.FC = () => {
     if (editingSalesEmployee) {
       setName(editingSalesEmployee.name || '');
       setEmail(editingSalesEmployee.email || '');
-      setDepartment(editingSalesEmployee.department || 'IT');
-      const profiles = editingSalesEmployee.assignedProfiles && editingSalesEmployee.assignedProfiles.length > 0
+      setDepartment(editingSalesEmployee.department || defaultDept);
+      const empProfs = editingSalesEmployee.assignedProfiles && editingSalesEmployee.assignedProfiles.length > 0
         ? editingSalesEmployee.assignedProfiles
-        : [editingSalesEmployee.profileCode || 'PR'];
-      setAssignedProfiles(profiles);
+        : (editingSalesEmployee.profileCode ? [editingSalesEmployee.profileCode] : (defaultProfCode ? [defaultProfCode] : []));
+      setAssignedProfiles(empProfs);
       setJoiningDate(editingSalesEmployee.joiningDate || new Date().toISOString().split('T')[0]);
       setStatus(editingSalesEmployee.status || 'active');
       setAvatarUrl(editingSalesEmployee.avatarUrl || '');
     } else {
       setName('');
       setEmail('');
-      setDepartment('IT');
-      setAssignedProfiles(['PR']);
+      setDepartment(defaultDept);
+      setAssignedProfiles(defaultProfCode ? [defaultProfCode] : []);
       setJoiningDate(new Date().toISOString().split('T')[0]);
       setStatus('active');
       setAvatarUrl('');
     }
     setError('');
     setIsConfirmDelete(false);
-  }, [isSalesEmployeeModalOpen, editingSalesEmployee]);
+  }, [isSalesEmployeeModalOpen, editingSalesEmployee, defaultDept, defaultProfCode]);
 
   if (!isSalesEmployeeModalOpen) return null;
 
@@ -116,7 +139,7 @@ export const SalesEmployeeModal: React.FC = () => {
       const primaryProfile = assignedProfiles[0];
       const matchedProf = availableProfiles.find((p) => p.code === primaryProfile);
       const resolvedDept: SalesDepartment =
-        matchedProf?.dept || (['DR', 'RR'].includes(primaryProfile) ? 'SMM' : department || 'IT');
+        matchedProf?.dept || department || availableTeams[0]?.code || (['DR', 'RR'].includes(primaryProfile) ? 'SMM' : 'IT');
 
       const emp: SalesEmployee = {
         id: editingSalesEmployee?.id || `sales_emp_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
@@ -305,7 +328,7 @@ export const SalesEmployeeModal: React.FC = () => {
           </div>
 
           <div className="flex-shrink-0 flex items-center justify-between gap-3 p-4 sm:p-5 border-t border-[#e2ebd9] bg-[#f8faf6] z-10">
-            {editingSalesEmployee ? (
+            {editingSalesEmployee && canDeleteMember ? (
               !isConfirmDelete ? (
                 <button
                   type="button"

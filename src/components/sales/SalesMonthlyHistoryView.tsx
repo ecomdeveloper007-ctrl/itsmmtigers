@@ -1,30 +1,38 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useSales } from '../../context/SalesContext';
-import { useApp } from '../../context/AppContext';
 import {
-  Calendar,
-  TrendingUp,
   ArrowUpRight,
   ArrowDownRight,
   Minus,
   Search,
-  Filter,
   User,
   Eye,
-  Trophy,
 } from 'lucide-react';
 import { calculateSalesHistoryComparison } from '../../services/salesCalculationService';
 
 export const SalesMonthlyHistoryView: React.FC = () => {
   const { salesEmployees, salesRecords, salesSettings, setSelectedEmployeeForDetail } = useSales();
-  const { availableMonths, availableYears, selectedMonth, selectedYear } = useApp();
+
+  const activeEmployees = useMemo(
+    () => salesEmployees.filter((e) => e.status === 'active'),
+    [salesEmployees]
+  );
 
   const [selectedEmpId, setSelectedEmpId] = useState<string>(
-    salesEmployees.length > 0 ? salesEmployees[0].id : ''
+    activeEmployees.length > 0 ? activeEmployees[0].id : ''
   );
   const [search, setSearch] = useState<string>('');
 
-  const activeEmployees = salesEmployees.filter((e) => e.status === 'active');
+  useEffect(() => {
+    if (activeEmployees.length === 0) {
+      if (selectedEmpId !== '') setSelectedEmpId('');
+      return;
+    }
+    if (!activeEmployees.some((e) => e.id === selectedEmpId)) {
+      setSelectedEmpId(activeEmployees[0].id);
+    }
+  }, [activeEmployees, selectedEmpId]);
+
   const selectedEmp = activeEmployees.find((e) => e.id === selectedEmpId) || activeEmployees[0];
 
   const history = selectedEmp ? calculateSalesHistoryComparison(salesRecords, selectedEmp.id) : [];
@@ -105,7 +113,17 @@ export const SalesMonthlyHistoryView: React.FC = () => {
 
         {/* Right: Selected Rep Progression Matrix */}
         <div className="lg:col-span-2 space-y-6">
-          {selectedEmp && (
+          {!selectedEmp ? (
+            <div className="bg-white rounded-3xl border border-[#e2ebd9] p-12 text-center shadow-xs space-y-2">
+              <User className="w-8 h-8 text-[#8cc540] mx-auto opacity-60" />
+              <p className="text-sm font-black text-[#101010]">
+                No sales members available in your current scope.
+              </p>
+              <p className="text-xs text-[#666666]">
+                Active sales reps assigned to your accessible team or profiles will appear here once added.
+              </p>
+            </div>
+          ) : (
             <div className="bg-white rounded-3xl border border-[#e2ebd9] p-6 shadow-xs space-y-6">
               {/* Rep Banner */}
               <div className="flex items-center justify-between border-b border-[#e2ebd9] pb-4">

@@ -1,8 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo } from 'react';
 import { AppRole, PermissionAction, SystemModule } from '../types/permissions';
-import { UserProfile, TeamDefinition } from '../types';
-import { PermissionService } from '../services/permissionService';
+import { ProfileDefinitionConfig, TeamDefinition, UserProfile } from '../types';
+import {
+  PermissionService,
+  ResolvedLeaderboardVisibilityScope,
+  ResolvedUserDataScope,
+  ScopeTargetEntity,
+} from '../services/permissionService';
 import { useAuth } from './AuthContext';
+import { useApp } from './AppContext';
 import { DEFAULT_APP_ROLES } from '../data/defaultRoles';
 import { isUserSuperAdmin } from '../utils/salesAuthUtils';
 
@@ -10,6 +16,8 @@ interface PermissionContextType {
   roles: AppRole[];
   activeRoles: AppRole[];
   isLoadingRoles: boolean;
+  userDataScope: ResolvedUserDataScope;
+  isScopeRestricted: boolean;
   hasPermission: (sectionId: string, action?: PermissionAction) => boolean;
   canAccessSection: (sectionId: string) => boolean;
   canAccessModule: (module: SystemModule) => boolean;
@@ -31,29 +39,39 @@ interface PermissionContextType {
     teams: TeamDefinition[]
   ) => boolean;
   canManageEmployeeInScope: (
-    targetUser: { teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
+    targetUser: ScopeTargetEntity | null | undefined,
     teams: TeamDefinition[],
     action?: PermissionAction
   ) => boolean;
   canSubmitForEmployee: (
-    targetUser: { uid?: string; userId?: string; teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
+    targetUser: (ScopeTargetEntity & { uid?: string; userId?: string }) | null | undefined,
     teams: TeamDefinition[]
   ) => boolean;
+  canAccessTeam: (teamOrId: string | { id?: string; code?: string; name?: string } | null | undefined) => boolean;
+  canAccessProfile: (profileCode: string | null | undefined) => boolean;
+  canAccessTarget: (entity: ScopeTargetEntity | null | undefined) => boolean;
+  filterScopedTeams: (teamsList?: TeamDefinition[]) => TeamDefinition[];
+  filterScopedProfiles: (profilesList?: ProfileDefinitionConfig[]) => ProfileDefinitionConfig[];
+  filterScopedUsers: (usersList: UserProfile[]) => UserProfile[];
+  leaderboardVisibilityScope: ResolvedLeaderboardVisibilityScope;
+  canViewAllTeamLeaderboards: boolean;
+  visibleLeaderboardTeams: TeamDefinition[];
+  canViewTeamLeaderboard: (
+    teamOrId: string | { id?: string; code?: string; name?: string } | null | undefined
+  ) => boolean;
+  canViewTargetInLeaderboard: (entity: ScopeTargetEntity | null | undefined) => boolean;
+  filterLeaderboardTeams: (teamsList?: TeamDefinition[]) => TeamDefinition[];
 }
 
 const PermissionContext = createContext<PermissionContextType | undefined>(undefined);
 
 export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { currentUser } = useAuth();
+  const { teams, profiles } = useApp();
   const [roles, setRoles] = useState<AppRole[]>(() => {
     try {
-      const raw = localStorage.getItem('it_smm_app_roles');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
+      const cached = PermissionService.getCachedRolesSync();
+      if (cached && cached.length > 0) return cached;
     } catch (e) {
       console.warn('Failed to load initial roles from cache:', e);
     }
@@ -74,6 +92,11 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
+    loadRoles(false);
+  }, [loadRoles]);
+
+  useEffect(() => {
+    if (!currentUser?.uid) return;
     loadRoles(true);
     const unsub = PermissionService.subscribeToRoles((updated) => {
       if (updated && updated.length > 0) {
@@ -82,18 +105,36 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
       }
     });
     return () => unsub();
-  }, [loadRoles]);
-
-  // Re-fetch roles whenever authentication state changes (login, logout, role switch)
-  useEffect(() => {
-    if (currentUser) {
-      loadRoles(true);
-    }
   }, [currentUser?.uid, currentUser?.role, loadRoles]);
 
   const activeRoles = useMemo(() => {
     return roles.filter((r) => r.status === 'active');
   }, [roles]);
+
+  const userDataScope = useMemo<ResolvedUserDataScope>(() => {
+    return PermissionService.resolveUserDataScope(currentUser, roles, teams, profiles);
+  }, [currentUser, roles, teams, profiles]);
+
+  const isScopeRestricted = useMemo(() => {
+    return !userDataScope.isUnrestricted;
+  }, [userDataScope]);
+
+  const leaderboardVisibilityScope = useMemo<ResolvedLeaderboardVisibilityScope>(() => {
+    return PermissionService.resolveLeaderboardVisibilityScope(currentUser, roles, teams, profiles);
+  }, [currentUser, roles, teams, profiles]);
+
+  const canViewAllTeamLeaderboards = useMemo(() => {
+    return leaderboardVisibilityScope.isAllTeams;
+  }, [leaderboardVisibilityScope]);
+
+  const visibleLeaderboardTeams = useMemo(() => {
+    return PermissionService.filterTeamsForLeaderboard(
+      currentUser,
+      teams.filter((t) => t.isActive !== false),
+      roles,
+      profiles
+    );
+  }, [currentUser, teams, roles, profiles]);
 
   const hasPermission = useCallback(
     (sectionId: string, action: PermissionAction = 'view'): boolean => {
@@ -138,7 +179,7 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
         email: currentUser.email,
         role: currentUser.role,
       });
-      await loadRoles();
+      await loadRoles(true);
       return saved;
     },
     [currentUser, loadRoles]
@@ -155,7 +196,7 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
         email: currentUser.email,
         role: currentUser.role,
       });
-      await loadRoles();
+      await loadRoles(true);
       return saved;
     },
     [currentUser, loadRoles]
@@ -172,7 +213,7 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
         email: currentUser.email,
         role: currentUser.role,
       });
-      await loadRoles();
+      await loadRoles(true);
       return success;
     },
     [currentUser, loadRoles]
@@ -194,8 +235,8 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
   }, [currentUser, roles]);
 
   const getManagedTeams = useCallback(
-    (teams: TeamDefinition[]): TeamDefinition[] => {
-      return PermissionService.getManagedTeams(currentUser, teams);
+    (teamsList: TeamDefinition[]): TeamDefinition[] => {
+      return PermissionService.getManagedTeams(currentUser, teamsList);
     },
     [currentUser]
   );
@@ -203,32 +244,108 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
   const isTeamManagerFor = useCallback(
     (
       target: { teamId?: string; team?: string; department?: string; managerId?: string } | string | null | undefined,
-      teams: TeamDefinition[]
+      teamsList: TeamDefinition[]
     ): boolean => {
-      return PermissionService.isTeamManagerFor(currentUser, target, teams);
+      return PermissionService.isTeamManagerFor(currentUser, target, teamsList);
     },
     [currentUser]
   );
 
   const canManageEmployeeInScope = useCallback(
     (
-      targetUser: { teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
-      teams: TeamDefinition[],
+      targetUser: ScopeTargetEntity | null | undefined,
+      teamsList: TeamDefinition[],
       action: PermissionAction = 'edit'
     ): boolean => {
-      return PermissionService.canManageEmployeeInScope(currentUser, targetUser, teams, action, roles);
+      return PermissionService.canManageEmployeeInScope(
+        currentUser,
+        targetUser,
+        teamsList,
+        action,
+        roles,
+        profiles
+      );
     },
-    [currentUser, roles]
+    [currentUser, roles, profiles]
   );
 
   const canSubmitForEmployee = useCallback(
     (
-      targetUser: { uid?: string; userId?: string; teamId?: string; team?: string; department?: string; managerId?: string } | null | undefined,
-      teams: TeamDefinition[]
+      targetUser: (ScopeTargetEntity & { uid?: string; userId?: string }) | null | undefined,
+      teamsList: TeamDefinition[]
     ): boolean => {
-      return PermissionService.canSubmitForEmployee(currentUser, targetUser, teams, roles);
+      return PermissionService.canSubmitForEmployee(
+        currentUser,
+        targetUser,
+        teamsList,
+        roles,
+        profiles
+      );
     },
-    [currentUser, roles]
+    [currentUser, roles, profiles]
+  );
+
+  const canAccessTeam = useCallback(
+    (teamOrId: string | { id?: string; code?: string; name?: string } | null | undefined): boolean => {
+      return PermissionService.canAccessTeam(currentUser, teamOrId, roles, teams, profiles);
+    },
+    [currentUser, roles, teams, profiles]
+  );
+
+  const canAccessProfile = useCallback(
+    (profileCode: string | null | undefined): boolean => {
+      return PermissionService.canAccessProfile(currentUser, profileCode, roles, teams, profiles);
+    },
+    [currentUser, roles, teams, profiles]
+  );
+
+  const canAccessTarget = useCallback(
+    (entity: ScopeTargetEntity | null | undefined): boolean => {
+      return PermissionService.canAccessTargetEntity(currentUser, entity, roles, teams, profiles);
+    },
+    [currentUser, roles, teams, profiles]
+  );
+
+  const filterScopedTeams = useCallback(
+    (teamsList?: TeamDefinition[]): TeamDefinition[] => {
+      return PermissionService.filterTeamsByScope(currentUser, teamsList || teams, roles, profiles);
+    },
+    [currentUser, roles, teams, profiles]
+  );
+
+  const filterScopedProfiles = useCallback(
+    (profilesList?: ProfileDefinitionConfig[]): ProfileDefinitionConfig[] => {
+      return PermissionService.filterProfilesByScope(currentUser, profilesList || profiles, roles, teams);
+    },
+    [currentUser, roles, teams, profiles]
+  );
+
+  const filterScopedUsers = useCallback(
+    (usersList: UserProfile[]): UserProfile[] => {
+      return PermissionService.filterUsersByScope(currentUser, usersList, roles, teams, profiles);
+    },
+    [currentUser, roles, teams, profiles]
+  );
+
+  const canViewTeamLeaderboard = useCallback(
+    (teamOrId: string | { id?: string; code?: string; name?: string } | null | undefined): boolean => {
+      return PermissionService.canViewTeamLeaderboard(currentUser, teamOrId, roles, teams, profiles);
+    },
+    [currentUser, roles, teams, profiles]
+  );
+
+  const canViewTargetInLeaderboard = useCallback(
+    (entity: ScopeTargetEntity | null | undefined): boolean => {
+      return PermissionService.canViewTargetInLeaderboard(currentUser, entity, roles, teams, profiles);
+    },
+    [currentUser, roles, teams, profiles]
+  );
+
+  const filterLeaderboardTeams = useCallback(
+    (teamsList?: TeamDefinition[]): TeamDefinition[] => {
+      return PermissionService.filterTeamsForLeaderboard(currentUser, teamsList || teams, roles, profiles);
+    },
+    [currentUser, roles, teams, profiles]
   );
 
   return (
@@ -237,6 +354,8 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
         roles,
         activeRoles,
         isLoadingRoles,
+        userDataScope,
+        isScopeRestricted,
         hasPermission,
         canAccessSection,
         canAccessModule,
@@ -252,6 +371,18 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
         isTeamManagerFor,
         canManageEmployeeInScope,
         canSubmitForEmployee,
+        canAccessTeam,
+        canAccessProfile,
+        canAccessTarget,
+        filterScopedTeams,
+        filterScopedProfiles,
+        filterScopedUsers,
+        leaderboardVisibilityScope,
+        canViewAllTeamLeaderboards,
+        visibleLeaderboardTeams,
+        canViewTeamLeaderboard,
+        canViewTargetInLeaderboard,
+        filterLeaderboardTeams,
       }}
     >
       {children}

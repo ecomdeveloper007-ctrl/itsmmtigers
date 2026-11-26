@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useSales } from '../../context/SalesContext';
+import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   SalesRewardSettings,
   SalesProfileCode,
@@ -21,46 +23,123 @@ import {
   Save,
   Plus,
   Trash2,
-  ShieldCheck,
-  Building,
   Sparkles,
   Target,
   Percent,
-  Layers,
-  Award,
-  DollarSign,
+  Lock,
 } from 'lucide-react';
 
 export const SalesSettingsView: React.FC = () => {
   const { salesSettings, saveSalesRewardSettings, resetSalesRewardSettings } = useSales();
+  const { profiles } = useApp();
+  const {
+    hasPermission,
+    canManageKPIConfigs,
+    filterScopedProfiles,
+    canAccessProfile,
+    isScopeRestricted,
+  } = usePermissions();
+
+  const canEditSalesSettings =
+    canManageKPIConfigs() ||
+    hasPermission('sales.targets', 'edit') ||
+    hasPermission('sales.rewards', 'edit') ||
+    hasPermission('sales.settings', 'edit');
+
+  const availableProfileTabs = useMemo(() => {
+    const scoped = filterScopedProfiles(profiles.filter((p) => p.isActive));
+    if (scoped.length > 0) {
+      return scoped.map((p) => ({
+        code: p.code,
+        name: p.name || SALES_PROFILES_META[p.code]?.name || `${p.code} Profile`,
+        description: p.description || SALES_PROFILES_META[p.code]?.description || 'Configured sales profile',
+        department: p.teamId || SALES_PROFILES_META[p.code]?.department || 'IT',
+      }));
+    }
+    const defaults = (['PR', 'WR', 'HW', 'DR', 'RR'] as SalesProfileCode[]).filter((code) =>
+      !isScopeRestricted || canAccessProfile(code)
+    );
+    return defaults.map((code) => ({
+      code,
+      name: SALES_PROFILES_META[code]?.name || `${code} Profile`,
+      description: SALES_PROFILES_META[code]?.description || 'Sales profile',
+      department: SALES_PROFILES_META[code]?.department || 'IT',
+    }));
+  }, [filterScopedProfiles, profiles, isScopeRestricted, canAccessProfile]);
 
   const [activeMainTab, setActiveMainTab] = useState<'kpi-targets' | 'weights' | 'rewards' | 'currency'>('kpi-targets');
-  const [activeProfileTab, setActiveProfileTab] = useState<SalesProfileCode>('PR');
-  const [formData, setFormData] = useState<SalesRewardSettings>(JSON.parse(JSON.stringify(salesSettings || DEFAULT_SALES_SETTINGS)));
+  const [activeProfileTab, setActiveProfileTab] = useState<SalesProfileCode>(
+    availableProfileTabs[0]?.code || 'PR'
+  );
+  const [formData, setFormData] = useState<SalesRewardSettings>(() =>
+    JSON.parse(JSON.stringify(salesSettings || DEFAULT_SALES_SETTINGS))
+  );
   const [isSaving, setIsSaving] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
 
+  useEffect(() => {
+    if (salesSettings) {
+      setFormData(JSON.parse(JSON.stringify(salesSettings)));
+    }
+  }, [salesSettings]);
+
+  useEffect(() => {
+    if (
+      availableProfileTabs.length > 0 &&
+      !availableProfileTabs.some((p) => p.code === activeProfileTab)
+    ) {
+      setActiveProfileTab(availableProfileTabs[0].code);
+    }
+  }, [availableProfileTabs, activeProfileTab]);
+
+  const activeProfileMeta =
+    availableProfileTabs.find((p) => p.code === activeProfileTab) || {
+      code: activeProfileTab,
+      name: SALES_PROFILES_META[activeProfileTab]?.name || `${activeProfileTab} Profile`,
+      description: SALES_PROFILES_META[activeProfileTab]?.description || 'Sales profile targets and reward tiers',
+      department: SALES_PROFILES_META[activeProfileTab]?.department || 'IT',
+    };
+
+  const getFallbackProfileConfig = (code: SalesProfileCode): SalesProfileTargetConfig => {
+    const base =
+      DEFAULT_SALES_SETTINGS.profiles[code] ||
+      JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS.profiles.PR));
+    const meta = availableProfileTabs.find((p) => p.code === code) || SALES_PROFILES_META[code];
+    return {
+      ...JSON.parse(JSON.stringify(base)),
+      profileCode: code,
+      profileName: meta?.name || `${code} Profile`,
+      department: meta?.department || 'IT',
+    };
+  };
+
   const currentConfig: SalesProfileTargetConfig =
-    formData.profiles[activeProfileTab] || DEFAULT_SALES_SETTINGS.profiles[activeProfileTab];
+    formData.profiles[activeProfileTab] || getFallbackProfileConfig(activeProfileTab);
 
   // Update specific field in active profile
   const handleProfileFieldChange = (field: keyof SalesProfileTargetConfig, value: any) => {
-    setFormData((prev) => ({
-      ...prev,
-      profiles: {
-        ...prev.profiles,
-        [activeProfileTab]: {
-          ...prev.profiles[activeProfileTab],
-          [field]: value,
+    if (!canEditSalesSettings) return;
+    setFormData((prev) => {
+      const existing = prev.profiles[activeProfileTab] || getFallbackProfileConfig(activeProfileTab);
+      return {
+        ...prev,
+        profiles: {
+          ...prev.profiles,
+          [activeProfileTab]: {
+            ...existing,
+            [field]: value,
+          },
         },
-      },
-    }));
+      };
+    });
     setSaveSuccessMsg('');
   };
 
   // Update reward slab in active profile
   const handleSlabChange = (index: number, field: keyof SalesRewardSlab, value: any) => {
+    if (!canEditSalesSettings) return;
     const updatedSlabs = [...(currentConfig.rewardSlabs || DEFAULT_REWARD_SLABS)];
     updatedSlabs[index] = {
       ...updatedSlabs[index],
@@ -71,6 +150,7 @@ export const SalesSettingsView: React.FC = () => {
 
   // Add new reward slab
   const handleAddSlab = () => {
+    if (!canEditSalesSettings) return;
     const updatedSlabs = [
       ...(currentConfig.rewardSlabs || DEFAULT_REWARD_SLABS),
       {
@@ -87,6 +167,7 @@ export const SalesSettingsView: React.FC = () => {
 
   // Delete reward slab
   const handleDeleteSlab = (index: number) => {
+    if (!canEditSalesSettings) return;
     const updatedSlabs = (currentConfig.rewardSlabs || DEFAULT_REWARD_SLABS).filter((_, i) => i !== index);
     handleProfileFieldChange('rewardSlabs', updatedSlabs);
   };
@@ -97,12 +178,16 @@ export const SalesSettingsView: React.FC = () => {
     (Number(currentConfig.orderValueWeight) || 0);
 
   const handleSave = async () => {
+    if (!canEditSalesSettings) {
+      setValidationErrors(['403 Forbidden: You do not have permission to save sales target or reward settings.']);
+      return;
+    }
     setValidationErrors([]);
     setSaveSuccessMsg('');
 
-    // Validate all profiles
+    // Validate accessible profiles present in formData
     const allErrors: string[] = [];
-    const codes: SalesProfileCode[] = ['PR', 'WR', 'HW', 'DR', 'RR'];
+    const codes = availableProfileTabs.map((p) => p.code);
 
     for (const code of codes) {
       const cfg = formData.profiles[code];
@@ -128,13 +213,13 @@ export const SalesSettingsView: React.FC = () => {
   };
 
   const handleReset = async () => {
-    if (confirm('Reset all sales targets, weights, and reward slabs to standard defaults?')) {
-      setIsSaving(true);
-      await resetSalesRewardSettings();
-      setFormData(JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS)));
-      setIsSaving(false);
-      setSaveSuccessMsg('Settings reset to default.');
-    }
+    if (!canEditSalesSettings) return;
+    setIsSaving(true);
+    setConfirmingReset(false);
+    await resetSalesRewardSettings();
+    setFormData(JSON.parse(JSON.stringify(DEFAULT_SALES_SETTINGS)));
+    setIsSaving(false);
+    setSaveSuccessMsg('Settings reset to default.');
   };
 
   return (
@@ -159,22 +244,51 @@ export const SalesSettingsView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button
-            onClick={handleReset}
-            disabled={isSaving}
-            className="px-4 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-bold text-xs border border-[#e2ebd9] transition-all flex items-center gap-2 cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4 text-[#598327]" />
-            <span>Reset Defaults</span>
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={isSaving}
-            className="px-6 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            <span>{isSaving ? 'Saving...' : 'Save All Settings'}</span>
-          </button>
+          {canEditSalesSettings ? (
+            <>
+              {!confirmingReset ? (
+                <button
+                  onClick={() => setConfirmingReset(true)}
+                  disabled={isSaving}
+                  className="px-4 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-bold text-xs border border-[#e2ebd9] transition-all flex items-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4 text-[#598327]" />
+                  <span>Reset Defaults</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs">
+                  <span className="font-bold text-amber-900">Reset all?</span>
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    disabled={isSaving}
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-black hover:bg-amber-700 cursor-pointer"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingReset(false)}
+                    className="px-2 py-1 rounded-lg font-bold text-[#666666] hover:bg-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              <button
+                onClick={handleSave}
+                disabled={isSaving}
+                className="px-6 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSaving ? 'Saving...' : 'Save All Settings'}</span>
+              </button>
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+              <Lock className="w-3.5 h-3.5" /> Read-Only Access
+            </span>
+          )}
         </div>
       </div>
 
@@ -282,8 +396,9 @@ export const SalesSettingsView: React.FC = () => {
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={!canEditSalesSettings}
                 onClick={() => setFormData((prev) => ({ ...prev, currency: 'USD', currencySymbol: '$' }))}
-                className={`px-4 py-2 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                className={`px-4 py-2 rounded-xl text-xs font-black border transition-all cursor-pointer disabled:opacity-60 ${
                   formData.currencySymbol === '$'
                     ? 'bg-[#8cc540] text-[#101010] border-[#8cc540] shadow-xs'
                     : 'bg-white text-[#555555] border-[#e2ebd9]'
@@ -293,8 +408,9 @@ export const SalesSettingsView: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={!canEditSalesSettings}
                 onClick={() => setFormData((prev) => ({ ...prev, currency: 'INR', currencySymbol: '₹' }))}
-                className={`px-4 py-2 rounded-xl text-xs font-black border transition-all cursor-pointer ${
+                className={`px-4 py-2 rounded-xl text-xs font-black border transition-all cursor-pointer disabled:opacity-60 ${
                   formData.currencySymbol === '₹'
                     ? 'bg-[#8cc540] text-[#101010] border-[#8cc540] shadow-xs'
                     : 'bg-white text-[#555555] border-[#e2ebd9]'
@@ -312,23 +428,22 @@ export const SalesSettingsView: React.FC = () => {
         <div className="space-y-6">
           {/* Profile Tabs */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {(['PR', 'WR', 'HW', 'DR', 'RR'] as SalesProfileCode[]).map((code) => {
-              const meta = SALES_PROFILES_META[code];
+            {availableProfileTabs.map((prof) => {
               return (
                 <button
-                  key={code}
+                  key={prof.code}
                   type="button"
-                  onClick={() => setActiveProfileTab(code)}
+                  onClick={() => setActiveProfileTab(prof.code)}
                   className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all cursor-pointer whitespace-nowrap flex items-center gap-2 ${
-                    activeProfileTab === code
+                    activeProfileTab === prof.code
                       ? 'bg-[#101010] text-white shadow-sm'
                       : 'bg-white text-[#555555] border border-[#e2ebd9] hover:bg-[#f8faf6]'
                   }`}
                 >
                   <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#8cc540] text-[#101010] font-black">
-                    {code}
+                    {prof.code}
                   </span>
-                  <span>{meta.name}</span>
+                  <span>{prof.name}</span>
                 </button>
               );
             })}
@@ -339,10 +454,10 @@ export const SalesSettingsView: React.FC = () => {
             <div className="flex items-center justify-between border-b border-[#e2ebd9] pb-4">
               <div>
                 <h2 className="text-xl font-black text-[#101010]">
-                  {SALES_PROFILES_META[activeProfileTab].name} ({currentConfig.department} Sales)
+                  {activeProfileMeta.name} ({currentConfig.department} Sales)
                 </h2>
                 <p className="text-xs text-[#666666]">
-                  {SALES_PROFILES_META[activeProfileTab].description}
+                  {activeProfileMeta.description}
                 </p>
               </div>
 
@@ -530,13 +645,15 @@ export const SalesSettingsView: React.FC = () => {
                       Configure min/max qualifying score bands and monetary reward amount
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleAddSlab}
-                    className="text-xs font-bold text-[#436320] hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add Reward Slab
-                  </button>
+                  {canEditSalesSettings && (
+                    <button
+                      type="button"
+                      onClick={handleAddSlab}
+                      className="text-xs font-bold text-[#436320] hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Reward Slab
+                    </button>
+                  )}
                 </div>
 
                 <div className="overflow-x-auto rounded-2xl border border-[#e2ebd9]">
@@ -556,52 +673,60 @@ export const SalesSettingsView: React.FC = () => {
                           <td className="p-3">
                             <input
                               type="text"
+                              disabled={!canEditSalesSettings}
                               value={slab.level || ''}
                               onChange={(e) => handleSlabChange(idx, 'level', e.target.value)}
-                              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-lg px-2.5 py-1 text-xs font-black text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none w-44"
+                              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-lg px-2.5 py-1 text-xs font-black text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none w-44 disabled:opacity-60"
                             />
                           </td>
                           <td className="p-3 text-right">
                             <input
                               type="number"
+                              disabled={!canEditSalesSettings}
                               min="0"
                               max="100"
                               step="0.01"
                               value={slab.minScore ?? 0}
                               onChange={(e) => handleSlabChange(idx, 'minScore', Number(e.target.value))}
-                              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-lg px-2.5 py-1 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none w-20 text-right"
+                              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-lg px-2.5 py-1 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none w-20 text-right disabled:opacity-60"
                             />
                           </td>
                           <td className="p-3 text-right">
                             <input
                               type="number"
+                              disabled={!canEditSalesSettings}
                               min="0"
                               max="100"
                               step="0.01"
                               value={slab.maxScore ?? 0}
                               onChange={(e) => handleSlabChange(idx, 'maxScore', Number(e.target.value))}
-                              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-lg px-2.5 py-1 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none w-20 text-right"
+                              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-lg px-2.5 py-1 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none w-20 text-right disabled:opacity-60"
                             />
                           </td>
                           <td className="p-3 text-right">
                             <input
                               type="number"
+                              disabled={!canEditSalesSettings}
                               min="0"
                               step="100"
                               value={slab.rewardAmount ?? 0}
                               onChange={(e) => handleSlabChange(idx, 'rewardAmount', Number(e.target.value))}
-                              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-lg px-2.5 py-1 text-xs font-black text-[#436320] focus:ring-2 focus:ring-[#8cc540] focus:outline-none w-28 text-right"
+                              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-lg px-2.5 py-1 text-xs font-black text-[#436320] focus:ring-2 focus:ring-[#8cc540] focus:outline-none w-28 text-right disabled:opacity-60"
                             />
                           </td>
                           <td className="p-3 text-center">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSlab(idx)}
-                              className="p-1 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                              title="Delete Slab"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canEditSalesSettings ? (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSlab(idx)}
+                                className="p-1 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                title="Delete Slab"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-[#888888]">Locked</span>
+                            )}
                           </td>
                         </tr>
                       ))}

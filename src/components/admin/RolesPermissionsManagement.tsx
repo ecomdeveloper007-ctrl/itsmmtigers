@@ -6,10 +6,15 @@ import {
   AppRole,
   PermissionAction,
   RolePermissions,
+  RoleScopeType,
   SystemModule,
   SYSTEM_MODULE_SECTIONS,
   ModuleSectionDef,
+  TeamVisibilityMode,
 } from '../../types/permissions';
+import { UserProfile } from '../../types';
+import { DataService } from '../../services/dataService';
+import { resolveUserTeamId } from '../../services/calculationService';
 import {
   Shield,
   ShieldCheck,
@@ -35,8 +40,10 @@ import {
   ChevronRight,
   Sparkles,
   Search,
-  CheckCircle2,
   HelpCircle,
+  Eye,
+  Trophy,
+  RotateCw,
 } from 'lucide-react';
 import { createOmnipotentPermissions, createEmptyPermissions } from '../../data/defaultRoles';
 
@@ -62,16 +69,6 @@ const MODULE_META: Record<SystemModule, { label: string; icon: React.FC<{ classN
     icon: TrendingUp,
     desc: 'Sales performance, daily reachouts, weekly metrics, targets, and rewards',
   },
-  organization: {
-    label: 'Organization Settings',
-    icon: Layers,
-    desc: 'Dynamic team/department management, profiles, KPI management, and team visibility',
-  },
-  evaluation: {
-    label: 'Performance Evaluation',
-    icon: CheckCircle2,
-    desc: 'Individual employee KPI evaluation submissions, approvals, and performance reports',
-  },
   admin: {
     label: 'Administration',
     icon: Settings,
@@ -80,9 +77,9 @@ const MODULE_META: Record<SystemModule, { label: string; icon: React.FC<{ classN
 };
 
 export const RolesPermissionsManagement: React.FC = () => {
-  const { currentUser, allUsers, isSuperAdmin } = useAuth();
-  const { addToast, setActiveTab } = useApp();
-  const { roles, createRole, updateRole, deleteRole, isLoadingRoles } = usePermissions();
+  const { allUsers, isSuperAdmin, currentUser, refreshUsers } = useAuth();
+  const { addToast, setActiveTab, teams, profiles } = useApp();
+  const { roles, createRole, updateRole, deleteRole } = usePermissions();
 
   if (!isSuperAdmin) {
     return (
@@ -98,9 +95,19 @@ export const RolesPermissionsManagement: React.FC = () => {
     );
   }
 
+  const activeTeams = useMemo(() => teams.filter((t) => t.isActive !== false), [teams]);
+  const activeProfiles = useMemo(() => profiles.filter((p) => p.isActive !== false), [profiles]);
+
+  const [activeAdminSection, setActiveAdminSection] = useState<'roles' | 'team_visibility'>('roles');
+  const [visibilitySearch, setVisibilitySearch] = useState<string>('');
+  const [visibilityTeamFilter, setVisibilityTeamFilter] = useState<string>('ALL');
+  const [visibilityDrafts, setVisibilityDrafts] = useState<
+    Record<string, { mode: TeamVisibilityMode; teams: string[] }>
+  >({});
+  const [savingVisibilityUid, setSavingVisibilityUid] = useState<string | null>(null);
+
   const [selectedRoleId, setSelectedRoleId] = useState<string>('super_admin');
   const [activeModuleTab, setActiveModuleTab] = useState<SystemModule>('pm');
-  const [searchFilter, setSearchFilter] = useState<string>('');
 
   // Draft permissions for the selected role
   const selectedRole = useMemo(() => {
@@ -121,12 +128,18 @@ export const RolesPermissionsManagement: React.FC = () => {
   const [newRoleId, setNewRoleId] = useState<string>('');
   const [newRoleDesc, setNewRoleDesc] = useState<string>('');
   const [newRoleCloneFrom, setNewRoleCloneFrom] = useState<string>('team_member');
+  const [newRoleScopeType, setNewRoleScopeType] = useState<RoleScopeType>('global');
+  const [newRoleTeams, setNewRoleTeams] = useState<string[]>([]);
+  const [newRoleProfiles, setNewRoleProfiles] = useState<string[]>([]);
   const [isCreatingRole, setIsCreatingRole] = useState<boolean>(false);
 
   // Edit role meta form state
   const [editRoleName, setEditRoleName] = useState<string>('');
   const [editRoleDesc, setEditRoleDesc] = useState<string>('');
   const [editRoleStatus, setEditRoleStatus] = useState<'active' | 'inactive'>('active');
+  const [editRoleScopeType, setEditRoleScopeType] = useState<RoleScopeType>('global');
+  const [editRoleTeams, setEditRoleTeams] = useState<string[]>([]);
+  const [editRoleProfiles, setEditRoleProfiles] = useState<string[]>([]);
 
   // Sync draft permissions whenever selected role changes
   React.useEffect(() => {
@@ -236,11 +249,52 @@ export const RolesPermissionsManagement: React.FC = () => {
     }
   };
 
+  const toggleItem = (list: string[], value: string, setter: React.Dispatch<React.SetStateAction<string[]>>) => {
+    setter(list.includes(value) ? list.filter((x) => x !== value) : [...list, value]);
+  };
+
+  const formatScopeSummary = (role: AppRole): { label: string; detail: string } => {
+    const scopeType: RoleScopeType = role.id === 'super_admin' ? 'global' : role.scopeType || 'global';
+    if (scopeType === 'global') {
+      return { label: 'Global Access', detail: 'All Teams & Profiles' };
+    }
+    const teamNames = (role.assignedTeams || []).map((tid) => {
+      const t = teams.find((x) => x.id.toLowerCase() === tid.toLowerCase() || x.code.toLowerCase() === tid.toLowerCase());
+      return t ? t.code : tid.toUpperCase();
+    });
+    const profCodes = role.assignedProfiles || [];
+    if (scopeType === 'team') {
+      return {
+        label: 'Team-Scoped',
+        detail: teamNames.length > 0 ? teamNames.join(', ') : 'No teams selected',
+      };
+    }
+    if (scopeType === 'profile') {
+      return {
+        label: 'Profile-Scoped',
+        detail: profCodes.length > 0 ? profCodes.join(', ') : 'No profiles selected',
+      };
+    }
+    return {
+      label: 'Team + Profile',
+      detail: `${teamNames.join(', ') || '—'} × ${profCodes.join(', ') || '—'}`,
+    };
+  };
+
   // Create new role
   const handleCreateRoleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newRoleName.trim()) {
       addToast('error', 'Required Field', 'Please enter a name for the new role.');
+      return;
+    }
+
+    if ((newRoleScopeType === 'team' || newRoleScopeType === 'both') && newRoleTeams.length === 0) {
+      addToast('error', 'Team Required', 'Select at least one team for a team-scoped role.');
+      return;
+    }
+    if ((newRoleScopeType === 'profile' || newRoleScopeType === 'both') && newRoleProfiles.length === 0) {
+      addToast('error', 'Profile Required', 'Select at least one profile for a profile-scoped role.');
       return;
     }
 
@@ -266,6 +320,9 @@ export const RolesPermissionsManagement: React.FC = () => {
         description: newRoleDesc.trim(),
         status: 'active',
         isSystem: false,
+        scopeType: newRoleScopeType,
+        assignedTeams: newRoleScopeType === 'team' || newRoleScopeType === 'both' ? newRoleTeams : [],
+        assignedProfiles: newRoleScopeType === 'profile' || newRoleScopeType === 'both' ? newRoleProfiles : [],
         permissions: initialPerms,
       });
 
@@ -274,6 +331,9 @@ export const RolesPermissionsManagement: React.FC = () => {
       setNewRoleName('');
       setNewRoleId('');
       setNewRoleDesc('');
+      setNewRoleScopeType('global');
+      setNewRoleTeams([]);
+      setNewRoleProfiles([]);
       setSelectedRoleId(created.id);
     } catch (err: any) {
       addToast('error', 'Role Creation Failed', err.message || 'Could not create role.');
@@ -288,6 +348,9 @@ export const RolesPermissionsManagement: React.FC = () => {
     setEditRoleName(selectedRole.name);
     setEditRoleDesc(selectedRole.description);
     setEditRoleStatus(selectedRole.status);
+    setEditRoleScopeType(selectedRole.id === 'super_admin' ? 'global' : selectedRole.scopeType || 'global');
+    setEditRoleTeams(selectedRole.assignedTeams || []);
+    setEditRoleProfiles(selectedRole.assignedProfiles || []);
     setIsEditMetaModalOpen(true);
   };
 
@@ -299,6 +362,17 @@ export const RolesPermissionsManagement: React.FC = () => {
     if (!editRoleName.trim()) {
       addToast('error', 'Required Field', 'Role name cannot be empty.');
       return;
+    }
+
+    if (selectedRole.id !== 'super_admin') {
+      if ((editRoleScopeType === 'team' || editRoleScopeType === 'both') && editRoleTeams.length === 0) {
+        addToast('error', 'Team Required', 'Select at least one team for a team-scoped role.');
+        return;
+      }
+      if ((editRoleScopeType === 'profile' || editRoleScopeType === 'both') && editRoleProfiles.length === 0) {
+        addToast('error', 'Profile Required', 'Select at least one profile for a profile-scoped role.');
+        return;
+      }
     }
 
     // Super Admin cannot be deactivated
@@ -313,11 +387,36 @@ export const RolesPermissionsManagement: React.FC = () => {
         name: editRoleName.trim(),
         description: editRoleDesc.trim(),
         status: editRoleStatus,
+        scopeType: selectedRole.id === 'super_admin' ? 'global' : editRoleScopeType,
+        assignedTeams:
+          selectedRole.id !== 'super_admin' && (editRoleScopeType === 'team' || editRoleScopeType === 'both')
+            ? editRoleTeams
+            : [],
+        assignedProfiles:
+          selectedRole.id !== 'super_admin' && (editRoleScopeType === 'profile' || editRoleScopeType === 'both')
+            ? editRoleProfiles
+            : [],
       });
-      addToast('success', 'Role Updated', `Updated metadata for role: ${editRoleName}`);
+      addToast('success', 'Role Updated', `Updated configuration for role: ${editRoleName}`);
       setIsEditMetaModalOpen(false);
     } catch (err: any) {
       addToast('error', 'Update Failed', err.message || 'Could not update role.');
+    }
+  };
+
+  // Quick activate/deactivate toggle
+  const handleQuickToggleStatus = async (role: AppRole) => {
+    if (role.id === 'super_admin') return;
+    const nextStatus = role.status === 'active' ? 'inactive' : 'active';
+    try {
+      await updateRole({ ...role, status: nextStatus });
+      addToast(
+        nextStatus === 'active' ? 'success' : 'warning',
+        `Role ${nextStatus === 'active' ? 'Activated' : 'Deactivated'}`,
+        `"${role.name}" is now ${nextStatus}.`
+      );
+    } catch (err: any) {
+      addToast('error', 'Status Update Failed', err.message || 'Could not toggle role status.');
     }
   };
 
@@ -352,6 +451,124 @@ export const RolesPermissionsManagement: React.FC = () => {
     return { granted, total };
   };
 
+  // Individual Team Visibility Management Helpers
+  const actorContext = useMemo(
+    () =>
+      currentUser
+        ? {
+            id: currentUser.uid,
+            uid: currentUser.uid,
+            userId: currentUser.userId,
+            email: currentUser.email,
+            name: currentUser.name,
+            role: currentUser.role,
+          }
+        : undefined,
+    [currentUser]
+  );
+
+  const manageableVisibilityUsers = useMemo(() => {
+    return allUsers
+      .filter((u) => u.role !== 'super_admin' && u.status !== 'rejected')
+      .filter((u) => {
+        if (visibilityTeamFilter !== 'ALL') {
+          const primaryId = resolveUserTeamId(u, teams).toLowerCase();
+          if (primaryId !== visibilityTeamFilter.toLowerCase()) return false;
+        }
+        if (!visibilitySearch.trim()) return true;
+        const q = visibilitySearch.toLowerCase();
+        return (
+          u.name.toLowerCase().includes(q) ||
+          u.userId.toLowerCase().includes(q) ||
+          (u.email || '').toLowerCase().includes(q)
+        );
+      });
+  }, [allUsers, visibilityTeamFilter, visibilitySearch, teams]);
+
+  const getVisibilityDraft = (user: UserProfile): { mode: TeamVisibilityMode; teams: string[] } => {
+    const existing = visibilityDrafts[user.uid];
+    if (existing) return existing;
+    return {
+      mode: user.leaderboardVisibilityMode || 'own_only',
+      teams: user.visibleLeaderboardTeams || [],
+    };
+  };
+
+  const setUserVisibilityDraft = (
+    uid: string,
+    updater: (prev: { mode: TeamVisibilityMode; teams: string[] }) => { mode: TeamVisibilityMode; teams: string[] },
+    user: UserProfile
+  ) => {
+    setVisibilityDrafts((prev) => {
+      const current = prev[uid] || {
+        mode: user.leaderboardVisibilityMode || 'own_only',
+        teams: user.visibleLeaderboardTeams || [],
+      };
+      return {
+        ...prev,
+        [uid]: updater(current),
+      };
+    });
+  };
+
+  const handleSaveUserVisibility = async (user: UserProfile) => {
+    if (!actorContext) return;
+    const draft = getVisibilityDraft(user);
+    if (draft.mode === 'custom' && draft.teams.length === 0) {
+      addToast('error', 'Select At Least One Team', 'Choose additional teams or switch to Own Team Only.');
+      return;
+    }
+    setSavingVisibilityUid(user.uid);
+    try {
+      await DataService.updateUserLeaderboardVisibility(
+        user.uid,
+        draft.mode,
+        draft.mode === 'custom' ? draft.teams : [],
+        actorContext
+      );
+      setVisibilityDrafts((prev) => {
+        const next = { ...prev };
+        delete next[user.uid];
+        return next;
+      });
+      await refreshUsers();
+      addToast(
+        'success',
+        'Team Visibility Updated',
+        `${user.name}'s leaderboard access set to ${
+          draft.mode === 'all' ? 'All Teams' : draft.mode === 'custom' ? 'Custom Selected Teams' : 'Own Team Only'
+        }.`
+      );
+    } catch (err: any) {
+      addToast('error', 'Update Failed', err?.message || 'Could not update user team visibility.');
+    } finally {
+      setSavingVisibilityUid(null);
+    }
+  };
+
+  const handleRevokeUserVisibility = async (user: UserProfile) => {
+    if (!actorContext) return;
+    setSavingVisibilityUid(user.uid);
+    try {
+      await DataService.updateUserLeaderboardVisibility(user.uid, 'own_only', [], actorContext);
+      setVisibilityDrafts((prev) => {
+        const next = { ...prev };
+        delete next[user.uid];
+        return next;
+      });
+      await refreshUsers();
+      addToast(
+        'info',
+        'Extra Team Access Revoked',
+        `${user.name} now sees their own team leaderboard and achievements only.`
+      );
+    } catch (err: any) {
+      addToast('error', 'Revoke Failed', err?.message || 'Could not revoke extra visibility.');
+    } finally {
+      setSavingVisibilityUid(null);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in duration-150">
       {/* Top Banner & Header */}
@@ -373,17 +590,47 @@ export const RolesPermissionsManagement: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2.5 self-stretch sm:self-auto flex-wrap">
-            <button
-              onClick={() => setIsCreateRoleModalOpen(true)}
-              className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-md shadow-[#8cc540]/25 flex items-center gap-2 cursor-pointer transition-all hover:scale-[1.02] active:scale-[0.98]"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Create New Role</span>
-            </button>
+            <div className="flex items-center gap-1 p-1 bg-[#f0f4ec] rounded-xl border border-[#d6e3cd]">
+              <button
+                type="button"
+                onClick={() => setActiveAdminSection('roles')}
+                className={`px-3 py-2 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                  activeAdminSection === 'roles'
+                    ? 'bg-[#101010] text-white shadow-xs'
+                    : 'text-[#555555] hover:text-[#101010]'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#8cc540]" />
+                <span>Roles &amp; Permissions</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveAdminSection('team_visibility')}
+                className={`px-3 py-2 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
+                  activeAdminSection === 'team_visibility'
+                    ? 'bg-[#101010] text-white shadow-xs'
+                    : 'text-[#555555] hover:text-[#101010]'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5 text-[#8cc540]" />
+                <span>Team Leaderboard Visibility</span>
+              </button>
+            </div>
+
+            {activeAdminSection === 'roles' && (
+              <button
+                onClick={() => setIsCreateRoleModalOpen(true)}
+                className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-md shadow-[#8cc540]/25 flex items-center gap-2 cursor-pointer transition-all hover:scale-[1.02] active:scale-[0.98]"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create New Role</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Roles Horizontal Selector Bar */}
+        {/* Section Switch: Roles Selector OR Team Visibility Intro */}
+        {activeAdminSection === 'roles' ? (
         <div className="pt-6">
           <div className="flex items-center justify-between gap-2 mb-3">
             <h3 className="text-xs font-black text-[#888888] uppercase tracking-wider flex items-center gap-1.5">
@@ -444,6 +691,31 @@ export const RolesPermissionsManagement: React.FC = () => {
                     >
                       {r.description || 'No description provided'}
                     </p>
+
+                    {(() => {
+                      const scopeMeta = formatScopeSummary(r);
+                      return (
+                        <div className="pt-1 flex flex-wrap items-center gap-1">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                              isSelected
+                                ? 'bg-white/10 text-[#8cc540]'
+                                : 'bg-[#e8f2dc] text-[#3d591d]'
+                            }`}
+                          >
+                            {scopeMeta.label}
+                          </span>
+                          <span
+                            className={`text-[9px] font-medium truncate max-w-[140px] ${
+                              isSelected ? 'text-[#cccccc]' : 'text-[#666666]'
+                            }`}
+                            title={scopeMeta.detail}
+                          >
+                            {scopeMeta.detail}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="pt-3 mt-3 border-t border-current/10 flex items-center justify-between text-[10px] font-bold">
@@ -475,10 +747,260 @@ export const RolesPermissionsManagement: React.FC = () => {
             })}
           </div>
         </div>
+        ) : (
+        <div className="pt-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#f8faf6] p-4 rounded-2xl border border-[#e2ebd9]">
+            <div className="space-y-1">
+              <h3 className="text-sm font-black text-[#101010] flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-[#598327]" />
+                Individual Team Leaderboard &amp; Achievement Visibility
+              </h3>
+              <p className="text-xs text-[#666666] max-w-2xl">
+                By default, Team Managers and Team Members see only their own assigned team&apos;s leaderboard and achievements. Grant or revoke additional team leaderboard visibility for specific individuals without affecting their peers.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="px-3 py-1.5 rounded-xl bg-white border border-[#e2ebd9] font-bold text-[#101010]">
+                {manageableVisibilityUsers.length} Users
+              </span>
+              <span className="px-3 py-1.5 rounded-xl bg-[#f3f8ef] border border-[#8cc540]/40 font-bold text-[#436320]">
+                {allUsers.filter((u) => u.role !== 'super_admin' && (u.leaderboardVisibilityMode || 'own_only') !== 'own_only').length} Extended Access
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-[#888888] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={visibilitySearch}
+                onChange={(e) => setVisibilitySearch(e.target.value)}
+                placeholder="Search member by name, user ID, or email..."
+                className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl pl-9 pr-4 py-2 text-xs text-[#101010] font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
+              />
+            </div>
+            <select
+              value={visibilityTeamFilter}
+              onChange={(e) => setVisibilityTeamFilter(e.target.value)}
+              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2 text-xs font-bold text-[#101010] cursor-pointer"
+            >
+              <option value="ALL">All Teams</option>
+              {activeTeams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.code})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        )}
       </div>
 
+      {activeAdminSection === 'team_visibility' && (
+        <div className="space-y-3">
+          {manageableVisibilityUsers.length === 0 ? (
+            <div className="rounded-3xl bg-white border border-[#e2ebd9] p-10 text-center text-xs text-[#666666]">
+              No matching team members found.
+            </div>
+          ) : (
+            manageableVisibilityUsers.map((user) => {
+              const primaryTeamId = resolveUserTeamId(user, teams).toLowerCase();
+              const primaryTeam = teams.find((t) => t.id.toLowerCase() === primaryTeamId);
+              const roleDef = roles.find((r) => r.id === user.role);
+              const draft = getVisibilityDraft(user);
+              const savedMode = user.leaderboardVisibilityMode || 'own_only';
+              const savedTeams = (user.visibleLeaderboardTeams || []).map((t) => t.toLowerCase()).sort();
+              const draftTeams = draft.teams.map((t) => t.toLowerCase()).sort();
+              const isRowDirty =
+                draft.mode !== savedMode ||
+                (draft.mode === 'custom' && JSON.stringify(savedTeams) !== JSON.stringify(draftTeams));
+              const isSavingRow = savingVisibilityUid === user.uid;
+
+              return (
+                <div
+                  key={user.uid}
+                  className="rounded-3xl bg-white border border-[#e2ebd9] p-5 shadow-xs space-y-4 hover:border-[#8cc540]/50 transition-all"
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <img
+                        src={user.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'}
+                        alt={user.name}
+                        className="w-11 h-11 rounded-xl object-cover ring-1 ring-[#e2ebd9] shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="font-black text-sm text-[#101010] truncate">{user.name}</h4>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#f0f4ec] text-[#436320] border border-[#d6e3cd]">
+                            {roleDef?.name || user.role}
+                          </span>
+                          {primaryTeam && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                              Primary: {primaryTeam.name} ({primaryTeam.code})
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                              savedMode === 'all'
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                : savedMode === 'custom'
+                                ? 'bg-purple-100 text-purple-900 border border-purple-300'
+                                : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            }`}
+                          >
+                            {savedMode === 'all'
+                              ? 'Saved: All Teams'
+                              : savedMode === 'custom'
+                              ? `Saved: Custom (${(user.visibleLeaderboardTeams || []).map((t) => t.toUpperCase()).join(', ') || 'None'})`
+                              : 'Saved: Own Team Only'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#666666] font-mono truncate mt-0.5">
+                          {user.userId} · {user.email}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Visibility Mode Selector */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(
+                        [
+                          { id: 'own_only', label: 'Own Team Only' },
+                          { id: 'custom', label: 'Additional Teams' },
+                          { id: 'all', label: 'All Team Leaderboards' },
+                        ] as { id: TeamVisibilityMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            setUserVisibilityDraft(
+                              user.uid,
+                              (prev) => ({
+                                mode: opt.id,
+                                teams:
+                                  opt.id === 'custom'
+                                    ? Array.from(
+                                        new Set([
+                                          ...(prev.teams || []),
+                                          ...(primaryTeamId ? [primaryTeamId] : []),
+                                        ])
+                                      )
+                                    : [],
+                              }),
+                              user
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                            draft.mode === opt.id
+                              ? 'bg-[#101010] text-[#8cc540] border-[#101010]'
+                              : 'bg-[#f8faf6] text-[#555555] border-[#e2ebd9] hover:border-[#8cc540]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Additional Selected Teams Checkboxes */}
+                  {draft.mode === 'custom' && (
+                    <div className="p-3.5 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-[#555555] block">
+                        Select Teams Whose Leaderboards &amp; Achievements {user.name.split(' ')[0]} Can View:
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {activeTeams.map((team) => {
+                          const tid = team.id.toLowerCase();
+                          const isPrimary =
+                            tid === primaryTeamId || team.code.toLowerCase() === primaryTeamId;
+                          const checked =
+                            isPrimary ||
+                            draft.teams.some(
+                              (x) => x.toLowerCase() === tid || x.toLowerCase() === team.code.toLowerCase()
+                            );
+                          return (
+                            <button
+                              key={team.id}
+                              type="button"
+                              disabled={isPrimary}
+                              onClick={() =>
+                                setUserVisibilityDraft(
+                                  user.uid,
+                                  (prev) => {
+                                    const exists = prev.teams.some(
+                                      (x) =>
+                                        x.toLowerCase() === tid ||
+                                        x.toLowerCase() === team.code.toLowerCase()
+                                    );
+                                    const nextTeams = exists
+                                      ? prev.teams.filter(
+                                          (x) =>
+                                            x.toLowerCase() !== tid &&
+                                            x.toLowerCase() !== team.code.toLowerCase()
+                                        )
+                                      : [...prev.teams, team.id];
+                                    return { ...prev, teams: nextTeams };
+                                  },
+                                  user
+                                )
+                              }
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all ${
+                                isPrimary
+                                  ? 'bg-[#e8f2dc] text-[#3d591d] border-[#8cc540] cursor-default'
+                                  : checked
+                                  ? 'bg-[#8cc540] text-[#101010] border-[#8cc540] cursor-pointer'
+                                  : 'bg-white text-[#555555] border-[#e2ebd9] hover:border-[#8cc540] cursor-pointer'
+                              }`}
+                            >
+                              <Check className={`w-3.5 h-3.5 ${checked ? 'opacity-100' : 'opacity-20'}`} />
+                              <span>
+                                {team.name} ({team.code}){isPrimary ? ' • Primary' : ''}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Row Save & Revoke Controls */}
+                  {(isRowDirty || savedMode !== 'own_only') && (
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#f0f4ec]">
+                      {savedMode !== 'own_only' && (
+                        <button
+                          type="button"
+                          disabled={isSavingRow}
+                          onClick={() => handleRevokeUserVisibility(user)}
+                          className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <RotateCw className="w-3.5 h-3.5" />
+                          <span>Revoke Extra Access</span>
+                        </button>
+                      )}
+                      {isRowDirty && (
+                        <button
+                          type="button"
+                          disabled={isSavingRow}
+                          onClick={() => handleSaveUserVisibility(user)}
+                          className="px-4 py-1.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{isSavingRow ? 'Saving...' : 'Save Team Visibility'}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
       {/* Main Role Configuration Workstation */}
-      {selectedRole && (
+      {activeAdminSection === 'roles' && selectedRole && (
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
           {/* Left Column: Role Details & Meta */}
           <div className="lg:col-span-1 space-y-6">
@@ -539,6 +1061,23 @@ export const RolesPermissionsManagement: React.FC = () => {
                   </span>
                 </div>
 
+                {(() => {
+                  const scopeMeta = formatScopeSummary(selectedRole);
+                  return (
+                    <div className="pt-2 border-t border-[#f0f4ec] space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] uppercase font-bold text-[#888888]">Data Scope</span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#f3f8ef] text-[#3d591d] border border-[#8cc540]/30">
+                          {scopeMeta.label}
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-semibold text-[#101010] break-words">
+                        {scopeMeta.detail}
+                      </p>
+                    </div>
+                  );
+                })()}
+
                 <div className="flex items-center justify-between pt-2 border-t border-[#f0f4ec]">
                   <span className="text-[10px] uppercase font-bold text-[#888888]">Last Updated</span>
                   <span className="text-[#666666] text-[11px] font-mono">
@@ -549,6 +1088,29 @@ export const RolesPermissionsManagement: React.FC = () => {
 
               {/* Action Buttons */}
               <div className="pt-3 border-t border-[#e2ebd9] space-y-2">
+                {selectedRole.id !== 'super_admin' && (
+                  <button
+                    onClick={() => handleQuickToggleStatus(selectedRole)}
+                    className={`w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                      selectedRole.status === 'active'
+                        ? 'text-amber-700 bg-amber-50 hover:bg-amber-100 border-amber-200'
+                        : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+                    }`}
+                  >
+                    {selectedRole.status === 'active' ? (
+                      <>
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Deactivate Role</span>
+                      </>
+                    ) : (
+                      <>
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>Activate Role</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
                 {!selectedRole.isSystem && selectedRole.id !== 'super_admin' && (
                   <button
                     onClick={() => setRoleToDelete(selectedRole)}
@@ -914,6 +1476,98 @@ export const RolesPermissionsManagement: React.FC = () => {
 
               <div>
                 <label className="block font-bold text-[#101010] uppercase tracking-wider mb-1">
+                  Data Access Scope <span className="text-rose-600">*</span>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'global', label: 'Global (All Teams & Profiles)' },
+                    { id: 'team', label: 'Team-Based' },
+                    { id: 'profile', label: 'Profile-Based' },
+                    { id: 'both', label: 'Team & Profile Combined' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setNewRoleScopeType(opt.id as RoleScopeType)}
+                      className={`p-2.5 rounded-xl border text-left font-bold transition-all cursor-pointer ${
+                        newRoleScopeType === opt.id
+                          ? 'bg-[#f3f8ef] border-[#8cc540] text-[#101010]'
+                          : 'bg-[#f8faf6] border-[#e2ebd9] text-[#666666]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(newRoleScopeType === 'team' || newRoleScopeType === 'both') && (
+                <div>
+                  <label className="block font-bold text-[#101010] uppercase tracking-wider mb-1">
+                    Assigned Active Teams ({newRoleTeams.length} selected) <span className="text-rose-600">*</span>
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 max-h-36 overflow-y-auto p-2 bg-[#f8faf6] rounded-xl border border-[#e2ebd9]">
+                    {activeTeams.length === 0 ? (
+                      <span className="col-span-2 text-[#888888] py-2 text-center">No active teams configured.</span>
+                    ) : (
+                      activeTeams.map((team) => {
+                        const checked = newRoleTeams.includes(team.id);
+                        return (
+                          <button
+                            key={team.id}
+                            type="button"
+                            onClick={() => toggleItem(newRoleTeams, team.id, setNewRoleTeams)}
+                            className={`px-2.5 py-2 rounded-lg border text-left flex items-center justify-between cursor-pointer transition-all ${
+                              checked
+                                ? 'bg-[#101010] text-white border-[#101010]'
+                                : 'bg-white text-[#101010] border-[#e2ebd9]'
+                            }`}
+                          >
+                            <span className="font-bold truncate">{team.name} ({team.code})</span>
+                            {checked && <Check className="w-3.5 h-3.5 text-[#8cc540] shrink-0" />}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {(newRoleScopeType === 'profile' || newRoleScopeType === 'both') && (
+                <div>
+                  <label className="block font-bold text-[#101010] uppercase tracking-wider mb-1">
+                    Assigned Active Profiles ({newRoleProfiles.length} selected) <span className="text-rose-600">*</span>
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 max-h-36 overflow-y-auto p-2 bg-[#f8faf6] rounded-xl border border-[#e2ebd9]">
+                    {activeProfiles.length === 0 ? (
+                      <span className="col-span-2 text-[#888888] py-2 text-center">No active profiles configured.</span>
+                    ) : (
+                      activeProfiles.map((prof) => {
+                        const code = prof.code.toUpperCase();
+                        const checked = newRoleProfiles.includes(code);
+                        return (
+                          <button
+                            key={prof.id}
+                            type="button"
+                            onClick={() => toggleItem(newRoleProfiles, code, setNewRoleProfiles)}
+                            className={`px-2.5 py-2 rounded-lg border text-left flex items-center justify-between cursor-pointer transition-all ${
+                              checked
+                                ? 'bg-[#101010] text-white border-[#101010]'
+                                : 'bg-white text-[#101010] border-[#e2ebd9]'
+                            }`}
+                          >
+                            <span className="font-bold truncate">{prof.code} — {prof.name}</span>
+                            {checked && <Check className="w-3.5 h-3.5 text-[#8cc540] shrink-0" />}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-[#101010] uppercase tracking-wider mb-1">
                   Copy Initial Permissions From
                 </label>
                 <select
@@ -921,10 +1575,13 @@ export const RolesPermissionsManagement: React.FC = () => {
                   onChange={(e) => setNewRoleCloneFrom(e.target.value)}
                   className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium cursor-pointer"
                 >
-                  <option value="team_member">Team Member (PM Submissions & Scorecard)</option>
-                  <option value="sales_member">Sales Member (Sales Logs & Personal Records)</option>
-                  <option value="admin">Admin (Broad Operational & Review Access)</option>
-                  <option value="viewer">Viewer (Read-Only Dashboards)</option>
+                  {roles
+                    .filter((r) => r.status === 'active')
+                    .map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({r.isSystem ? 'System' : 'Custom'})
+                      </option>
+                    ))}
                   <option value="empty">Blank (No permissions initially)</option>
                 </select>
                 <span className="text-[10px] text-[#888888] mt-1 block">
@@ -1002,12 +1659,100 @@ export const RolesPermissionsManagement: React.FC = () => {
                   Description
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={editRoleDesc}
                   onChange={(e) => setEditRoleDesc(e.target.value)}
                   className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl p-3 text-xs text-[#101010] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
                 />
               </div>
+
+              {selectedRole.id !== 'super_admin' && (
+                <>
+                  <div>
+                    <label className="block font-bold text-[#101010] uppercase tracking-wider mb-1">
+                      Data Access Scope
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { id: 'global', label: 'Global (All Teams & Profiles)' },
+                        { id: 'team', label: 'Team-Based' },
+                        { id: 'profile', label: 'Profile-Based' },
+                        { id: 'both', label: 'Team & Profile Combined' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setEditRoleScopeType(opt.id as RoleScopeType)}
+                          className={`p-2.5 rounded-xl border text-left font-bold transition-all cursor-pointer ${
+                            editRoleScopeType === opt.id
+                              ? 'bg-[#f3f8ef] border-[#8cc540] text-[#101010]'
+                              : 'bg-[#f8faf6] border-[#e2ebd9] text-[#666666]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(editRoleScopeType === 'team' || editRoleScopeType === 'both') && (
+                    <div>
+                      <label className="block font-bold text-[#101010] uppercase tracking-wider mb-1">
+                        Assigned Active Teams ({editRoleTeams.length} selected)
+                      </label>
+                      <div className="grid grid-cols-2 gap-2 max-h-32 overflow-y-auto p-2 bg-[#f8faf6] rounded-xl border border-[#e2ebd9]">
+                        {activeTeams.map((team) => {
+                          const checked = editRoleTeams.includes(team.id);
+                          return (
+                            <button
+                              key={team.id}
+                              type="button"
+                              onClick={() => toggleItem(editRoleTeams, team.id, setEditRoleTeams)}
+                              className={`px-2.5 py-2 rounded-lg border text-left flex items-center justify-between cursor-pointer transition-all ${
+                                checked
+                                  ? 'bg-[#101010] text-white border-[#101010]'
+                                  : 'bg-white text-[#101010] border-[#e2ebd9]'
+                              }`}
+                            >
+                              <span className="font-bold truncate">{team.name} ({team.code})</span>
+                              {checked && <Check className="w-3.5 h-3.5 text-[#8cc540] shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {(editRoleScopeType === 'profile' || editRoleScopeType === 'both') && (
+                    <div>
+                      <label className="block font-bold text-[#101010] uppercase tracking-wider mb-1">
+                        Assigned Active Profiles ({editRoleProfiles.length} selected)
+                      </label>
+                      <div className="grid grid-cols-2 gap-2 max-h-32 overflow-y-auto p-2 bg-[#f8faf6] rounded-xl border border-[#e2ebd9]">
+                        {activeProfiles.map((prof) => {
+                          const code = prof.code.toUpperCase();
+                          const checked = editRoleProfiles.includes(code);
+                          return (
+                            <button
+                              key={prof.id}
+                              type="button"
+                              onClick={() => toggleItem(editRoleProfiles, code, setEditRoleProfiles)}
+                              className={`px-2.5 py-2 rounded-lg border text-left flex items-center justify-between cursor-pointer transition-all ${
+                                checked
+                                  ? 'bg-[#101010] text-white border-[#101010]'
+                                  : 'bg-white text-[#101010] border-[#e2ebd9]'
+                              }`}
+                            >
+                              <span className="font-bold truncate">{prof.code} — {prof.name}</span>
+                              {checked && <Check className="w-3.5 h-3.5 text-[#8cc540] shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
 
               <div>
                 <label className="block font-bold text-[#101010] uppercase tracking-wider mb-1">

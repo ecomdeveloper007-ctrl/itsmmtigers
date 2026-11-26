@@ -34,7 +34,7 @@ export const SalesEmployeeDetailModal: React.FC = () => {
   const {
     selectedEmployeeForDetail,
     setSelectedEmployeeForDetail,
-    salesRecords,
+    leaderboardSalesRecords,
     salesSettings,
     salesEmployees,
     openSalesEntryModal,
@@ -43,11 +43,19 @@ export const SalesEmployeeDetailModal: React.FC = () => {
     deleteSalesPerformanceRecord,
   } = useSales();
 
-  const { selectedMonth, selectedYear, addToast } = useApp();
+  const { selectedMonth, selectedYear, addToast, teams, profiles } = useApp();
   const { currentUser } = useAuth();
-  const { hasPermission } = usePermissions();
-  const canEditMember = hasPermission('sales.members', 'edit');
-  const canDeleteMember = hasPermission('sales.members', 'delete');
+  const {
+    hasPermission,
+    roles,
+    canAccessTarget,
+    canViewTargetInLeaderboard,
+  } = usePermissions();
+  const canEditMemberPerm = hasPermission('sales.members', 'edit');
+  const canDeleteMemberPerm = hasPermission('sales.members', 'delete');
+  const canCreateRecordPerm =
+    hasPermission('sales.performance_entry', 'create') ||
+    hasPermission('sales.performance_records', 'create');
   const canEditRecord = hasPermission('sales.performance_records', 'edit');
   const canDeleteRecord = hasPermission('sales.performance_records', 'delete');
 
@@ -60,12 +68,30 @@ export const SalesEmployeeDetailModal: React.FC = () => {
   if (!selectedEmployeeForDetail) return null;
 
   const emp = selectedEmployeeForDetail;
-  const assignedList: SalesProfileCode[] = emp.assignedProfiles && emp.assignedProfiles.length > 0
-    ? emp.assignedProfiles
-    : [emp.profileCode || 'PR'];
+  const targetRef = {
+    team: emp.department,
+    department: emp.department,
+    profileCode: emp.profileCode,
+    assignedProfiles: emp.assignedProfiles,
+  };
+  if (currentUser && !canViewTargetInLeaderboard(targetRef)) {
+    return null;
+  }
+
+  const canManageThisEmp = !currentUser || canAccessTarget(targetRef);
+  const canEditMember = canEditMemberPerm && canManageThisEmp;
+  const canDeleteMember = canDeleteMemberPerm && canManageThisEmp;
+  const canCreateRecord = canCreateRecordPerm && canManageThisEmp;
+
+  const assignedList: SalesProfileCode[] =
+    emp.assignedProfiles && emp.assignedProfiles.length > 0
+      ? emp.assignedProfiles
+      : emp.profileCode
+      ? [emp.profileCode]
+      : [];
 
   // Current month's records for this employee (can have multiple across weeks and profiles)
-  const monthRecords = salesRecords.filter(
+  const monthRecords = leaderboardSalesRecords.filter(
     (r) =>
       r.employeeId === emp.id &&
       r.month.toLowerCase() === selectedMonth.toLowerCase() &&
@@ -214,21 +240,46 @@ export const SalesEmployeeDetailModal: React.FC = () => {
               <span>Performance Entries: {selectedMonth} {selectedYear} ({monthRecords.length})</span>
             </h3>
 
-            <button
-              onClick={() => {
-                setSelectedEmployeeForDetail(null);
-                openSalesEntryModal(undefined, emp.id, assignedList[0]);
-              }}
-              className="px-3 py-1 rounded-lg text-xs font-black bg-[#8cc540] text-[#101010] hover:bg-[#7db734] flex items-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Record Performance</span>
-            </button>
+            {canCreateRecord && assignedList.length > 0 && (
+              <button
+                onClick={() => {
+                  setSelectedEmployeeForDetail(null);
+                  openSalesEntryModal(undefined, emp.id, assignedList[0]);
+                }}
+                className="px-3 py-1 rounded-lg text-xs font-black bg-[#8cc540] text-[#101010] hover:bg-[#7db734] flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Record Performance</span>
+              </button>
+            )}
           </div>
 
           {monthRecords.length > 0 ? (
             <div className="space-y-3">
-              {monthRecords.map((rec) => (
+              {monthRecords.map((rec) => {
+                const canEditThisRec =
+                  canManageThisEmp &&
+                  canUserManageRecord(
+                    rec,
+                    currentUser,
+                    salesEmployees,
+                    canEditRecord,
+                    roles,
+                    teams,
+                    profiles
+                  );
+                const canDeleteThisRec =
+                  canManageThisEmp &&
+                  canUserManageRecord(
+                    rec,
+                    currentUser,
+                    salesEmployees,
+                    canDeleteRecord,
+                    roles,
+                    teams,
+                    profiles
+                  );
+                return (
                 <div key={rec.id} className="p-4 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -239,7 +290,9 @@ export const SalesEmployeeDetailModal: React.FC = () => {
                         className={`px-2 py-0.5 rounded text-xs font-black ${
                           rec.department === 'IT'
                             ? 'bg-blue-100 text-blue-800'
-                            : 'bg-purple-100 text-purple-800'
+                            : rec.department === 'SMM'
+                            ? 'bg-purple-100 text-purple-800'
+                            : 'bg-emerald-100 text-emerald-800'
                         }`}
                       >
                         {rec.profileCode} Profile
@@ -250,9 +303,9 @@ export const SalesEmployeeDetailModal: React.FC = () => {
                       <span className="text-sm font-black text-[#436320]">
                         Score: {rec.totalPerformanceScore}/100
                       </span>
-                      {canUserManageRecord(rec, currentUser, salesEmployees, canEditRecord || canDeleteRecord) && (
+                      {(canEditThisRec || canDeleteThisRec) && (
                         <>
-                          {canUserManageRecord(rec, currentUser, salesEmployees, canEditRecord) && (
+                          {canEditThisRec && (
                             <button
                               onClick={() => {
                                 setSelectedEmployeeForDetail(null);
@@ -263,7 +316,7 @@ export const SalesEmployeeDetailModal: React.FC = () => {
                               Edit
                             </button>
                           )}
-                          {canUserManageRecord(rec, currentUser, salesEmployees, canDeleteRecord) && (
+                          {canDeleteThisRec && (
                             deletingRecordId !== rec.id ? (
                               <button
                                 onClick={() => setDeletingRecordId(rec.id)}
@@ -328,7 +381,8 @@ export const SalesEmployeeDetailModal: React.FC = () => {
                     </p>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div className="p-6 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] text-center text-xs text-[#666666]">

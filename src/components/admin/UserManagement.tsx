@@ -51,6 +51,7 @@ import { SalesDataService } from '../../services/salesDataService';
 import { resolveUserTeamId, resolveUserTeam } from '../../services/calculationService';
 import { MemberProfileAdminModal } from './MemberProfileAdminModal';
 import { usePermissions } from '../../context/PermissionContext';
+import { TeamVisibilityMode } from '../../types/permissions';
 
 const PRESET_AVATARS = [
   'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80',
@@ -70,23 +71,48 @@ export const UserManagement: React.FC = () => {
     rejectUser,
     deleteUser,
     pendingUsers,
-    pendingCount,
     isSuperAdmin,
     updateUserDepartmentAndProfile,
   } = useAuth();
   const { addToast, teams, profiles, saveTeams, saveProfiles } = useApp();
   const {
     roles,
+    activeRoles,
+    userDataScope,
+    isScopeRestricted,
     hasPermission,
     canManageTeamsAndProfiles,
     getManagedTeams,
     isTeamManagerFor,
     canManageEmployeeInScope,
+    filterScopedUsers,
+    filterScopedTeams,
+    filterScopedProfiles,
   } = usePermissions();
 
   const canManageGlobalTeamsProfiles = canManageTeamsAndProfiles();
   const managedTeams = getManagedTeams(teams);
-  const hasFullMembersView = isSuperAdmin || canManageGlobalTeamsProfiles || hasPermission('pm.members', 'view');
+  const scopedTeams = isScopeRestricted ? filterScopedTeams(teams) : teams;
+  const activeScopedTeams = scopedTeams.filter((t) => t.isActive !== false);
+  const scopedProfiles = isScopeRestricted ? filterScopedProfiles(profiles) : profiles;
+  const activeScopedProfiles = scopedProfiles.filter((p) => p.isActive !== false);
+
+  const actorContext = currentUser
+    ? {
+        id: currentUser.uid,
+        uid: currentUser.uid,
+        userId: currentUser.userId,
+        email: currentUser.email,
+        name: currentUser.name,
+        role: currentUser.role,
+      }
+    : undefined;
+
+  const getRoleLabel = (roleId?: string) => {
+    if (!roleId) return 'Team Member';
+    const found = roles.find((r) => r.id === roleId);
+    return found?.name || roleId.replace(/_/g, ' ');
+  };
 
   // Primary navigation: 'members' vs 'approvals'
   const [primaryTab, setPrimaryTab] = useState<'members' | 'approvals'>('members');
@@ -139,15 +165,15 @@ export const UserManagement: React.FC = () => {
   const [isCustomDept, setIsCustomDept] = useState<boolean>(false);
   const [isSavingQuickDept, setIsSavingQuickDept] = useState<boolean>(false);
 
-  // Pending role & module assignment mapping
+  // Pending role, module, team & profile assignment mapping
   const [pendingApprovalRoles, setPendingApprovalRoles] = useState<Record<string, UserRole>>({});
   const [pendingApprovalModules, setPendingApprovalModules] = useState<
     Record<
       string,
       {
         module: ModuleAssignment;
-        salesDept: 'IT' | 'SMM';
-        salesProfile: 'PR' | 'WR' | 'HW' | 'DR' | 'RR';
+        teamId: string;
+        profileCode: string;
       }
     >
   >({});
@@ -161,12 +187,17 @@ export const UserManagement: React.FC = () => {
   const [formRole, setFormRole] = useState<UserRole>('team_member');
   const [formTeamId, setFormTeamId] = useState<string>('it');
   const [formProfileCode, setFormProfileCode] = useState<ProfileCode>('PR');
-  const [formDepartment, setFormDepartment] = useState<string>('IT Solutions & Product Delivery (PR)');
+  const [formAssignedTeams, setFormAssignedTeams] = useState<string[]>([]);
+  const [formAssignedProfiles, setFormAssignedProfiles] = useState<string[]>([]);
+  const [formDepartment, setFormDepartment] = useState<string>('');
   const [formModuleAssignment, setFormModuleAssignment] = useState<ModuleAssignment>('both');
-  const [formSalesDepartment, setFormSalesDepartment] = useState<string>('IT');
-  const [formSalesProfileCode, setFormSalesProfileCode] = useState<string>('PR');
+  const [formSalesDepartment, setFormSalesDepartment] = useState<string>('');
+  const [formSalesProfileCode, setFormSalesProfileCode] = useState<string>('');
   const [formStatus, setFormStatus] = useState<UserStatus>('active');
   const [formAvatarUrl, setFormAvatarUrl] = useState<string>(PRESET_AVATARS[0]);
+  const [formLeaderboardVisibilityMode, setFormLeaderboardVisibilityMode] =
+    useState<TeamVisibilityMode>('own_only');
+  const [formVisibleLeaderboardTeams, setFormVisibleLeaderboardTeams] = useState<string[]>([]);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
 
   const handleAvatarFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -197,12 +228,10 @@ export const UserManagement: React.FC = () => {
 
   const [viewCredentialsUser, setViewCredentialsUser] = useState<UserProfile | null>(null);
 
-  // Scope-filtered base user list (Admins/Super Admins see all; Team Managers see employees in their managed teams)
-  const scopedUsers = allUsers.filter((u) => {
-    if (hasFullMembersView) return true;
-    if (managedTeams.length > 0) return isTeamManagerFor(u, teams);
-    return u.uid === currentUser?.uid;
-  });
+  // Scope-filtered base user list enforced via PermissionService
+  const scopedUsers = filterScopedUsers(allUsers);
+  const scopedPendingUsers = filterScopedUsers(pendingUsers);
+  const scopedPendingCount = scopedPendingUsers.length;
 
   // Filtered members for directory table
   const filteredUsers = scopedUsers
@@ -325,7 +354,7 @@ export const UserManagement: React.FC = () => {
   };
 
   const handleSaveTeamMemberAssignments = async () => {
-    if (!assignTeamMembersTarget || !currentUser) return;
+    if (!assignTeamMembersTarget || !currentUser || !actorContext) return;
     const canAssign = canManageGlobalTeamsProfiles || isTeamManagerFor(assignTeamMembersTarget, teams);
     if (!canAssign) {
       addToast('error', 'Forbidden', 'You can only assign members to teams you manage.');
@@ -334,11 +363,6 @@ export const UserManagement: React.FC = () => {
 
     setIsSavingConfig(true);
     try {
-      const actor = {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      };
       const defaultProf = profiles.find((p) => p.teamId.toLowerCase() === assignTeamMembersTarget.id.toLowerCase() && p.isActive);
       const selectedSet = new Set(selectedTeamMemberUids);
 
@@ -346,19 +370,23 @@ export const UserManagement: React.FC = () => {
         const isSelected = selectedSet.has(u.uid);
         const currentlyInTeam = resolveUserTeamId(u, teams).toLowerCase() === assignTeamMembersTarget.id.toLowerCase();
         if (isSelected && !currentlyInTeam) {
-          const teamCode = assignTeamMembersTarget.code === 'IT' ? 'IT' : assignTeamMembersTarget.code === 'SMM' ? 'SMM' : assignTeamMembersTarget.code;
+          const teamCode = assignTeamMembersTarget.code;
+          const nextAssignedTeams = Array.from(
+            new Set([...(u.assignedTeams || []), assignTeamMembersTarget.id])
+          );
           await DataService.saveUser(
             {
               ...u,
               team: teamCode,
               teamId: assignTeamMembersTarget.id,
               department: assignTeamMembersTarget.name,
-              profileCode: defaultProf?.code || u.profileCode || 'PR',
+              profileCode: defaultProf?.code || u.profileCode || '',
+              assignedTeams: nextAssignedTeams,
               managerId: assignTeamMembersTarget.managerId || u.managerId,
               managerName: assignTeamMembersTarget.managerName || u.managerName,
               updatedAt: new Date().toISOString(),
             },
-            actor
+            actorContext
           );
         }
       }
@@ -469,20 +497,18 @@ export const UserManagement: React.FC = () => {
   };
 
   const handleSaveProfileMemberAssignments = async () => {
-    if (!assignProfileMembersTarget || !currentUser) return;
+    if (!assignProfileMembersTarget || !currentUser || !actorContext) return;
     const linkedTeam = teams.find((t) => t.id.toLowerCase() === assignProfileMembersTarget.teamId.toLowerCase());
     setIsSavingConfig(true);
     try {
-      const actor = {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      };
       const selectedSet = new Set(selectedProfileMemberUids);
       for (const u of allUsers) {
         const isSelected = selectedSet.has(u.uid);
         const currentlyHasProf = (u.profileCode || '').toUpperCase() === assignProfileMembersTarget.code.toUpperCase();
         if (isSelected && !currentlyHasProf) {
+          const nextAssignedProfiles = Array.from(
+            new Set([...(u.assignedProfiles || []), assignProfileMembersTarget.code])
+          );
           await DataService.saveUser(
             {
               ...u,
@@ -490,9 +516,10 @@ export const UserManagement: React.FC = () => {
               teamId: linkedTeam?.id || u.teamId,
               team: linkedTeam?.code || u.team,
               department: assignProfileMembersTarget.fullName || linkedTeam?.name || u.department,
+              assignedProfiles: nextAssignedProfiles,
               updatedAt: new Date().toISOString(),
             },
-            actor
+            actorContext
           );
         }
       }
@@ -507,22 +534,28 @@ export const UserManagement: React.FC = () => {
   };
 
   const openQuickDeptModal = (user: UserProfile) => {
-    const teamId = resolveUserTeamId(user, teams);
+    const teamId = resolveUserTeamId(user, teams) || activeScopedTeams[0]?.id || '';
     const code: ProfileCode =
       user.profileCode ||
-      profiles.find((p) => p.teamId.toLowerCase() === teamId.toLowerCase())?.code ||
-      'PR';
+      activeScopedProfiles.find((p) => p.teamId.toLowerCase() === teamId.toLowerCase())?.code ||
+      activeScopedProfiles[0]?.code ||
+      '';
+    const matchedProf = profiles.find((p) => p.code.toUpperCase() === code.toUpperCase());
+    const matchedTeam = teams.find((t) => t.id.toLowerCase() === teamId.toLowerCase());
     setQuickDeptUser(user);
     setQuickDeptTeamId(teamId);
     setQuickDeptProfileCode(code);
-    setQuickDepartment(user.department || getDefaultDepartmentForProfile(code));
+    setQuickDepartment(
+      user.department || matchedProf?.fullName || matchedTeam?.name || getDefaultDepartmentForProfile(code)
+    );
     setQuickModuleAssignment(user.moduleAssignment || 'both');
-    setIsCustomDept(false);
+    const presets = PROFILE_DEPARTMENT_PRESETS[code] || [];
+    setIsCustomDept(presets.length === 0);
   };
 
   const handleQuickSaveDept = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!quickDeptUser || !currentUser) return;
+    if (!quickDeptUser || !currentUser || !actorContext) return;
     if (!quickDepartment.trim()) {
       addToast('error', 'Department Required', 'Please choose or type a department.');
       return;
@@ -540,17 +573,15 @@ export const UserManagement: React.FC = () => {
         department: quickDepartment.trim(),
         team: resolvedTeamCode,
         teamId: resolvedTeamId,
+        assignedTeams: resolvedTeamId ? [resolvedTeamId] : quickDeptUser.assignedTeams,
+        assignedProfiles: quickDeptProfileCode ? [quickDeptProfileCode] : quickDeptUser.assignedProfiles,
         managerId: selectedTeamObj?.managerId || quickDeptUser.managerId,
         managerName: selectedTeamObj?.managerName || quickDeptUser.managerName,
         moduleAssignment: quickModuleAssignment,
         updatedAt: new Date().toISOString(),
       };
 
-      await DataService.saveUser(updatedProfile, {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      });
+      await DataService.saveUser(updatedProfile, actorContext);
 
       if (quickModuleAssignment === 'both' || quickModuleAssignment === 'sales') {
         await SalesDataService.syncUserToSales({
@@ -562,7 +593,7 @@ export const UserManagement: React.FC = () => {
       addToast(
         'success',
         'Team & Profile Updated',
-        `${quickDeptUser.name} is now assigned to ${selectedTeamObj?.name || resolvedTeamCode} • ${quickDeptProfileCode} profile.`
+        `${quickDeptUser.name} is now assigned to ${selectedTeamObj?.name || resolvedTeamCode}${quickDeptProfileCode ? ` • ${quickDeptProfileCode} profile` : ''}.`
       );
       setQuickDeptUser(null);
       await refreshUsers();
@@ -575,31 +606,30 @@ export const UserManagement: React.FC = () => {
   };
 
   const handleInlineModuleChange = async (user: UserProfile, newMod: ModuleAssignment) => {
-    if (!currentUser) return;
+    if (!currentUser || !actorContext) return;
+    if (!canManageEmployeeInScope(user, teams, 'edit')) {
+      addToast('error', '403 Forbidden', 'You do not have permission to update this member.');
+      return;
+    }
     try {
-      const code: ProfileCode =
-        user.profileCode ||
-        (user.team === 'IT' || user.department?.toLowerCase().includes('it') ? 'PR' : 'RR');
-      const dept = user.department || getDefaultDepartmentForProfile(code);
-
-      const res = await updateUserDepartmentAndProfile(user.uid, code, dept, newMod);
-      if (res && res.success) {
-        if (newMod === 'both' || newMod === 'sales') {
-          const isIT = ['PR', 'WR', 'HW'].includes(code);
-          const salesDept: 'IT' | 'SMM' = isIT ? 'IT' : 'SMM';
-          const salesProf = code as 'PR' | 'WR' | 'HW' | 'DR' | 'RR';
-          await SalesDataService.syncUserToSales({
-            ...user,
-            moduleAssignment: newMod,
-            salesDepartment: salesDept,
-            salesProfileCode: salesProf,
-          });
-        }
-        addToast('success', 'Access Scope Updated', `${user.name} access updated to ${newMod.toUpperCase()}.`);
-        await refreshUsers();
-      } else {
-        addToast('error', 'Update Failed', res?.message || 'Could not update module.');
+      const resolvedTeamObj = teams.find(
+        (t) => t.id.toLowerCase() === resolveUserTeamId(user, teams).toLowerCase()
+      );
+      const updated: UserProfile = {
+        ...user,
+        moduleAssignment: newMod,
+        updatedAt: new Date().toISOString(),
+      };
+      await DataService.saveUser(updated, actorContext);
+      if (newMod === 'both' || newMod === 'sales') {
+        await SalesDataService.syncUserToSales({
+          ...updated,
+          salesDepartment: user.salesDepartment || resolvedTeamObj?.code || resolveUserTeam(user, teams),
+          salesProfileCode: user.salesProfileCode || user.profileCode,
+        });
       }
+      addToast('success', 'Access Scope Updated', `${user.name} access updated to ${newMod.toUpperCase()}.`);
+      await refreshUsers();
     } catch (err: any) {
       console.error(err);
       addToast('error', 'Error', err?.message || 'Could not update module.');
@@ -610,22 +640,43 @@ export const UserManagement: React.FC = () => {
     user: UserProfile,
     role: UserRole = 'team_member',
     moduleAssignment: ModuleAssignment = 'both',
-    salesDept: 'IT' | 'SMM' = 'IT',
-    salesProfile: 'PR' | 'WR' | 'HW' | 'DR' | 'RR' = 'PR'
+    teamIdOverride?: string,
+    profileCodeOverride?: string
   ) => {
     setApprovingUserId(user.uid);
     try {
       // Only Super Admin can assign a custom or elevated role; defaults to team_member for all others
       const effectiveRole: UserRole = isSuperAdmin ? role : 'team_member';
-      const res = await approveUser(user.uid, effectiveRole, moduleAssignment);
+      const resolvedTeamId =
+        teamIdOverride || resolveUserTeamId(user, teams) || activeScopedTeams[0]?.id || '';
+      const matchedTeam = teams.find((t) => t.id.toLowerCase() === resolvedTeamId.toLowerCase());
+      const resolvedProfCode =
+        profileCodeOverride ||
+        user.profileCode ||
+        profiles.find((p) => p.teamId.toLowerCase() === resolvedTeamId.toLowerCase() && p.isActive)?.code ||
+        '';
+      const matchedProf = profiles.find((p) => p.code.toUpperCase() === resolvedProfCode.toUpperCase());
+
+      const res = await approveUser(user.uid, effectiveRole, {
+        profileCode: resolvedProfCode || undefined,
+        moduleAssignment,
+        teamId: matchedTeam?.id || resolvedTeamId,
+        team: matchedTeam?.code || user.team,
+        department: matchedProf?.fullName || matchedTeam?.name || user.department,
+        assignedTeams: matchedTeam?.id ? [matchedTeam.id] : user.assignedTeams,
+        assignedProfiles: resolvedProfCode ? [resolvedProfCode] : user.assignedProfiles,
+      });
       if (res.success) {
         if (moduleAssignment === 'both' || moduleAssignment === 'sales') {
           await SalesDataService.syncUserToSales({
             ...user,
+            teamId: matchedTeam?.id || resolvedTeamId,
+            team: matchedTeam?.code || user.team,
+            profileCode: resolvedProfCode,
             moduleAssignment,
             status: 'active',
-            salesDepartment: salesDept,
-            salesProfileCode: salesProfile,
+            salesDepartment: matchedTeam?.code || user.salesDepartment || user.team,
+            salesProfileCode: resolvedProfCode || user.salesProfileCode,
           });
         }
         addToast('success', 'Member Approved', `${user.name} has been approved and granted access.`);
@@ -664,18 +715,26 @@ export const UserManagement: React.FC = () => {
     setFormUserId('');
     setFormEmail('');
     setFormPassword('');
-    setFormRole('team_member');
-    const defaultTeam = managedTeams[0] || teams.find((t) => t.isActive) || teams[0];
-    const defaultTeamId = defaultTeam?.id || 'it';
-    const defaultProf = profiles.find((p) => p.teamId.toLowerCase() === defaultTeamId.toLowerCase() && p.isActive)?.code || 'PR';
+    const defaultRole = activeRoles.find((r) => r.id === 'team_member')?.id || activeRoles[0]?.id || 'team_member';
+    setFormRole(defaultRole);
+    const defaultTeam = activeScopedTeams[0] || managedTeams[0] || teams.find((t) => t.isActive) || teams[0];
+    const defaultTeamId = defaultTeam?.id || '';
+    const defaultProf =
+      activeScopedProfiles.find((p) => p.teamId.toLowerCase() === defaultTeamId.toLowerCase())?.code ||
+      activeScopedProfiles[0]?.code ||
+      '';
     setFormTeamId(defaultTeamId);
     setFormProfileCode(defaultProf);
+    setFormAssignedTeams(defaultTeamId ? [defaultTeamId] : []);
+    setFormAssignedProfiles(defaultProf ? [defaultProf] : []);
     setFormDepartment(defaultTeam?.name || getDefaultDepartmentForProfile(defaultProf));
     setFormModuleAssignment('both');
-    setFormSalesDepartment(defaultTeam?.code || 'IT');
+    setFormSalesDepartment(defaultTeam?.code || '');
     setFormSalesProfileCode(defaultProf);
     setFormStatus('active');
     setFormAvatarUrl(PRESET_AVATARS[0]);
+    setFormLeaderboardVisibilityMode('own_only');
+    setFormVisibleLeaderboardTeams([]);
     setIsAddUserOpen(true);
   };
 
@@ -687,14 +746,31 @@ export const UserManagement: React.FC = () => {
     setFormPassword(user.password || '');
     setFormRole(user.role);
     const resolvedTeamId = resolveUserTeamId(user, teams);
+    const resolvedProfCode = user.profileCode || '';
     setFormTeamId(resolvedTeamId);
-    setFormProfileCode(user.profileCode || 'PR');
-    setFormDepartment(user.department || getDefaultDepartmentForProfile(user.profileCode || 'PR'));
+    setFormProfileCode(resolvedProfCode);
+    setFormAssignedTeams(
+      user.assignedTeams && user.assignedTeams.length > 0
+        ? user.assignedTeams
+        : resolvedTeamId
+        ? [resolvedTeamId]
+        : []
+    );
+    setFormAssignedProfiles(
+      user.assignedProfiles && user.assignedProfiles.length > 0
+        ? user.assignedProfiles
+        : resolvedProfCode
+        ? [resolvedProfCode]
+        : []
+    );
+    setFormDepartment(user.department || getDefaultDepartmentForProfile(resolvedProfCode));
     setFormModuleAssignment(user.moduleAssignment || 'both');
     setFormSalesDepartment(user.salesDepartment || resolveUserTeam(user, teams));
-    setFormSalesProfileCode(user.salesProfileCode || user.profileCode || 'PR');
+    setFormSalesProfileCode(user.salesProfileCode || resolvedProfCode);
     setFormStatus(user.status || 'active');
     setFormAvatarUrl(user.avatarUrl || PRESET_AVATARS[0]);
+    setFormLeaderboardVisibilityMode(user.leaderboardVisibilityMode || 'own_only');
+    setFormVisibleLeaderboardTeams(user.visibleLeaderboardTeams || []);
     setIsAddUserOpen(true);
   };
 
@@ -714,6 +790,19 @@ export const UserManagement: React.FC = () => {
       ? formRole
       : (editingUser ? editingUser.role : 'team_member');
 
+    const finalAssignedTeams =
+      formAssignedTeams.length > 0
+        ? Array.from(new Set(formAssignedTeams))
+        : resolvedTeamId
+        ? [resolvedTeamId]
+        : [];
+    const finalAssignedProfiles =
+      formAssignedProfiles.length > 0
+        ? Array.from(new Set(formAssignedProfiles))
+        : formProfileCode
+        ? [formProfileCode]
+        : [];
+
     const updatedUser: UserProfile = {
       uid: editingUser ? editingUser.uid : `user_${Date.now()}`,
       userId: formUserId.trim().toLowerCase(),
@@ -726,25 +815,29 @@ export const UserManagement: React.FC = () => {
       department: formDepartment.trim() || selectedTeamObj?.name || getDefaultDepartmentForProfile(formProfileCode),
       team: resolvedTeamCode,
       teamId: resolvedTeamId,
+      assignedTeams: finalAssignedTeams,
+      assignedProfiles: finalAssignedProfiles,
       managerId: selectedTeamObj?.managerId || editingUser?.managerId,
       managerName: selectedTeamObj?.managerName || editingUser?.managerName,
       moduleAssignment: formModuleAssignment,
       salesDepartment: formSalesDepartment || resolvedTeamCode,
       salesProfileCode: formSalesProfileCode || formProfileCode,
       avatarUrl: formAvatarUrl,
+      leaderboardVisibilityMode: isSuperAdmin
+        ? formLeaderboardVisibilityMode
+        : editingUser?.leaderboardVisibilityMode,
+      visibleLeaderboardTeams: isSuperAdmin
+        ? formLeaderboardVisibilityMode === 'custom'
+          ? Array.from(new Set(formVisibleLeaderboardTeams))
+          : []
+        : editingUser?.visibleLeaderboardTeams,
       joiningDate: editingUser?.joiningDate || new Date().toISOString().split('T')[0],
       createdAt: editingUser?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
-    const actor = {
-      id: currentUser?.uid || 'admin',
-      name: currentUser?.name || 'Administrator',
-      role: currentUser?.role || 'admin',
-    };
-
     try {
-      await DataService.saveUser(updatedUser, actor);
+      await DataService.saveUser(updatedUser, actorContext);
       if (formModuleAssignment === 'both' || formModuleAssignment === 'sales') {
         await SalesDataService.syncUserToSales({
           ...updatedUser,
@@ -767,14 +860,9 @@ export const UserManagement: React.FC = () => {
 
   const handleResetPassword = async () => {
     if (!resetPasswordUser || !newPassword.trim()) return;
-    const actor = {
-      id: currentUser?.uid || 'admin',
-      name: currentUser?.name || 'Administrator',
-      role: currentUser?.role || 'admin',
-    };
     try {
       const updated = { ...resetPasswordUser, password: newPassword.trim() };
-      await DataService.saveUser(updated, actor);
+      await DataService.saveUser(updated, actorContext);
       addToast('success', 'Password Updated', `Password for ${resetPasswordUser.name} has been updated.`);
       setResetPasswordUser(null);
       await refreshUsers();
@@ -786,14 +874,9 @@ export const UserManagement: React.FC = () => {
 
   const handleToggleStatus = async (user: UserProfile) => {
     const nextStatus: UserStatus = user.status === 'active' ? 'disabled' : 'active';
-    const actor = {
-      id: currentUser?.uid || 'admin',
-      name: currentUser?.name || 'Administrator',
-      role: currentUser?.role || 'admin',
-    };
     try {
       const updated = { ...user, status: nextStatus };
-      await DataService.saveUser(updated, actor);
+      await DataService.saveUser(updated, actorContext);
       addToast('info', 'Status Changed', `${user.name} is now ${nextStatus}.`);
       await refreshUsers();
     } catch (err: any) {
@@ -836,11 +919,21 @@ export const UserManagement: React.FC = () => {
             </h1>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              {allUsers.length} Total Users
+              {scopedUsers.length} Visible User{scopedUsers.length === 1 ? '' : 's'}
             </span>
+            {isScopeRestricted && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                <Lock className="w-3 h-3" />
+                {userDataScope.scopeType === 'team'
+                  ? 'Team-Scoped View'
+                  : userDataScope.scopeType === 'profile'
+                  ? 'Profile-Scoped View'
+                  : 'Team & Profile Scoped'}
+              </span>
+            )}
           </div>
           <p className="text-xs sm:text-sm text-[#666666] mt-1.5">
-            Manage member profile specializations (PR, WR, HW, RR, DR), system access roles, and pending registration approvals
+            Manage member profile specializations, system access roles, team assignments, and pending registration approvals
           </p>
         </div>
 
@@ -858,7 +951,7 @@ export const UserManagement: React.FC = () => {
       </div>
 
       {/* Immediate Attention Callout Banner if Pending Registrations Exist */}
-      {pendingCount > 0 && primaryTab !== 'approvals' && (
+      {scopedPendingCount > 0 && primaryTab !== 'approvals' && hasPermission('pm.members', 'approve') && (
         <div className="bg-amber-50 border border-amber-300/80 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs animate-in fade-in">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-amber-100 text-amber-800 rounded-xl border border-amber-300">
@@ -866,7 +959,7 @@ export const UserManagement: React.FC = () => {
             </div>
             <div>
               <h4 className="text-sm font-black text-amber-900">
-                {pendingCount} Registration Request{pendingCount === 1 ? '' : 's'} Awaiting Review
+                {scopedPendingCount} Registration Request{scopedPendingCount === 1 ? '' : 's'} Awaiting Review
               </h4>
               <p className="text-xs text-amber-800/90 font-medium">
                 New team members have registered and are waiting for role approval and department assignments.
@@ -877,7 +970,7 @@ export const UserManagement: React.FC = () => {
             onClick={() => setPrimaryTab('approvals')}
             className="px-4 py-2 rounded-xl text-xs font-black bg-amber-500 hover:bg-amber-600 text-slate-950 flex items-center gap-1.5 self-start sm:self-auto cursor-pointer shadow-xs transition-colors"
           >
-            <span>Review Pending Approvals ({pendingCount})</span>
+            <span>Review Pending Approvals ({scopedPendingCount})</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -897,30 +990,32 @@ export const UserManagement: React.FC = () => {
             <Users className="w-4 h-4" />
             <span>Team Members</span>
             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#101010]/10">
-              {allUsers.filter((u) => u.status !== 'pending_approval').length}
+              {scopedUsers.filter((u) => u.status !== 'pending_approval').length}
             </span>
           </button>
 
-          <button
-            onClick={() => setPrimaryTab('approvals')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer relative ${
-              primaryTab === 'approvals'
-                ? 'bg-amber-500 text-slate-950 shadow-sm'
-                : 'bg-white text-[#666666] hover:text-[#101010] hover:bg-amber-50/50 border border-[#e2ebd9]'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            <span>Approvals</span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                pendingCount > 0
-                  ? 'bg-amber-600 text-white animate-pulse'
-                  : 'bg-slate-200 text-slate-700'
+          {hasPermission('pm.members', 'approve') && (
+            <button
+              onClick={() => setPrimaryTab('approvals')}
+              className={`px-4 py-2.5 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer relative ${
+                primaryTab === 'approvals'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'bg-white text-[#666666] hover:text-[#101010] hover:bg-amber-50/50 border border-[#e2ebd9]'
               }`}
             >
-              {pendingCount}
-            </span>
-          </button>
+              <Clock className="w-4 h-4" />
+              <span>Approvals</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                  scopedPendingCount > 0
+                    ? 'bg-amber-600 text-white animate-pulse'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {scopedPendingCount}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* View Toggle if on Members Tab */}
@@ -936,7 +1031,7 @@ export const UserManagement: React.FC = () => {
               }`}
             >
               <Layers className="w-3.5 h-3.5 text-[#598327]" />
-              <span>Profiles ({profiles.length})</span>
+              <span>Profiles ({scopedProfiles.length})</span>
             </button>
             <button
               onClick={() => setMembersView('teams_management')}
@@ -947,7 +1042,7 @@ export const UserManagement: React.FC = () => {
               }`}
             >
               <Building2 className="w-3.5 h-3.5 text-[#598327]" />
-              <span>Teams ({teams.length})</span>
+              <span>Teams ({scopedTeams.length})</span>
             </button>
             <button
               onClick={() => setMembersView('directory')}
@@ -1014,7 +1109,7 @@ export const UserManagement: React.FC = () => {
                 >
                   All Profiles ({scopedUsers.length})
                 </button>
-                {profiles.map((profDef) => {
+                {scopedProfiles.map((profDef) => {
                   const code = profDef.code;
                   const count = scopedUsers.filter(
                     (u) => (u.profileCode || '').toUpperCase() === code.toUpperCase()
@@ -1049,7 +1144,7 @@ export const UserManagement: React.FC = () => {
 
               {/* Profile Groups */}
               <div className="space-y-6">
-                {profiles
+                {scopedProfiles
                   .filter((p) => selectedProfileFilter === 'ALL' || selectedProfileFilter.toUpperCase() === p.code.toUpperCase())
                   .map((profDef) => {
                     const code = profDef.code;
@@ -1057,7 +1152,7 @@ export const UserManagement: React.FC = () => {
                     const linkedTeam = teams.find((t) => t.id.toLowerCase() === profDef.teamId.toLowerCase());
                     const isSMM = profDef.teamId.toLowerCase() === 'smm';
                     const members = scopedUsers.filter(
-                      (u) => (u.profileCode || (resolveUserTeamId(u, teams) === 'it' ? 'PR' : 'RR')).toUpperCase() === code.toUpperCase()
+                      (u) => (u.profileCode || '').toUpperCase() === code.toUpperCase()
                     );
 
                     return (
@@ -1159,21 +1254,24 @@ export const UserManagement: React.FC = () => {
                                     className="w-10 h-10 rounded-2xl object-cover ring-1 ring-[#e2ebd9]"
                                   />
                                   <div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
                                       <h5 className="text-sm font-black text-[#101010]">{u.name}</h5>
                                       <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#f0f4ec] text-[#436320] font-bold">
                                         {u.userId}
                                       </span>
-                                      {u.role === 'super_admin' && (
-                                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                                          Super Admin
-                                        </span>
-                                      )}
-                                      {u.role === 'admin' && (
-                                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-blue-50 text-blue-800 border border-blue-200">
-                                          Admin
-                                        </span>
-                                      )}
+                                      <span
+                                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                                          u.role === 'super_admin'
+                                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                            : u.role === 'admin'
+                                            ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                            : u.role === 'viewer'
+                                            ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                            : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        }`}
+                                      >
+                                        {getRoleLabel(u.role)}
+                                      </span>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-3 text-xs text-[#666666] mt-1">
                                       <span className="text-[#333333] font-medium">{u.email}</span>
@@ -1264,10 +1362,8 @@ export const UserManagement: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {teams
-                  .filter((t) => hasFullMembersView || isTeamManagerFor(t, teams))
-                  .map((team) => {
-                    const teamMembers = allUsers.filter(
+                {scopedTeams.map((team) => {
+                    const teamMembers = scopedUsers.filter(
                       (u) => resolveUserTeamId(u, teams).toLowerCase() === team.id.toLowerCase()
                     );
                     const linkedProfiles = profiles.filter(
@@ -1408,8 +1504,8 @@ export const UserManagement: React.FC = () => {
                     onChange={(e) => setSelectedTeamFilter(e.target.value)}
                     className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-[#101010] cursor-pointer"
                   >
-                    <option value="ALL">All Teams</option>
-                    {teams.map((t) => (
+                    <option value="ALL">All Scoped Teams</option>
+                    {scopedTeams.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name} ({t.code})
                       </option>
@@ -1504,26 +1600,92 @@ export const UserManagement: React.FC = () => {
                             </div>
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
-                            {user.role === 'super_admin' && (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-300">
-                                <Shield className="w-3 h-3 text-amber-600" /> Super Admin
-                              </span>
-                            )}
-                            {user.role === 'admin' && (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
-                                <Shield className="w-3 h-3 text-blue-600" /> Admin
-                              </span>
-                            )}
-                            {user.role === 'team_member' && (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                <User className="w-3 h-3 text-emerald-600" /> Team Member
-                              </span>
-                            )}
-                            {user.role === 'viewer' && (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-50 text-purple-800 border border-purple-200">
-                                <Eye className="w-3 h-3 text-purple-600" /> Viewer (Read-Only)
-                              </span>
-                            )}
+                            {(() => {
+                              const roleDef = roles.find((r) => r.id === user.role);
+                              const isInactive = roleDef && roleDef.status !== 'active';
+                              const roleColor =
+                                user.role === 'super_admin'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                  : user.role === 'admin'
+                                  ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                  : user.role === 'viewer'
+                                  ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                  : user.role === 'team_member'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-[#f0f4ec] text-[#436320] border-[#d6e3cd]';
+                              return (
+                                <div className="space-y-1">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${roleColor}`}
+                                  >
+                                    {user.role === 'viewer' ? (
+                                      <Eye className="w-3 h-3" />
+                                    ) : user.role === 'super_admin' || user.role === 'admin' ? (
+                                      <Shield className="w-3 h-3" />
+                                    ) : (
+                                      <User className="w-3 h-3" />
+                                    )}
+                                    {getRoleLabel(user.role)}
+                                    {isInactive && ' (Inactive)'}
+                                  </span>
+                                  {((user.assignedTeams && user.assignedTeams.length > 0) ||
+                                    (user.assignedProfiles && user.assignedProfiles.length > 0)) && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {user.assignedTeams && user.assignedTeams.length > 0 && (
+                                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 font-semibold">
+                                          Teams: {user.assignedTeams.join(', ')}
+                                        </span>
+                                      )}
+                                      {user.assignedProfiles && user.assignedProfiles.length > 0 && (
+                                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 font-semibold">
+                                          Profiles: {user.assignedProfiles.join(', ')}
+                                        </span>
+                                      )}
+                                      {user.role !== 'super_admin' && (
+                                        <span
+                                          className={`text-[9px] px-1.5 py-0.2 rounded font-bold ${
+                                            user.leaderboardVisibilityMode === 'all'
+                                              ? 'bg-amber-100 text-amber-900'
+                                              : user.leaderboardVisibilityMode === 'custom'
+                                              ? 'bg-purple-100 text-purple-900'
+                                              : 'bg-emerald-50 text-emerald-700'
+                                          }`}
+                                        >
+                                          Leaderboard:{' '}
+                                          {user.leaderboardVisibilityMode === 'all'
+                                            ? 'All Teams'
+                                            : user.leaderboardVisibilityMode === 'custom'
+                                            ? (user.visibleLeaderboardTeams || []).map((t) => t.toUpperCase()).join(', ') || 'Custom'
+                                            : 'Own Team Only'}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  {(!user.assignedTeams || user.assignedTeams.length === 0) &&
+                                    (!user.assignedProfiles || user.assignedProfiles.length === 0) &&
+                                    user.role !== 'super_admin' && (
+                                      <div>
+                                        <span
+                                          className={`text-[9px] px-1.5 py-0.2 rounded font-bold ${
+                                            user.leaderboardVisibilityMode === 'all'
+                                              ? 'bg-amber-100 text-amber-900'
+                                              : user.leaderboardVisibilityMode === 'custom'
+                                              ? 'bg-purple-100 text-purple-900'
+                                              : 'bg-emerald-50 text-emerald-700'
+                                          }`}
+                                        >
+                                          Leaderboard:{' '}
+                                          {user.leaderboardVisibilityMode === 'all'
+                                            ? 'All Teams'
+                                            : user.leaderboardVisibilityMode === 'custom'
+                                            ? (user.visibleLeaderboardTeams || []).map((t) => t.toUpperCase()).join(', ') || 'Custom'
+                                            : 'Own Team Only'}
+                                        </span>
+                                      </div>
+                                    )}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
                             <div className="space-y-1">
@@ -1542,28 +1704,30 @@ export const UserManagement: React.FC = () => {
                                   ? '💻 PM'
                                   : '💼 Sales'}
                               </span>
-                              <div className="flex items-center gap-1">
-                                {(
-                                  [
-                                    { id: 'pm', label: 'PM' },
-                                    { id: 'sales', label: 'Sales' },
-                                    { id: 'both', label: 'Both' },
-                                  ] as const
-                                ).map((m) => (
-                                  <button
-                                    key={m.id}
-                                    onClick={() => handleInlineModuleChange(user, m.id)}
-                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-all cursor-pointer ${
-                                      (user.moduleAssignment || 'both') === m.id
-                                        ? 'bg-[#8cc540] text-[#101010] font-black'
-                                        : 'bg-[#f8faf6] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
-                                    }`}
-                                    title={`Switch to ${m.label}`}
-                                  >
-                                    {m.label}
-                                  </button>
-                                ))}
-                              </div>
+                              {canManageEmployeeInScope(user, teams, 'edit') && (
+                                <div className="flex items-center gap-1">
+                                  {(
+                                    [
+                                      { id: 'pm', label: 'PM' },
+                                      { id: 'sales', label: 'Sales' },
+                                      { id: 'both', label: 'Both' },
+                                    ] as const
+                                  ).map((m) => (
+                                    <button
+                                      key={m.id}
+                                      onClick={() => handleInlineModuleChange(user, m.id)}
+                                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition-all cursor-pointer ${
+                                        (user.moduleAssignment || 'both') === m.id
+                                          ? 'bg-[#8cc540] text-[#101010] font-black'
+                                          : 'bg-[#f8faf6] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
+                                      }`}
+                                      title={`Switch to ${m.label}`}
+                                    >
+                                      {m.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
@@ -1592,19 +1756,15 @@ export const UserManagement: React.FC = () => {
                             <div className="flex items-center gap-2">
                               <div>
                                 <span className="font-semibold text-[#101010] block text-xs">
-                                  {user.department || 'IT Team'}
+                                  {resolveUserTeam(user, teams) || user.department || 'Unassigned'}
                                 </span>
-                                <span
-                                  className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase inline-block mt-0.5 ${
-                                    ['PR', 'WR', 'HW'].includes(user.profileCode || '')
-                                      ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                      : 'bg-purple-50 text-purple-700 border border-purple-200'
-                                  }`}
-                                >
-                                  {user.profileCode || (user.team === 'IT' || user.department?.toLowerCase().includes('it') ? 'PR' : 'RR')} Profile
-                                </span>
+                                {user.profileCode && (
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded font-black uppercase inline-block mt-0.5 bg-blue-50 text-blue-700 border border-blue-200">
+                                    {user.profileCode} Profile
+                                  </span>
+                                )}
                               </div>
-                              {hasPermission('pm.members', 'edit') && (
+                              {canManageEmployeeInScope(user, teams, 'edit') && (
                                 <button
                                   onClick={() => openQuickDeptModal(user)}
                                   className="p-1 px-2 rounded-lg bg-white hover:bg-[#f0f4ec] text-[#555555] hover:text-[#101010] border border-[#e2ebd9] transition-colors cursor-pointer text-[10px] font-bold flex items-center gap-1 shrink-0 shadow-2xs"
@@ -1617,7 +1777,7 @@ export const UserManagement: React.FC = () => {
                             </div>
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap text-[#666666] font-medium">
-                            {user.joiningDate || '2025-01-01'}
+                            {user.joiningDate || '—'}
                           </td>
                           <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
                             {user.status === 'pending_approval' ? (
@@ -1647,7 +1807,7 @@ export const UserManagement: React.FC = () => {
                                 >
                                   <Eye className="w-3.5 h-3.5" />
                                 </button>
-                                {hasPermission('pm.members', 'edit') && (
+                                {canManageEmployeeInScope(user, teams, 'edit') && (
                                   <button
                                     onClick={() => openEditModal(user)}
                                     className="p-1.5 rounded-lg bg-white hover:bg-[#f0f4ec] text-[#666666] hover:text-[#101010] border border-[#e2ebd9] transition-colors cursor-pointer shadow-2xs"
@@ -1656,7 +1816,7 @@ export const UserManagement: React.FC = () => {
                                     <Edit2 className="w-3.5 h-3.5" />
                                   </button>
                                 )}
-                                {hasPermission('pm.members', 'edit') && (
+                                {canManageEmployeeInScope(user, teams, 'edit') && (
                                   <button
                                     onClick={() => {
                                       setResetPasswordUser(user);
@@ -1670,7 +1830,7 @@ export const UserManagement: React.FC = () => {
                                 )}
                                 {user.uid !== currentUser?.uid && (
                                   <>
-                                    {hasPermission('pm.members', 'edit') && (
+                                    {canManageEmployeeInScope(user, teams, 'edit') && (
                                       <button
                                         onClick={() => handleToggleStatus(user)}
                                         className={`p-1.5 rounded-lg border border-[#e2ebd9] transition-colors cursor-pointer shadow-2xs ${
@@ -1688,7 +1848,7 @@ export const UserManagement: React.FC = () => {
                                       </button>
                                     )}
 
-                                    {hasPermission('pm.members', 'delete') && (
+                                    {canManageEmployeeInScope(user, teams, 'delete') && (
                                       <button
                                         onClick={() => setDeletingUser(user)}
                                         className="p-1.5 rounded-lg bg-white hover:bg-rose-50 text-[#888888] hover:text-rose-600 border border-[#e2ebd9] hover:border-rose-200 transition-colors cursor-pointer shadow-2xs"
@@ -1743,24 +1903,35 @@ export const UserManagement: React.FC = () => {
             </div>
 
             <div className="px-4 py-2 rounded-2xl bg-white border border-amber-200 font-bold text-xs text-amber-900 shadow-2xs">
-              {pendingCount} Pending Request{pendingCount === 1 ? '' : 's'}
+              {scopedPendingCount} Pending Request{scopedPendingCount === 1 ? '' : 's'}
             </div>
           </div>
 
           {/* Pending Users Grid */}
-          {pendingUsers.length === 0 ? (
+          {scopedPendingUsers.length === 0 ? (
             <div className="bg-white border border-[#e2ebd9] rounded-3xl p-12 text-center space-y-3 shadow-sm">
               <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mx-auto">
                 <CheckCircle className="w-6 h-6" />
               </div>
               <h4 className="text-base font-black text-[#101010]">All Caught Up!</h4>
               <p className="text-xs text-[#666666] max-w-md mx-auto">
-                There are currently no pending registration requests awaiting administrative approval. All team members have been reviewed.
+                There are currently no pending registration requests awaiting administrative approval.
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {pendingUsers.map((user) => (
+              {scopedPendingUsers.map((user) => {
+                const defaultTeamId = resolveUserTeamId(user, teams) || activeScopedTeams[0]?.id || '';
+                const defaultProfCode =
+                  user.profileCode ||
+                  activeScopedProfiles.find((p) => p.teamId.toLowerCase() === defaultTeamId.toLowerCase())?.code ||
+                  '';
+                const currentPending = pendingApprovalModules[user.uid] || {
+                  module: user.moduleAssignment || 'both',
+                  teamId: defaultTeamId,
+                  profileCode: defaultProfCode,
+                };
+                return (
                 <div
                   key={user.uid}
                   className="bg-white border-2 border-amber-300 rounded-3xl p-5 sm:p-6 shadow-md space-y-5 relative overflow-hidden"
@@ -1782,7 +1953,7 @@ export const UserManagement: React.FC = () => {
                       <p className="text-xs text-[#666666] truncate mt-0.5">{user.email}</p>
                       <div className="flex items-center gap-2 mt-2">
                         <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#f0f4ec] text-[#436320]">
-                          Requested: {user.department || 'IT Team'}
+                          Requested: {user.department || resolveUserTeam(user, teams) || 'Unassigned'}
                         </span>
                         <span className="text-[10px] text-[#888888]">
                           {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : 'Recent'}
@@ -1816,22 +1987,11 @@ export const UserManagement: React.FC = () => {
                           }
                           className="w-full bg-white border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer"
                         >
-                          {roles.length > 0 ? (
-                            roles
-                              .filter((r) => r.status === 'active')
-                              .map((r) => (
-                                <option key={r.id} value={r.id}>
-                                  {r.name} {r.isSystem ? '(System)' : ''}
-                                </option>
-                              ))
-                          ) : (
-                            <>
-                              <option value="team_member">Team Member (Submit & View Own Data)</option>
-                              <option value="admin">Admin (Manage Data & Reports)</option>
-                              <option value="viewer">Viewer (Read-Only Access)</option>
-                              <option value="super_admin">Super Admin (Full Control)</option>
-                            </>
-                          )}
+                          {activeRoles.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name} {r.isSystem ? '(System)' : '(Custom)'}
+                            </option>
+                          ))}
                         </select>
                       ) : (
                         <div className="w-full bg-[#f0f4ec] border border-[#d6e3cd] rounded-xl px-3 py-2 text-xs font-bold text-[#333333] flex items-center justify-between">
@@ -1839,6 +1999,63 @@ export const UserManagement: React.FC = () => {
                           <span className="text-[10px] bg-white border border-[#c3d6b6] px-1.5 py-0.5 rounded text-[#598327]">Standard Role</span>
                         </div>
                       )}
+                    </div>
+
+                    {/* Dynamic Team & Profile Selection */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-black uppercase tracking-wider text-[#666666] mb-1">
+                          Assign Team:
+                        </label>
+                        <select
+                          value={currentPending.teamId}
+                          onChange={(e) => {
+                            const tid = e.target.value;
+                            const firstProf =
+                              activeScopedProfiles.find((p) => p.teamId.toLowerCase() === tid.toLowerCase())?.code || '';
+                            setPendingApprovalModules((prev) => ({
+                              ...prev,
+                              [user.uid]: {
+                                ...currentPending,
+                                teamId: tid,
+                                profileCode: firstProf || currentPending.profileCode,
+                              },
+                            }));
+                          }}
+                          className="w-full bg-white border border-[#e2ebd9] rounded-xl px-2.5 py-1.5 text-xs font-bold text-[#101010] cursor-pointer"
+                        >
+                          {activeScopedTeams.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-black uppercase tracking-wider text-[#666666] mb-1">
+                          Assign Profile:
+                        </label>
+                        <select
+                          value={currentPending.profileCode}
+                          onChange={(e) =>
+                            setPendingApprovalModules((prev) => ({
+                              ...prev,
+                              [user.uid]: {
+                                ...currentPending,
+                                profileCode: e.target.value,
+                              },
+                            }))
+                          }
+                          className="w-full bg-white border border-[#e2ebd9] rounded-xl px-2.5 py-1.5 text-xs font-bold text-[#101010] cursor-pointer"
+                        >
+                          <option value="">— Team Default —</option>
+                          {activeScopedProfiles.map((p) => (
+                            <option key={p.code} value={p.code}>
+                              {p.code} — {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
 
                     {/* Module Assignment */}
@@ -1851,35 +2068,28 @@ export const UserManagement: React.FC = () => {
                           { id: 'both', label: '⚡ Both' },
                           { id: 'pm', label: '💻 PM Only' },
                           { id: 'sales', label: '💼 Sales Only' },
-                        ].map((m) => {
-                          const currentMod =
-                            pendingApprovalModules[user.uid]?.module ||
-                            user.moduleAssignment ||
-                            'both';
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() =>
-                                setPendingApprovalModules((prev) => ({
-                                  ...prev,
-                                  [user.uid]: {
-                                    module: m.id as ModuleAssignment,
-                                    salesDept: prev[user.uid]?.salesDept || 'IT',
-                                    salesProfile: prev[user.uid]?.salesProfile || 'PR',
-                                  },
-                                }))
-                              }
-                              className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer text-center ${
-                                currentMod === m.id
-                                  ? 'bg-[#8cc540] text-[#101010] font-black shadow-2xs'
-                                  : 'bg-white text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
-                              }`}
-                            >
-                              {m.label}
-                            </button>
-                          );
-                        })}
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              setPendingApprovalModules((prev) => ({
+                                ...prev,
+                                [user.uid]: {
+                                  ...currentPending,
+                                  module: m.id as ModuleAssignment,
+                                },
+                              }))
+                            }
+                            className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer text-center ${
+                              currentPending.module === m.id
+                                ? 'bg-[#8cc540] text-[#101010] font-black shadow-2xs'
+                                : 'bg-white text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -1898,17 +2108,12 @@ export const UserManagement: React.FC = () => {
                       disabled={approvingUserId === user.uid}
                       onClick={() => {
                         const assignedRole = pendingApprovalRoles[user.uid] || 'team_member';
-                        const modConfig = pendingApprovalModules[user.uid] || {
-                          module: user.moduleAssignment || 'both',
-                          salesDept: user.salesDepartment || (user.team === 'IT' ? 'IT' : 'SMM'),
-                          salesProfile: (user.salesProfileCode || (user.team === 'IT' ? 'PR' : 'DR')) as any,
-                        };
                         handleApprove(
                           user,
                           assignedRole,
-                          modConfig.module,
-                          modConfig.salesDept,
-                          modConfig.salesProfile
+                          currentPending.module,
+                          currentPending.teamId,
+                          currentPending.profileCode
                         );
                       }}
                       className="px-5 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-1.5 shadow-md shadow-[#8cc540]/25 transition-all cursor-pointer disabled:opacity-50"
@@ -1927,7 +2132,7 @@ export const UserManagement: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              ))}
+              );})}
             </div>
           )}
         </div>
@@ -2086,8 +2291,8 @@ export const UserManagement: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider">
                       Role
@@ -2099,31 +2304,42 @@ export const UserManagement: React.FC = () => {
                     )}
                   </div>
                   {isSuperAdmin ? (
-                    <select
-                      value={formRole}
-                      onChange={(e) => setFormRole(e.target.value as UserRole)}
-                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium cursor-pointer focus:ring-2 focus:ring-[#8cc540]/40"
-                    >
-                      {roles.length > 0 ? (
-                        roles
-                          .filter((r) => r.status === 'active')
-                          .map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.name} {r.isSystem ? '(System)' : ''}
-                            </option>
-                          ))
-                      ) : (
-                        <>
-                          <option value="team_member">Team Member</option>
-                          <option value="admin">Admin</option>
-                          <option value="viewer">Viewer (Read-Only)</option>
-                          <option value="super_admin">Super Admin</option>
-                        </>
-                      )}
-                    </select>
+                    <>
+                      <select
+                        value={formRole}
+                        onChange={(e) => setFormRole(e.target.value as UserRole)}
+                        className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium cursor-pointer focus:ring-2 focus:ring-[#8cc540]/40"
+                      >
+                        {activeRoles.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name} {r.isSystem ? '(System)' : '(Custom)'}
+                            {r.scopeType && r.scopeType !== 'global' ? ` • ${r.scopeType.toUpperCase()}-Scoped` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      {(() => {
+                        const selectedRoleDef = roles.find((r) => r.id === formRole);
+                        if (!selectedRoleDef || !selectedRoleDef.scopeType || selectedRoleDef.scopeType === 'global') {
+                          return null;
+                        }
+                        return (
+                          <div className="mt-2 p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-900 space-y-1">
+                            <p className="font-bold">
+                              Role Scope: {selectedRoleDef.scopeType.toUpperCase()}
+                            </p>
+                            {selectedRoleDef.assignedTeams && selectedRoleDef.assignedTeams.length > 0 && (
+                              <p>Allowed Teams: {selectedRoleDef.assignedTeams.join(', ')}</p>
+                            )}
+                            {selectedRoleDef.assignedProfiles && selectedRoleDef.assignedProfiles.length > 0 && (
+                              <p>Allowed Profiles: {selectedRoleDef.assignedProfiles.join(', ')}</p>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </>
                   ) : (
                     <div className="w-full bg-[#f0f4ec] border border-[#d6e3cd] rounded-xl px-3.5 py-2.5 text-xs text-[#333333] font-semibold flex items-center justify-between">
-                      <span className="capitalize">{roles.find((r) => r.id === formRole)?.name || formRole?.replace(/_/g, ' ') || 'Team Member'}</span>
+                      <span>{getRoleLabel(formRole)}</span>
                       <span className="text-[10px] bg-white border border-[#c3d6b6] px-2 py-0.5 rounded text-[#598327] font-bold">Locked</span>
                     </div>
                   )}
@@ -2131,15 +2347,20 @@ export const UserManagement: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider mb-1">
-                    Team / Division
+                    Primary Team / Division
                   </label>
                   <select
                     value={formTeamId}
                     onChange={(e) => {
                       const nextTeamId = e.target.value;
                       setFormTeamId(nextTeamId);
+                      if (nextTeamId && !formAssignedTeams.includes(nextTeamId)) {
+                        setFormAssignedTeams((prev) => Array.from(new Set([nextTeamId, ...prev])));
+                      }
                       const matchedTeam = teams.find((t) => t.id.toLowerCase() === nextTeamId.toLowerCase());
-                      const teamProf = profiles.find((p) => p.teamId.toLowerCase() === nextTeamId.toLowerCase() && p.isActive);
+                      const teamProf = activeScopedProfiles.find(
+                        (p) => p.teamId.toLowerCase() === nextTeamId.toLowerCase()
+                      );
                       if (teamProf) {
                         setFormProfileCode(teamProf.code);
                       }
@@ -2150,7 +2371,7 @@ export const UserManagement: React.FC = () => {
                     }}
                     className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium cursor-pointer"
                   >
-                    {teams.map((t) => (
+                    {scopedTeams.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name} ({t.code}){!t.isActive ? ' [Inactive]' : ''}
                       </option>
@@ -2160,13 +2381,16 @@ export const UserManagement: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider mb-1">
-                    Profile Code
+                    Primary Profile Code
                   </label>
                   <select
                     value={formProfileCode}
                     onChange={(e) => {
                       const code = e.target.value as ProfileCode;
                       setFormProfileCode(code);
+                      if (code && !formAssignedProfiles.includes(code)) {
+                        setFormAssignedProfiles((prev) => Array.from(new Set([code, ...prev])));
+                      }
                       const profObj = profiles.find((p) => p.code.toUpperCase() === code.toUpperCase());
                       if (profObj) {
                         setFormTeamId(profObj.teamId);
@@ -2177,12 +2401,76 @@ export const UserManagement: React.FC = () => {
                     }}
                     className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium cursor-pointer"
                   >
-                    {profiles.map((p) => (
+                    <option value="">— No Specific Profile —</option>
+                    {scopedProfiles.map((p) => (
                       <option key={p.code} value={p.code}>
                         {p.code} — {p.name} ({p.teamName || p.teamId.toUpperCase()})
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              {/* Multi-Team & Multi-Profile Assignments */}
+              <div className="p-3.5 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-3">
+                <div>
+                  <label className="block text-[11px] font-black text-[#101010] uppercase tracking-wider mb-1.5">
+                    Assigned Teams (Scope Coverage)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeScopedTeams.map((t) => {
+                      const checked = formAssignedTeams.some((id) => id.toLowerCase() === t.id.toLowerCase());
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() =>
+                            setFormAssignedTeams((prev) =>
+                              checked ? prev.filter((id) => id.toLowerCase() !== t.id.toLowerCase()) : [...prev, t.id]
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                            checked
+                              ? 'bg-[#101010] text-[#8cc540] border-[#101010]'
+                              : 'bg-white text-[#555555] border-[#e2ebd9] hover:border-[#8cc540]'
+                          }`}
+                        >
+                          {t.code} — {t.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-black text-[#101010] uppercase tracking-wider mb-1.5">
+                    Assigned Profiles (Scope Coverage)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeScopedProfiles.map((p) => {
+                      const checked = formAssignedProfiles.some((code) => code.toUpperCase() === p.code.toUpperCase());
+                      return (
+                        <button
+                          key={p.code}
+                          type="button"
+                          onClick={() =>
+                            setFormAssignedProfiles((prev) =>
+                              checked
+                                ? prev.filter((code) => code.toUpperCase() !== p.code.toUpperCase())
+                                : [...prev, p.code]
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                            checked
+                              ? 'bg-[#8cc540] text-[#101010] border-[#8cc540]'
+                              : 'bg-white text-[#555555] border-[#e2ebd9] hover:border-[#8cc540]'
+                          }`}
+                        >
+                          {p.code} — {p.name}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -2212,6 +2500,108 @@ export const UserManagement: React.FC = () => {
                   <option value="sales">Sales Only (Sales CRM)</option>
                 </select>
               </div>
+
+              {isSuperAdmin && formRole !== 'super_admin' && (
+                <div className="p-3.5 rounded-2xl bg-[#f8faf6] border border-[#e2ebd9] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <label className="block text-[11px] font-black text-[#101010] uppercase tracking-wider">
+                        Team Leaderboard &amp; Achievement Visibility
+                      </label>
+                      <p className="text-[10px] text-[#666666]">
+                        Defaults to Own Team Only. Grant additional or all teams for this user only.
+                      </p>
+                    </div>
+                    {formLeaderboardVisibilityMode !== 'own_only' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormLeaderboardVisibilityMode('own_only');
+                          setFormVisibleLeaderboardTeams([]);
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-[10px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 cursor-pointer shrink-0"
+                      >
+                        Revoke Extra Access
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'own_only', label: 'Own Team Only' },
+                        { id: 'custom', label: 'Additional Teams' },
+                        { id: 'all', label: 'All Leaderboards' },
+                      ] as { id: TeamVisibilityMode; label: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setFormLeaderboardVisibilityMode(opt.id);
+                          if (opt.id === 'custom' && formVisibleLeaderboardTeams.length === 0 && formTeamId) {
+                            setFormVisibleLeaderboardTeams([formTeamId]);
+                          } else if (opt.id !== 'custom') {
+                            setFormVisibleLeaderboardTeams([]);
+                          }
+                        }}
+                        className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                          formLeaderboardVisibilityMode === opt.id
+                            ? 'bg-[#101010] text-[#8cc540] border-[#101010]'
+                            : 'bg-white text-[#555555] border-[#e2ebd9] hover:border-[#8cc540]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {formLeaderboardVisibilityMode === 'custom' && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {teams
+                        .filter((t) => t.isActive !== false)
+                        .map((t) => {
+                          const isPrimary = t.id.toLowerCase() === formTeamId.toLowerCase();
+                          const checked =
+                            isPrimary ||
+                            formVisibleLeaderboardTeams.some(
+                              (id) =>
+                                id.toLowerCase() === t.id.toLowerCase() ||
+                                id.toLowerCase() === t.code.toLowerCase()
+                            );
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              disabled={isPrimary}
+                              onClick={() =>
+                                setFormVisibleLeaderboardTeams((prev) =>
+                                  checked
+                                    ? prev.filter(
+                                        (id) =>
+                                          id.toLowerCase() !== t.id.toLowerCase() &&
+                                          id.toLowerCase() !== t.code.toLowerCase()
+                                      )
+                                    : [...prev, t.id]
+                                )
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                                isPrimary
+                                  ? 'bg-[#e8f2dc] text-[#3d591d] border-[#8cc540] cursor-default'
+                                  : checked
+                                  ? 'bg-[#8cc540] text-[#101010] border-[#8cc540] cursor-pointer'
+                                  : 'bg-white text-[#555555] border-[#e2ebd9] hover:border-[#8cc540] cursor-pointer'
+                              }`}
+                            >
+                              {t.code} — {t.name}
+                              {isPrimary ? ' (Primary)' : ''}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Pinned Footer */}
@@ -2307,9 +2697,7 @@ export const UserManagement: React.FC = () => {
                   }}
                   className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-bold cursor-pointer"
                 >
-                  {teams
-                    .filter((t) => t.isActive)
-                    .map((t) => (
+                  {activeScopedTeams.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name} ({t.code})
                       </option>
@@ -2323,9 +2711,7 @@ export const UserManagement: React.FC = () => {
                   2. Select Member Profile
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {profiles
-                    .filter((p) => p.isActive)
-                    .map((profDef) => {
+                  {activeScopedProfiles.map((profDef) => {
                     const code = profDef.code;
                     const sysProf = ALL_PROFILES[code as keyof typeof ALL_PROFILES];
                     const isSelected = quickDeptProfileCode.toUpperCase() === code.toUpperCase();
@@ -2371,43 +2757,51 @@ export const UserManagement: React.FC = () => {
               </div>
 
               {/* 2. Select Department Preset or Enter Custom */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider">
-                    2. Department Assignment
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setIsCustomDept(!isCustomDept)}
-                    className="text-[11px] text-[#598327] hover:underline font-bold cursor-pointer"
-                  >
-                    {isCustomDept ? '← Use Presets' : '✏️ Type Custom Department'}
-                  </button>
-                </div>
+              {(() => {
+                const presets = PROFILE_DEPARTMENT_PRESETS[quickDeptProfileCode] || [];
+                const showPresetSelect = presets.length > 0 && !isCustomDept;
+                return (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider">
+                        2. Department Assignment
+                      </label>
+                      {presets.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setIsCustomDept(!isCustomDept)}
+                          className="text-[11px] text-[#598327] hover:underline font-bold cursor-pointer"
+                        >
+                          {isCustomDept ? '← Use Presets' : '✏️ Type Custom Department'}
+                        </button>
+                      )}
+                    </div>
 
-                {!isCustomDept ? (
-                  <select
-                    value={quickDepartment || ''}
-                    onChange={(e) => setQuickDepartment(e.target.value)}
-                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium cursor-pointer"
-                  >
-                    {(PROFILE_DEPARTMENT_PRESETS[quickDeptProfileCode] || []).map((dept) => (
-                      <option key={dept} value={dept}>
-                        {dept}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    required
-                    value={quickDepartment || ''}
-                    onChange={(e) => setQuickDepartment(e.target.value)}
-                    placeholder="e.g. IT Solutions & Technical Delivery (PR)"
-                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium"
-                  />
-                )}
-              </div>
+                    {showPresetSelect ? (
+                      <select
+                        value={quickDepartment || ''}
+                        onChange={(e) => setQuickDepartment(e.target.value)}
+                        className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium cursor-pointer"
+                      >
+                        {presets.map((dept) => (
+                          <option key={dept} value={dept}>
+                            {dept}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        required
+                        value={quickDepartment || ''}
+                        onChange={(e) => setQuickDepartment(e.target.value)}
+                        placeholder="e.g. SEO Growth & Search Operations"
+                        className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-medium"
+                      />
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* 3. Module Assignment */}
               <div className="space-y-2 pt-2 border-t border-[#e2ebd9]">
@@ -2616,7 +3010,9 @@ export const UserManagement: React.FC = () => {
               </div>
               <div className="flex items-center justify-between py-1 border-b border-[#e2ebd9]">
                 <span className="text-[#666666]">Assigned Department:</span>
-                <span className="font-semibold text-[#101010]">{viewCredentialsUser.department || 'IT Team'}</span>
+                <span className="font-semibold text-[#101010]">
+                  {viewCredentialsUser.department || resolveUserTeam(viewCredentialsUser, teams) || 'Unassigned'}
+                </span>
               </div>
               <div className="flex items-center justify-between py-1">
                 <span className="text-[#666666]">Account Status:</span>
@@ -2633,7 +3029,9 @@ export const UserManagement: React.FC = () => {
             <div className="flex items-center justify-between gap-3 pt-1">
               <button
                 onClick={() => {
-                  const creds = `IT SMM Tigers Login Credentials:\nName: ${viewCredentialsUser.name}\nUser ID: ${viewCredentialsUser.userId}\nEmail: ${viewCredentialsUser.email}\nPassword: ${viewCredentialsUser.password || 'tiger2026'}\nTeam: ${viewCredentialsUser.department || 'IT Team'}`;
+                  const teamDisplay =
+                    viewCredentialsUser.department || resolveUserTeam(viewCredentialsUser, teams) || 'Unassigned';
+                  const creds = `IT SMM Tigers Login Credentials:\nName: ${viewCredentialsUser.name}\nUser ID: ${viewCredentialsUser.userId}\nEmail: ${viewCredentialsUser.email}\nPassword: ${viewCredentialsUser.password || 'tiger2026'}\nTeam: ${teamDisplay}`;
                   navigator.clipboard.writeText(creds);
                   addToast('success', 'Copied to Clipboard', 'Credentials copied to clipboard!');
                 }}
@@ -2693,7 +3091,9 @@ export const UserManagement: React.FC = () => {
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#666666]">Department:</span>
-                  <span className="text-[#101010] font-medium">{deletingUser.department || 'IT Team'}</span>
+                  <span className="text-[#101010] font-medium">
+                    {deletingUser.department || resolveUserTeam(deletingUser, teams) || 'Unassigned'}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#666666]">Role:</span>
@@ -2787,7 +3187,7 @@ export const UserManagement: React.FC = () => {
                   className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 font-bold text-[#101010] cursor-pointer"
                 >
                   <option value="">— No Team Manager Assigned —</option>
-                  {allUsers
+                  {scopedUsers
                     .filter((u) => u.status === 'active')
                     .map((u) => (
                       <option key={u.uid} value={u.uid}>
@@ -2857,7 +3257,7 @@ export const UserManagement: React.FC = () => {
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-4 space-y-2">
-              {allUsers
+              {scopedUsers
                 .filter((u) => u.status === 'active')
                 .map((u) => {
                   const checked = selectedTeamMemberUids.includes(u.uid);
@@ -2881,7 +3281,7 @@ export const UserManagement: React.FC = () => {
                         <div>
                           <span className="text-xs font-black text-[#101010] block">{u.name}</span>
                           <span className="text-[11px] text-[#666666]">
-                            Current: {resolveUserTeam(u, teams)} • {u.profileCode || 'PR'}
+                            Current: {resolveUserTeam(u, teams) || 'Unassigned'} • {u.profileCode || 'No Profile'}
                           </span>
                         </div>
                       </div>
@@ -3035,7 +3435,7 @@ export const UserManagement: React.FC = () => {
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-4 space-y-2">
-              {allUsers
+              {scopedUsers
                 .filter((u) => u.status === 'active')
                 .map((u) => {
                   const checked = selectedProfileMemberUids.includes(u.uid);
@@ -3059,7 +3459,7 @@ export const UserManagement: React.FC = () => {
                         <div>
                           <span className="text-xs font-black text-[#101010] block">{u.name}</span>
                           <span className="text-[11px] text-[#666666]">
-                            Current: {u.profileCode || 'PR'} ({resolveUserTeam(u, teams)})
+                            Current: {u.profileCode || 'No Profile'} ({resolveUserTeam(u, teams) || 'Unassigned'})
                           </span>
                         </div>
                       </div>

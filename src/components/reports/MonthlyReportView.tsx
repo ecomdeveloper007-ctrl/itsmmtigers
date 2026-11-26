@@ -22,8 +22,16 @@ const LEGACY_KEYS = new Set([
 ]);
 
 export const MonthlyReportView: React.FC = () => {
-  const { allUsers } = useAuth();
-  const { hasPermission } = usePermissions();
+  const { currentUser, allUsers } = useAuth();
+  const {
+    roles,
+    hasPermission,
+    isScopeRestricted,
+    filterLeaderboardTeams,
+    canViewAllTeamLeaderboards,
+    canViewTeamLeaderboard,
+    filterScopedUsers,
+  } = usePermissions();
   const {
     leaderboardData,
     selectedMonth,
@@ -38,7 +46,8 @@ export const MonthlyReportView: React.FC = () => {
   const { winner, rankings, teamStats, revenueSummary } = leaderboardData;
 
   const sym = settings.currencySymbol || '$';
-  const activeTeams = teams.filter((t) => t.isActive !== false);
+  const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
+  const scopedUsers = filterScopedUsers(allUsers);
 
   const handlePrint = () => {
     window.print();
@@ -50,7 +59,12 @@ export const MonthlyReportView: React.FC = () => {
       return;
     }
     try {
-      const csv = DataService.generateCSV(records, allUsers, kpis);
+      const csv = DataService.generateCSV(records, scopedUsers, kpis, {
+        user: currentUser,
+        roles,
+        teams,
+        profiles,
+      });
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -74,19 +88,30 @@ export const MonthlyReportView: React.FC = () => {
     ...(revenueSummary?.smmTeam ? [revenueSummary.smmTeam] : []),
   ];
 
-  const visibleGroups = dynamicGroups.filter((g) => {
-    const teamDef = activeTeams.find(
-      (t) => t.code.toLowerCase() === g.team.toLowerCase() || t.id.toLowerCase() === g.team.toLowerCase()
-    );
-    return Boolean(teamDef) || (g.grossRevenue ?? 0) > 0 || (g.memberCount ?? 0) > 0;
-  });
+  const visibleGroups = dynamicGroups
+    .filter((g) => {
+      if (!canViewTeamLeaderboard(g.team)) return false;
+      const teamDef = activeTeams.find(
+        (t) => t.code.toLowerCase() === g.team.toLowerCase() || t.id.toLowerCase() === g.team.toLowerCase()
+      );
+      if (!canViewAllTeamLeaderboards || isScopeRestricted) {
+        return Boolean(teamDef);
+      }
+      return Boolean(teamDef) || (g.grossRevenue ?? 0) > 0 || (g.memberCount ?? 0) > 0;
+    })
+    .map((g) => ({
+      ...g,
+      profiles: g.profiles || [],
+    }));
 
   const grandMembers =
-    revenueSummary?.grandTotal?.memberCount ??
-    visibleGroups.reduce((sum, g) => sum + (g.activeMembers ?? g.memberCount ?? 0), 0);
+    canViewAllTeamLeaderboards && !isScopeRestricted && revenueSummary?.grandTotal?.memberCount !== undefined
+      ? revenueSummary.grandTotal.memberCount
+      : visibleGroups.reduce((sum, g) => sum + (g.activeMembers ?? g.memberCount ?? 0), 0);
   const grandProjects =
-    revenueSummary?.grandTotal?.projectCount ??
-    visibleGroups.reduce((sum, g) => sum + (g.totalProjects ?? g.projectCount ?? 0), 0);
+    canViewAllTeamLeaderboards && !isScopeRestricted && revenueSummary?.grandTotal?.projectCount !== undefined
+      ? revenueSummary.grandTotal.projectCount
+      : visibleGroups.reduce((sum, g) => sum + (g.totalProjects ?? g.projectCount ?? 0), 0);
 
   return (
     <div className="space-y-6">
@@ -428,8 +453,9 @@ export const MonthlyReportView: React.FC = () => {
                   const customKpis = (Object.values(m.breakdown || {}) as KPIScoreBreakdown[]).filter(
                     (b) => b.kpiKey && !LEGACY_KEYS.has(b.kpiKey)
                   );
-                  const isITProf = ['PR', 'WR', 'HW'].includes(m.profileCode || '');
-                  const isSMMProf = ['RR', 'DR'].includes(m.profileCode || '');
+                  const teamUpper = (m.team || '').toUpperCase();
+                  const isITTeam = teamUpper === 'IT';
+                  const isSMMTeam = teamUpper === 'SMM';
 
                   return (
                     <tr key={m.userId} className={m.rank === 1 ? 'bg-[#f3f8ef] font-bold' : 'hover:bg-[#f8faf6]'}>
@@ -450,14 +476,14 @@ export const MonthlyReportView: React.FC = () => {
                       <td className="py-3 px-2">
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase ${
-                            isITProf
+                            isITTeam
                               ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                              : isSMMProf
+                              : isSMMTeam
                               ? 'bg-purple-50 text-purple-800 border border-purple-200'
                               : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                           }`}
                         >
-                          {m.profileCode || 'PR'}
+                          {m.profileCode || '—'}
                         </span>
                       </td>
                       <td className="py-3 px-3 font-black text-[#101010]">{m.finalScoreDisplay}</td>

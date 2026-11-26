@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useSales } from '../../context/SalesContext';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import { SalesProfileSummary } from '../../types/sales';
 import {
   Download,
@@ -17,8 +18,17 @@ export const SalesReportsView: React.FC = () => {
     profileSummaries,
   } = useSales();
 
-  const { selectedMonth, selectedYear, teams } = useApp();
-  const activeTeams = teams.filter((t) => t.isActive);
+  const { selectedMonth, selectedYear, teams, addToast } = useApp();
+  const {
+    filterLeaderboardTeams,
+    canViewAllTeamLeaderboards,
+    canViewTeamLeaderboard,
+    canAccessProfile,
+    hasPermission,
+    isScopeRestricted,
+  } = usePermissions();
+  const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
+  const canExport = hasPermission('sales.reports', 'export');
   const currSymbol = salesSettings.currencySymbol || '₹';
 
   const [reportType, setReportType] = useState<
@@ -26,25 +36,43 @@ export const SalesReportsView: React.FC = () => {
   >('leaderboard');
 
   const items = salesLeaderboardData.items;
-  const profileList: SalesProfileSummary[] = Object.values(profileSummaries) as SalesProfileSummary[];
+  const profileList: SalesProfileSummary[] = (Object.values(profileSummaries) as SalesProfileSummary[]).filter(
+    (p) =>
+      canViewTeamLeaderboard(p.department) &&
+      (!isScopeRestricted || canAccessProfile(p.profileCode) || canViewTeamLeaderboard(p.department))
+  );
 
   const departmentList =
     activeTeams.length > 0
       ? activeTeams.map((t) => ({
           code: t.code,
           name: t.name,
-          summary: departmentSummaries[t.code] || (t.code === 'IT' ? itDepartmentSummary : smmDepartmentSummary),
+          summary:
+            departmentSummaries[t.code] ||
+            (canViewAllTeamLeaderboards
+              ? t.code === 'IT'
+                ? itDepartmentSummary
+                : t.code === 'SMM'
+                ? smmDepartmentSummary
+                : undefined
+              : undefined),
         }))
-      : [
+      : canViewAllTeamLeaderboards && teams.length === 0
+      ? [
           { code: 'IT', name: 'IT Sales Division', summary: itDepartmentSummary },
           { code: 'SMM', name: 'SMM Sales Division', summary: smmDepartmentSummary },
-        ];
+        ]
+      : [];
 
   const handlePrint = () => {
     window.print();
   };
 
   const handleExportCSV = () => {
+    if (!canExport) {
+      addToast('error', '403 Forbidden', 'You do not have permission to export Sales reports.');
+      return;
+    }
     let csv = '';
     if (reportType === 'leaderboard') {
       csv = `Rank,Employee,Department,Profile,Reachouts,Conversions,Order Value,Followups,Conversion Rate,Score\n`;
@@ -108,13 +136,15 @@ export const SalesReportsView: React.FC = () => {
             <Printer className="w-4 h-4 text-[#598327]" />
             <span>Print Report</span>
           </button>
-          <button
-            onClick={handleExportCSV}
-            className="px-5 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            <span>Export CSV</span>
-          </button>
+          {canExport && (
+            <button
+              onClick={handleExportCSV}
+              className="px-5 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Export CSV</span>
+            </button>
+          )}
         </div>
       </div>
 

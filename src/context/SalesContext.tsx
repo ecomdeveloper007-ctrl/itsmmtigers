@@ -24,6 +24,7 @@ import { isUserSuperAdmin, findMatchingSalesEmployee } from '../utils/salesAuthU
 import { PermissionService } from '../services/permissionService';
 import { useApp } from './AppContext';
 import { useAuth } from './AuthContext';
+import { usePermissions } from './PermissionContext';
 
 export type SalesTab =
   | 'sales-dashboard'
@@ -48,6 +49,8 @@ interface SalesContextType {
   // Data
   salesEmployees: SalesEmployee[];
   salesRecords: SalesPerformanceRecord[];
+  leaderboardSalesEmployees: SalesEmployee[];
+  leaderboardSalesRecords: SalesPerformanceRecord[];
   salesSettings: SalesRewardSettings;
   auditLogs: SalesAuditLog[];
   isLoading: boolean;
@@ -125,6 +128,20 @@ const SalesContext = createContext<SalesContextType | undefined>(undefined);
 export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { selectedMonth, selectedYear, addToast, teams, profiles } = useApp();
   const { currentUser } = useAuth();
+  const {
+    roles,
+    userDataScope,
+    leaderboardVisibilityScope,
+    canViewAllTeamLeaderboards,
+    visibleLeaderboardTeams,
+    canViewTeamLeaderboard,
+    canViewTargetInLeaderboard,
+    filterLeaderboardTeams,
+    canAccessProfile,
+    canAccessTarget,
+    filterScopedProfiles,
+    hasPermission,
+  } = usePermissions();
 
   const [activeModule, setActiveModule] = useState<ActiveModule>('pm');
   const [salesActiveTab, setSalesActiveTab] = useState<SalesTab>('sales-dashboard');
@@ -138,10 +155,10 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   // Filters
   const [selectedPeriodType, setSelectedPeriodType] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
   const [selectedDate, setSelectedDate] = useState<string>('2026-09-07');
-  const [selectedMemberId, setSelectedMemberId] = useState<string>('all');
+  const [selectedMemberId, setSelectedMemberIdState] = useState<string>('all');
   const [selectedWeek, setSelectedWeek] = useState<string>('all');
-  const [selectedDepartment, setSelectedDepartment] = useState<'all' | string>('all');
-  const [selectedProfile, setSelectedProfile] = useState<'all' | SalesProfileCode>('all');
+  const [selectedDepartment, setSelectedDepartmentState] = useState<'all' | string>('all');
+  const [selectedProfile, setSelectedProfileState] = useState<'all' | SalesProfileCode>('all');
   const [selectedRewardLevel, setSelectedRewardLevel] = useState<string>('all');
   const [salesSearchQuery, setSalesSearchQuery] = useState<string>('');
 
@@ -156,11 +173,55 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const [editingSalesEmployee, setEditingSalesEmployee] = useState<SalesEmployee | null>(null);
 
   const [isSalesImportModalOpen, setIsSalesImportModalOpen] = useState<boolean>(false);
-  const [selectedEmployeeForDetail, setSelectedEmployeeForDetail] = useState<SalesEmployee | null>(null);
+  const [selectedEmployeeForDetail, setSelectedEmployeeForDetailState] = useState<SalesEmployee | null>(null);
+
+  const setSelectedEmployeeForDetail = (emp: SalesEmployee | null) => {
+    if (
+      emp &&
+      currentUser &&
+      !canViewTargetInLeaderboard({
+        team: emp.department,
+        department: emp.department,
+        profileCode: emp.profileCode,
+        assignedProfiles: emp.assignedProfiles,
+      })
+    ) {
+      addToast('error', '403 Forbidden', 'You cannot view employee details outside your visible team scope.');
+      return;
+    }
+    setSelectedEmployeeForDetailState(emp);
+  };
+
+  const actor = useMemo(() => {
+    const isSuper = isUserSuperAdmin(currentUser);
+    const hasAdminPerm = PermissionService.checkUserPermission(currentUser as any, 'sales.members', 'edit', roles);
+    return {
+      id: currentUser?.uid || currentUser?.userId || 'anonymous_user',
+      uid: currentUser?.uid || currentUser?.userId || 'anonymous_user',
+      userId: currentUser?.userId,
+      email: currentUser?.email,
+      name: currentUser?.name || 'User',
+      role: isSuper ? 'super_admin' : (currentUser?.role || 'team_member'),
+      isSuperAdmin: isSuper,
+      isAdmin: hasAdminPerm,
+    };
+  }, [currentUser, roles]);
+
+  const canViewSalesAudit = useMemo(() => {
+    if (!currentUser) return false;
+    return (
+      isUserSuperAdmin(currentUser) ||
+      hasPermission('sales.audit_logs', 'view')
+    );
+  }, [currentUser, hasPermission]);
 
   const refreshAuditLogs = async () => {
+    if (!currentUser || !canViewSalesAudit) {
+      setAuditLogs([]);
+      return;
+    }
     try {
-      const logs = await SalesDataService.getAuditLogs();
+      const logs = await SalesDataService.getAuditLogs(actor);
       setAuditLogs(logs);
     } catch (e) {
       console.warn('Error refreshing audit logs:', e);
@@ -171,17 +232,22 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     setIsLoading(true);
     try {
       await SalesDataService.initializeSalesStore();
-      const [fetchedEmp, fetchedRecs, fetchedSettings, fetchedLogs] = await Promise.all([
+      const [fetchedEmp, fetchedRecs, fetchedSettings] = await Promise.all([
         SalesDataService.getEmployees(),
         SalesDataService.getRecords(),
         SalesDataService.getSettings(),
-        SalesDataService.getAuditLogs(),
       ]);
 
       setSalesEmployees(fetchedEmp);
       setSalesRecords(fetchedRecs);
       setSalesSettings(fetchedSettings);
-      setAuditLogs(fetchedLogs);
+
+      if (currentUser && canViewSalesAudit) {
+        const fetchedLogs = await SalesDataService.getAuditLogs(actor);
+        setAuditLogs(fetchedLogs);
+      } else {
+        setAuditLogs([]);
+      }
     } catch (e) {
       console.warn('Error loading sales data:', e);
     } finally {
@@ -190,6 +256,14 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   useEffect(() => {
+    if (!currentUser?.uid) {
+      setSalesEmployees([]);
+      setSalesRecords([]);
+      setAuditLogs([]);
+      setIsLoading(false);
+      return;
+    }
+
     refreshSalesData();
 
     const unsubEmp = SalesDataService.subscribeToEmployees((emps) => {
@@ -209,18 +283,138 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       unsubRecs();
       unsubSettings();
     };
-  }, []);
+  }, [currentUser?.uid]);
 
-  // Compute Leaderboard
+  // Re-fetch audit logs when user or audit permission changes
+  useEffect(() => {
+    if (currentUser && canViewSalesAudit) {
+      refreshAuditLogs();
+    } else {
+      setAuditLogs([]);
+    }
+  }, [currentUser?.uid, canViewSalesAudit]);
+
+  // Scope-filtered Sales Employees & Records (Management Scope)
+  const scopedSalesEmployees = useMemo(() => {
+    if (!currentUser) return [];
+    return PermissionService.filterSalesEmployeesByScope(currentUser, salesEmployees, roles, teams, profiles);
+  }, [currentUser, salesEmployees, roles, teams, profiles]);
+
+  const scopedSalesRecords = useMemo(() => {
+    if (!currentUser) return [];
+    return PermissionService.filterSalesRecordsByScope(currentUser, salesRecords, salesEmployees, roles, teams, profiles);
+  }, [currentUser, salesRecords, salesEmployees, roles, teams, profiles]);
+
+  // Leaderboard-visible Sales Employees & Records (includes Super Admin granted extra team visibility)
+  const leaderboardSalesEmployees = useMemo(() => {
+    if (!currentUser) return [];
+    return PermissionService.filterSalesEmployeesForLeaderboard(currentUser, salesEmployees, roles, teams, profiles);
+  }, [currentUser, salesEmployees, roles, teams, profiles]);
+
+  const leaderboardSalesRecords = useMemo(() => {
+    if (!currentUser) return [];
+    return PermissionService.filterSalesRecordsForLeaderboard(currentUser, salesRecords, salesEmployees, roles, teams, profiles);
+  }, [currentUser, salesRecords, salesEmployees, roles, teams, profiles]);
+
+  // Guarded filter setters & automatic reset on user/scope change
+  const setSelectedDepartment = (dept: 'all' | string) => {
+    if (currentUser) {
+      if (dept === 'all') {
+        if (!canViewAllTeamLeaderboards) {
+          addToast('error', '403 Forbidden', 'You do not have permission to view consolidated all-team data.');
+          return;
+        }
+      } else if (!canViewTeamLeaderboard(dept)) {
+        addToast('error', '403 Forbidden', 'You do not have permission to view data for that team.');
+        return;
+      }
+    }
+    setSelectedDepartmentState(dept);
+  };
+
+  const setSelectedProfile = (prof: 'all' | SalesProfileCode) => {
+    if (prof !== 'all' && currentUser && !canAccessProfile(prof)) {
+      addToast('error', '403 Forbidden', 'You do not have permission to filter by that profile.');
+      return;
+    }
+    setSelectedProfileState(prof);
+  };
+
+  const setSelectedMemberId = (id: string) => {
+    if (id !== 'all' && currentUser) {
+      const emp = salesEmployees.find((e) => e.id === id || e.userId === id);
+      if (
+        emp &&
+        !canViewTargetInLeaderboard({
+          team: emp.department,
+          department: emp.department,
+          profileCode: emp.profileCode,
+          assignedProfiles: emp.assignedProfiles,
+        })
+      ) {
+        addToast('error', '403 Forbidden', 'You cannot inspect a sales member outside your visible scope.');
+        return;
+      }
+    }
+    setSelectedMemberIdState(id);
+  };
+
+  useEffect(() => {
+    if (!currentUser) return;
+
+    if (!canViewAllTeamLeaderboards) {
+      const firstAllowedDept =
+        visibleLeaderboardTeams[0]?.code ||
+        leaderboardVisibilityScope.allowedTeamCodes[0] ||
+        leaderboardVisibilityScope.allowedTeamKeys[0]?.toUpperCase() ||
+        '__NO_TEAM__';
+
+      const isDeptValid =
+        selectedDepartment !== 'all' &&
+        selectedDepartment !== '__NO_TEAM__' &&
+        canViewTeamLeaderboard(selectedDepartment);
+
+      if (!isDeptValid && selectedDepartment !== firstAllowedDept) {
+        setSelectedDepartmentState(firstAllowedDept);
+      }
+    }
+
+    if (selectedProfile !== 'all' && !canAccessProfile(selectedProfile)) {
+      setSelectedProfileState('all');
+    }
+
+    if (selectedMemberId !== 'all') {
+      const emp = leaderboardSalesEmployees.find((e) => e.id === selectedMemberId || e.userId === selectedMemberId);
+      if (!emp && salesEmployees.length > 0) {
+        setSelectedMemberIdState('all');
+      }
+    }
+  }, [
+    currentUser,
+    userDataScope,
+    leaderboardVisibilityScope,
+    canViewAllTeamLeaderboards,
+    visibleLeaderboardTeams,
+    selectedDepartment,
+    selectedProfile,
+    selectedMemberId,
+    leaderboardSalesEmployees,
+    salesEmployees.length,
+    canViewTeamLeaderboard,
+    canAccessProfile,
+  ]);
+
+  // Compute Leaderboard strictly from visible team scope
   const salesLeaderboardData = useMemo(() => {
+    const noTeam = selectedDepartment === '__NO_TEAM__';
     return calculateSalesLeaderboard(
-      salesEmployees,
-      salesRecords,
+      noTeam ? [] : leaderboardSalesEmployees,
+      noTeam ? [] : leaderboardSalesRecords,
       salesSettings,
       selectedMonth,
       selectedYear,
       selectedWeek,
-      selectedDepartment,
+      noTeam ? 'all' : selectedDepartment,
       selectedProfile,
       selectedRewardLevel,
       salesSearchQuery,
@@ -229,8 +423,8 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       selectedMemberId
     );
   }, [
-    salesEmployees,
-    salesRecords,
+    leaderboardSalesEmployees,
+    leaderboardSalesRecords,
     salesSettings,
     selectedMonth,
     selectedYear,
@@ -244,11 +438,42 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     selectedMemberId,
   ]);
 
-  // Compute Dashboard Summary
+  // Compute Dashboard Summary filtered by selected team & leaderboard visibility
   const salesDashboardSummary = useMemo(() => {
+    if (selectedDepartment === '__NO_TEAM__') {
+      return calculateSalesDashboardSummary(
+        [],
+        [],
+        salesSettings,
+        selectedMonth,
+        selectedYear,
+        selectedWeek,
+        selectedPeriodType,
+        selectedDate,
+        selectedProfile,
+        selectedMemberId
+      );
+    }
+    const deptKey = selectedDepartment !== 'all'
+      ? PermissionService.normalizeTeamKey(selectedDepartment, teams)
+      : '';
+    const deptEmps = deptKey
+      ? leaderboardSalesEmployees.filter(
+          (e) => PermissionService.normalizeTeamKey(e.department, teams) === deptKey
+        )
+      : leaderboardSalesEmployees;
+    const deptRecs = deptKey
+      ? leaderboardSalesRecords.filter((r) => {
+          const rKey = PermissionService.normalizeTeamKey(r.department, teams);
+          if (rKey) return rKey === deptKey;
+          const emp = leaderboardSalesEmployees.find((e) => e.id === r.employeeId);
+          return emp ? PermissionService.normalizeTeamKey(emp.department, teams) === deptKey : false;
+        })
+      : leaderboardSalesRecords;
+
     return calculateSalesDashboardSummary(
-      salesEmployees,
-      salesRecords,
+      deptEmps,
+      deptRecs,
       salesSettings,
       selectedMonth,
       selectedYear,
@@ -259,8 +484,10 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       selectedMemberId
     );
   }, [
-    salesEmployees,
-    salesRecords,
+    leaderboardSalesEmployees,
+    leaderboardSalesRecords,
+    selectedDepartment,
+    teams,
     salesSettings,
     selectedMonth,
     selectedYear,
@@ -271,61 +498,79 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     selectedMemberId,
   ]);
 
-  // Compute Department Summaries (IT, SMM, plus any dynamic teams)
+  // Compute Department Summaries strictly for leaderboard-visible active teams
   const departmentSummaries = useMemo(() => {
-    const currentRecs = salesRecords.filter((r) => {
+    const currentRecs = leaderboardSalesRecords.filter((r) => {
       const matchMonth = r.month.toLowerCase() === selectedMonth.toLowerCase() && Number(r.year) === Number(selectedYear);
       if (!matchMonth) return false;
       if (selectedWeek !== 'all') return r.week === selectedWeek;
       return true;
     });
 
-    const deptSet = new Set<string>(['IT', 'SMM']);
-    teams.filter((t) => t.isActive).forEach((t) => deptSet.add(t.code));
-    salesEmployees.forEach((e) => { if (e.department) deptSet.add(e.department); });
-    currentRecs.forEach((r) => { if (r.department) deptSet.add(r.department); });
+    const deptSet = new Set<string>();
+    filterLeaderboardTeams(teams)
+      .filter((t) => t.isActive !== false)
+      .forEach((t) => deptSet.add(t.code));
+    leaderboardSalesEmployees.forEach((e) => {
+      if (e.department && canViewTeamLeaderboard(e.department)) deptSet.add(e.department);
+    });
+    currentRecs.forEach((r) => {
+      if (r.department && canViewTeamLeaderboard(r.department)) deptSet.add(r.department);
+    });
 
     const map: Record<string, SalesDepartmentSummary> = {};
     deptSet.forEach((deptCode) => {
+      if (!canViewTeamLeaderboard(deptCode)) return;
       const teamProfiles = profiles
-        .filter((p) => p.isActive && (p.teamId.toUpperCase() === deptCode.toUpperCase() || (p.teamName || '').toUpperCase() === deptCode.toUpperCase()))
+        .filter((p) => p.isActive !== false && (p.teamId.toUpperCase() === deptCode.toUpperCase() || (p.teamName || '').toUpperCase() === deptCode.toUpperCase()))
         .map((p) => p.code);
-      map[deptCode] = getDepartmentPerformance(currentRecs, salesEmployees, deptCode, salesSettings, teamProfiles);
+      map[deptCode] = getDepartmentPerformance(currentRecs, leaderboardSalesEmployees, deptCode, salesSettings, teamProfiles);
     });
     return map;
-  }, [salesRecords, salesEmployees, selectedMonth, selectedYear, selectedWeek, salesSettings, teams, profiles]);
+  }, [leaderboardSalesRecords, leaderboardSalesEmployees, selectedMonth, selectedYear, selectedWeek, salesSettings, teams, profiles, filterLeaderboardTeams, canViewTeamLeaderboard]);
 
   const itDepartmentSummary = useMemo(() => {
-    return departmentSummaries['IT'] || getDepartmentPerformance([], salesEmployees, 'IT', salesSettings);
-  }, [departmentSummaries, salesEmployees, salesSettings]);
+    if (!canViewTeamLeaderboard('IT')) {
+      return getDepartmentPerformance([], [], 'IT', salesSettings);
+    }
+    return departmentSummaries['IT'] || getDepartmentPerformance([], [], 'IT', salesSettings);
+  }, [departmentSummaries, salesSettings, canViewTeamLeaderboard]);
 
   const smmDepartmentSummary = useMemo(() => {
-    return departmentSummaries['SMM'] || getDepartmentPerformance([], salesEmployees, 'SMM', salesSettings);
-  }, [departmentSummaries, salesEmployees, salesSettings]);
+    if (!canViewTeamLeaderboard('SMM')) {
+      return getDepartmentPerformance([], [], 'SMM', salesSettings);
+    }
+    return departmentSummaries['SMM'] || getDepartmentPerformance([], [], 'SMM', salesSettings);
+  }, [departmentSummaries, salesSettings, canViewTeamLeaderboard]);
 
-  // Compute Profile Summaries (legacy 5 + custom configured profiles)
+  // Compute Profile Summaries strictly for scoped active profiles (and selected department)
   const profileSummaries = useMemo(() => {
-    const currentRecs = salesRecords.filter((r) => {
+    const currentRecs = leaderboardSalesRecords.filter((r) => {
       const matchMonth = r.month.toLowerCase() === selectedMonth.toLowerCase() && Number(r.year) === Number(selectedYear);
       if (!matchMonth) return false;
       if (selectedWeek !== 'all') return r.week === selectedWeek;
       return true;
     });
-    const codeSet = new Set<SalesProfileCode>(['PR', 'WR', 'HW', 'DR', 'RR']);
-    profiles.filter((p) => p.isActive).forEach((p) => codeSet.add(p.code));
-    Object.keys(salesSettings.profiles || {}).forEach((c) => codeSet.add(c));
-    salesEmployees.forEach((e) => {
-      if (e.profileCode) codeSet.add(e.profileCode);
-      (e.assignedProfiles || []).forEach((c) => codeSet.add(c));
+    const codeSet = new Set<SalesProfileCode>();
+    filterScopedProfiles(profiles)
+      .filter((p) => p.isActive !== false)
+      .forEach((p) => codeSet.add(p.code));
+    leaderboardSalesEmployees.forEach((e) => {
+      if (e.profileCode && (!currentUser || canAccessProfile(e.profileCode) || canViewTeamLeaderboard(e.department))) codeSet.add(e.profileCode);
+      (e.assignedProfiles || []).forEach((c) => {
+        if (!currentUser || canAccessProfile(c) || canViewTeamLeaderboard(e.department)) codeSet.add(c);
+      });
     });
-    currentRecs.forEach((r) => { if (r.profileCode) codeSet.add(r.profileCode); });
+    currentRecs.forEach((r) => {
+      if (r.profileCode && (!currentUser || canAccessProfile(r.profileCode) || canViewTeamLeaderboard(r.department))) codeSet.add(r.profileCode);
+    });
 
     const res: Record<SalesProfileCode, SalesProfileSummary> = {} as any;
     codeSet.forEach((code) => {
-      res[code] = getProfilePerformance(currentRecs, salesEmployees, code, salesSettings);
+      res[code] = getProfilePerformance(currentRecs, leaderboardSalesEmployees, code, salesSettings);
     });
     return res;
-  }, [salesRecords, salesEmployees, selectedMonth, selectedYear, selectedWeek, salesSettings, profiles]);
+  }, [leaderboardSalesRecords, leaderboardSalesEmployees, selectedMonth, selectedYear, selectedWeek, salesSettings, profiles, filterScopedProfiles, currentUser, canAccessProfile, canViewTeamLeaderboard]);
 
   // Modal handlers
   const openSalesEntryModal = (
@@ -334,6 +579,14 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     defaultProfile?: SalesProfileCode,
     defaultEntryType?: 'daily' | 'weekly'
   ) => {
+    if (record && currentUser && !canAccessTarget({ team: record.department, department: record.department, profileCode: record.profileCode })) {
+      addToast('error', '403 Forbidden', 'You cannot edit sales performance outside your assigned team/profile scope.');
+      return;
+    }
+    if (defaultProfile && currentUser && !canAccessProfile(defaultProfile)) {
+      addToast('error', '403 Forbidden', 'You cannot submit performance for a profile outside your assigned scope.');
+      return;
+    }
     setEditingSalesRecord(record || null);
     setDefaultEmpIdForEntry(defaultEmpId || null);
     setDefaultProfileForEntry(defaultProfile || null);
@@ -349,6 +602,10 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const openSalesEmployeeModal = (emp?: SalesEmployee) => {
+    if (emp && currentUser && !canAccessTarget({ team: emp.department, department: emp.department, profileCode: emp.profileCode, assignedProfiles: emp.assignedProfiles })) {
+      addToast('error', '403 Forbidden', 'You cannot edit a sales member outside your assigned team/profile scope.');
+      return;
+    }
     setEditingSalesEmployee(emp || null);
     setIsSalesEmployeeModalOpen(true);
   };
@@ -357,22 +614,6 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     setIsSalesEmployeeModalOpen(false);
     setEditingSalesEmployee(null);
   };
-
-  // Actions
-  const actor = useMemo(() => {
-    const isSuper = isUserSuperAdmin(currentUser);
-    const hasAdminPerm = PermissionService.checkUserPermission(currentUser as any, 'sales.members', 'edit');
-    return {
-      id: currentUser?.uid || currentUser?.userId || 'anonymous_user',
-      uid: currentUser?.uid || currentUser?.userId || 'anonymous_user',
-      userId: currentUser?.userId,
-      email: currentUser?.email,
-      name: currentUser?.name || 'User',
-      role: isSuper ? 'super_admin' : (currentUser?.role || 'team_member'),
-      isSuperAdmin: isSuper,
-      isAdmin: hasAdminPerm,
-    };
-  }, [currentUser]);
 
   const saveSalesEmployee = async (employee: SalesEmployee): Promise<boolean> => {
     try {
@@ -438,7 +679,10 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           currentUser,
           record.employeeId,
           record.profileCode,
-          salesEmployees
+          salesEmployees,
+          roles,
+          teams,
+          profiles
         );
         if (!check.allowed) {
           addToast('error', 'Unauthorized Action', check.message || 'Access Denied');
@@ -509,7 +753,10 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const saveSalesRewardSettings = async (settings: SalesRewardSettings): Promise<boolean> => {
     try {
       const isSuper = isUserSuperAdmin(currentUser);
-      const hasPerm = isSuper || PermissionService.checkUserPermission(currentUser as any, 'sales.kpi_config', 'edit');
+      const hasPerm =
+        isSuper ||
+        hasPermission('sales.targets', 'edit') ||
+        hasPermission('sales.rewards', 'edit');
       if (!hasPerm) {
         addToast('error', 'Unauthorized Action', '403 Forbidden: You do not have permission to modify targets, KPIs, and reward settings.');
         return false;
@@ -539,7 +786,10 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const resetSalesRewardSettings = async (): Promise<boolean> => {
     try {
       const isSuper = isUserSuperAdmin(currentUser);
-      const hasPerm = isSuper || PermissionService.checkUserPermission(currentUser as any, 'sales.kpi_config', 'edit');
+      const hasPerm =
+        isSuper ||
+        hasPermission('sales.targets', 'edit') ||
+        hasPermission('sales.rewards', 'edit');
       if (!hasPerm) {
         addToast('error', 'Unauthorized Action', '403 Forbidden: You do not have permission to reset targets and settings.');
         return false;
@@ -559,7 +809,10 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const importSalesCSV = async (csvText: string): Promise<{ success: boolean; count: number; errors: string[] }> => {
     try {
       const isSuper = isUserSuperAdmin(currentUser);
-      const hasPerm = isSuper || PermissionService.checkUserPermission(currentUser as any, 'sales.performance_records', 'create');
+      const hasPerm =
+        isSuper ||
+        hasPermission('sales.import_export', 'import') ||
+        hasPermission('sales.performance_records', 'create');
       if (!hasPerm) {
         addToast('error', 'Unauthorized Action', '403 Forbidden: You do not have permission to import performance records.');
         return { success: false, count: 0, errors: ['403 Forbidden: You do not have permission to import performance records.'] };
@@ -586,8 +839,10 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         setActiveModule,
         salesActiveTab,
         setSalesActiveTab,
-        salesEmployees,
-        salesRecords,
+        salesEmployees: scopedSalesEmployees,
+        salesRecords: scopedSalesRecords,
+        leaderboardSalesEmployees,
+        leaderboardSalesRecords,
         salesSettings,
         auditLogs,
         isLoading,

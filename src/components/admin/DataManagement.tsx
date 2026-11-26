@@ -29,11 +29,12 @@ interface DataManagementProps {
 }
 
 export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModal }) => {
-  const { isSuperAdmin, allUsers } = useAuth();
+  const { currentUser, isSuperAdmin, allUsers } = useAuth();
   const {
     records,
     kpis,
     teams,
+    profiles,
     deletePerformanceRecord,
     purgeAllPerformanceRecords,
     openDataEntryModal,
@@ -42,10 +43,22 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
     selectedYear,
     addToast,
   } = useApp();
-  const { hasPermission, getManagedTeams, isTeamManagerFor, canSubmitForEmployee } = usePermissions();
+  const {
+    roles,
+    hasPermission,
+    isScopeRestricted,
+    filterScopedTeams,
+    filterScopedUsers,
+    canAccessTarget,
+    canSubmitForEmployee,
+  } = usePermissions();
 
-  const managedTeams = useMemo(() => getManagedTeams(teams), [getManagedTeams, teams]);
-  const hasGlobalSubAccess = isSuperAdmin || hasPermission('pm.submissions', 'view');
+  const scopedTeams = useMemo(() => filterScopedTeams(teams), [filterScopedTeams, teams]);
+  const scopedUsers = useMemo(() => filterScopedUsers(allUsers), [filterScopedUsers, allUsers]);
+  const hasGlobalSubAccess = isSuperAdmin || (hasPermission('pm.submissions', 'view') && !isScopeRestricted);
+  const canImportCSV = isSuperAdmin || hasPermission('pm.submissions', 'import');
+  const canExportCSV = isSuperAdmin || hasPermission('pm.submissions', 'export');
+  const canCreateSubmission = isSuperAdmin || hasPermission('pm.submissions', 'create');
 
   const [search, setSearch] = useState<string>('');
   const [filterWeek, setFilterWeek] = useState<string>('all');
@@ -67,18 +80,21 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
     }
   };
 
-  // Filter records (enforcing Team Manager scope when user is not global admin/super_admin)
+  // Filter records (enforcing Team/Profile scope whenever role is scoped)
   const filteredRecords = useMemo(() => {
     return records
       .filter((r) => {
         const matchedMember = allUsers.find((u) => u.uid === r.userId || u.userId === r.userId);
-        if (!hasGlobalSubAccess && managedTeams.length > 0) {
-          const targetObj = matchedMember || {
-            teamId: r.teamId,
-            team: r.teamName,
-            department: r.department,
-          };
-          if (!isTeamManagerFor(targetObj, teams)) return false;
+        if (!hasGlobalSubAccess) {
+          const allowed = canAccessTarget({
+            teamId: r.teamId || matchedMember?.teamId,
+            team: r.teamName || matchedMember?.team,
+            department: r.department || matchedMember?.department,
+            profileCode: r.profileCode || matchedMember?.profileCode,
+            assignedTeams: matchedMember?.assignedTeams,
+            assignedProfiles: matchedMember?.assignedProfiles,
+          });
+          if (!allowed) return false;
         }
 
         const matchesSearch =
@@ -94,7 +110,7 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
         return matchesSearch && matchesMonth && matchesYear && matchesWeek && matchesTeam;
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [records, allUsers, hasGlobalSubAccess, managedTeams, isTeamManagerFor, teams, search, selectedMonth, selectedYear, filterWeek, filterTeam]);
+  }, [records, allUsers, hasGlobalSubAccess, canAccessTarget, search, selectedMonth, selectedYear, filterWeek, filterTeam]);
 
   const standardKeys = useMemo(
     () =>
@@ -123,8 +139,17 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
   }, [filteredRecords]);
 
   const handleExportCSV = () => {
+    if (!canExportCSV) {
+      addToast('error', '403 Forbidden', 'You do not have permission to export submissions.');
+      return;
+    }
     try {
-      const csv = DataService.generateCSV(filteredRecords, allUsers, kpis);
+      const csv = DataService.generateCSV(filteredRecords, scopedUsers, kpis, {
+        user: currentUser,
+        roles,
+        teams,
+        profiles,
+      });
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -175,42 +200,46 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {isSuperAdmin && (
-            <>
-              <button
-                onClick={() => setShowPurgeModal(true)}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 flex items-center gap-1.5 transition-colors cursor-pointer"
-                title="Wipe and purge all submitted performance records from the database"
-              >
-                <Trash2 className="w-4 h-4 text-rose-600" />
-                <span>Clear All Records</span>
-              </button>
-
-              <button
-                onClick={onOpenImportModal}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-white hover:bg-[#f5f5f5] text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-              >
-                <Upload className="w-4 h-4 text-[#598327]" />
-                <span>Import CSV</span>
-              </button>
-            </>
+          {isSuperAdmin && !isScopeRestricted && (
+            <button
+              onClick={() => setShowPurgeModal(true)}
+              className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Wipe and purge all submitted performance records from the database"
+            >
+              <Trash2 className="w-4 h-4 text-rose-600" />
+              <span>Clear All Records</span>
+            </button>
           )}
 
-          <button
-            onClick={handleExportCSV}
-            className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-white hover:bg-[#f5f5f5] text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-          >
-            <Download className="w-4 h-4 text-[#598327]" />
-            <span>Export CSV</span>
-          </button>
+          {canImportCSV && (
+            <button
+              onClick={onOpenImportModal}
+              className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-white hover:bg-[#f5f5f5] text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+            >
+              <Upload className="w-4 h-4 text-[#598327]" />
+              <span>Import CSV</span>
+            </button>
+          )}
 
-          <button
-            onClick={() => openDataEntryModal()}
-            className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-1.5 shadow-md shadow-[#8cc540]/25 transition-all cursor-pointer transform hover:scale-[1.02] active:scale-[0.98]"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add Submission</span>
-          </button>
+          {canExportCSV && (
+            <button
+              onClick={handleExportCSV}
+              className="px-3.5 py-2.5 rounded-xl text-xs font-bold bg-white hover:bg-[#f5f5f5] text-[#101010] border border-[#e2ebd9] flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+            >
+              <Download className="w-4 h-4 text-[#598327]" />
+              <span>Export CSV</span>
+            </button>
+          )}
+
+          {canCreateSubmission && (
+            <button
+              onClick={() => openDataEntryModal()}
+              className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-1.5 shadow-md shadow-[#8cc540]/25 transition-all cursor-pointer transform hover:scale-[1.02] active:scale-[0.98]"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Submission</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -282,8 +311,8 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
             onChange={(e) => setFilterTeam(e.target.value)}
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-1.5 text-xs font-bold text-[#101010] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
           >
-            <option value="all">All Teams</option>
-            {teams.map((t) => (
+            {(!isScopeRestricted || scopedTeams.length > 1) && <option value="all">All Teams</option>}
+            {scopedTeams.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name} ({t.code})
               </option>
@@ -336,15 +365,11 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
                           {rec.teamName || rec.teamId}
                         </span>
                       )}
-                      <span
-                        className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase tracking-wider ${
-                          ['PR', 'WR', 'HW'].includes(rec.profileCode || '')
-                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                            : 'bg-purple-50 text-purple-700 border border-purple-200'
-                        }`}
-                      >
-                        {rec.profileCode || 'PR'}
-                      </span>
+                      {rec.profileCode && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded font-black uppercase tracking-wider bg-slate-100 text-slate-800 border border-slate-200">
+                          {rec.profileCode}
+                        </span>
+                      )}
                     </div>
                     {rec.metrics && customKpis.some((ck) => rec.metrics?.[ck.key] !== undefined) && (
                       <div className="flex flex-wrap gap-1 mt-1">
@@ -401,54 +426,63 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
                     {(() => {
                       const matchedMember = allUsers.find((u) => u.uid === rec.userId || u.userId === rec.userId);
                       const canEditThis = canSubmitForEmployee(
-                        matchedMember || { uid: rec.userId, teamId: rec.teamId, team: rec.teamName },
+                        matchedMember || {
+                          uid: rec.userId,
+                          teamId: rec.teamId,
+                          team: rec.teamName,
+                          profileCode: rec.profileCode,
+                        },
                         teams
                       );
+                      const canDeleteThis =
+                        isSuperAdmin || (hasPermission('pm.submissions', 'delete') && canEditThis);
                       const locked = isPeriodLocked(rec.periodId, rec.month, rec.year, rec.weekName);
                       return (
-                        <button
-                          onClick={() => openDataEntryModal(rec, rec.periodId)}
-                          disabled={locked || !canEditThis}
-                          className={`p-1.5 rounded-lg border transition-colors shadow-2xs ${
-                            locked || !canEditThis
-                              ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                              : 'bg-white hover:bg-[#f0f4ec] text-[#555555] hover:text-[#101010] border-[#e2ebd9] cursor-pointer'
-                          }`}
-                          title={locked ? 'This week is locked' : !canEditThis ? 'View-only' : 'Edit Record'}
-                        >
-                          <Edit className="w-3.5 h-3.5" />
-                        </button>
+                        <>
+                          <button
+                            onClick={() => openDataEntryModal(rec, rec.periodId)}
+                            disabled={locked || !canEditThis}
+                            className={`p-1.5 rounded-lg border transition-colors shadow-2xs ${
+                              locked || !canEditThis
+                                ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                : 'bg-white hover:bg-[#f0f4ec] text-[#555555] hover:text-[#101010] border-[#e2ebd9] cursor-pointer'
+                            }`}
+                            title={locked ? 'This week is locked' : !canEditThis ? 'View-only' : 'Edit Record'}
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                          </button>
+
+                          {canDeleteThis && (
+                            <>
+                              {deleteConfirmId === rec.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    onClick={() => handleDelete(rec.id)}
+                                    className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] cursor-pointer shadow-xs"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    onClick={() => setDeleteConfirmId(null)}
+                                    className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  onClick={() => setDeleteConfirmId(rec.id)}
+                                  className="p-1.5 rounded-lg bg-white hover:bg-rose-50 text-[#888888] hover:text-rose-600 border border-[#e2ebd9] hover:border-rose-200 transition-colors cursor-pointer shadow-2xs"
+                                  title="Delete Record"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </>
                       );
                     })()}
-
-                    {isSuperAdmin && (
-                      <>
-                        {deleteConfirmId === rec.id ? (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              onClick={() => handleDelete(rec.id)}
-                              className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px] cursor-pointer shadow-xs"
-                            >
-                              Confirm
-                            </button>
-                            <button
-                              onClick={() => setDeleteConfirmId(null)}
-                              className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => setDeleteConfirmId(rec.id)}
-                            className="p-1.5 rounded-lg bg-white hover:bg-rose-50 text-[#888888] hover:text-rose-600 border border-[#e2ebd9] hover:border-rose-200 transition-colors cursor-pointer shadow-2xs"
-                            title="Delete Record"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </>
-                    )}
                   </td>
                 </tr>
               ))}

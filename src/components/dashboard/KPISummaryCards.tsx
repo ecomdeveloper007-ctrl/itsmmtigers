@@ -1,5 +1,6 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   Users,
   Briefcase,
@@ -13,9 +14,19 @@ import {
 
 export const KPISummaryCards: React.FC = () => {
   const { leaderboardData, settings, selectedTeam, teams, profiles } = useApp();
+  const { filterLeaderboardTeams } = usePermissions();
   const { teamStats, revenueSummary } = leaderboardData;
 
-  const selectedTeamObj = teams.find(
+  const scopedTeams = filterLeaderboardTeams(teams);
+  const scopedProfiles = profiles.filter((p) =>
+    scopedTeams.some(
+      (t) =>
+        t.id.toLowerCase() === p.teamId.toLowerCase() ||
+        t.code.toLowerCase() === p.teamId.toLowerCase()
+    )
+  );
+
+  const selectedTeamObj = scopedTeams.find(
     (t) =>
       t.id.toLowerCase() === selectedTeam.toLowerCase() ||
       t.code.toLowerCase() === selectedTeam.toLowerCase()
@@ -33,13 +44,13 @@ export const KPISummaryCards: React.FC = () => {
       : `${selectedTeam.toUpperCase()} `;
 
   const teamProfiles = selectedTeamObj
-    ? profiles.filter(
+    ? scopedProfiles.filter(
         (p) =>
           p.isActive !== false &&
           (p.teamId.toLowerCase() === selectedTeamObj.id.toLowerCase() ||
             p.teamId.toLowerCase() === selectedTeamObj.code.toLowerCase())
       )
-    : profiles.filter((p) => p.isActive !== false);
+    : scopedProfiles.filter((p) => p.isActive !== false);
 
   const profileCodesLabel =
     teamProfiles.length > 0 ? teamProfiles.map((p) => p.code).join(', ') : '';

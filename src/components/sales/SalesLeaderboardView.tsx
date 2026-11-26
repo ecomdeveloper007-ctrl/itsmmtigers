@@ -1,6 +1,7 @@
 import React from 'react';
 import { useSales } from '../../context/SalesContext';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   Trophy,
   Search,
@@ -31,19 +32,51 @@ export const SalesLeaderboardView: React.FC = () => {
     openSalesEntryModal,
     setIsSalesImportModalOpen,
     setSelectedEmployeeForDetail,
-    salesEmployees,
+    leaderboardSalesEmployees,
     salesSettings,
   } = useSales();
 
   const { selectedMonth, selectedYear, openWinnerModal, teams, profiles } = useApp();
-  const activeTeams = teams.filter((t) => t.isActive);
-  const activeProfiles = profiles.filter((p) => p.isActive);
+  const {
+    filterLeaderboardTeams,
+    canViewAllTeamLeaderboards,
+    hasPermission,
+  } = usePermissions();
+  const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
+  const selectedDeptTeams =
+    selectedDepartment !== 'all'
+      ? activeTeams.filter(
+          (t) =>
+            t.code.toLowerCase() === selectedDepartment.toLowerCase() ||
+            t.id.toLowerCase() === selectedDepartment.toLowerCase()
+        )
+      : activeTeams;
+  const activeProfiles = profiles.filter(
+    (p) =>
+      p.isActive !== false &&
+      selectedDeptTeams.some(
+        (t) =>
+          t.id.toLowerCase() === p.teamId.toLowerCase() ||
+          t.code.toLowerCase() === p.teamId.toLowerCase()
+      )
+  );
+  const activeTeamObj = activeTeams.find(
+    (t) =>
+      t.code.toLowerCase() === selectedDepartment.toLowerCase() ||
+      t.id.toLowerCase() === selectedDepartment.toLowerCase()
+  );
+  const canCreateEntry =
+    hasPermission('sales.performance_entry', 'create') ||
+    hasPermission('sales.performance_records', 'create');
+  const canExport =
+    hasPermission('sales.import_export', 'export') ||
+    hasPermission('sales.reports', 'export');
   const currSymbol = salesSettings.currencySymbol || '₹';
 
   const items = salesLeaderboardData.items;
 
   const handleRowClick = (empId: string) => {
-    const emp = salesEmployees.find((e) => e.id === empId);
+    const emp = leaderboardSalesEmployees.find((e) => e.id === empId);
     if (emp) setSelectedEmployeeForDetail(emp);
   };
 
@@ -54,14 +87,14 @@ export const SalesLeaderboardView: React.FC = () => {
         <div>
           <div className="flex items-center gap-2">
             <span className="px-2.5 py-1 rounded-full text-[11px] font-black uppercase tracking-wider bg-[#8cc540]/20 text-[#436320] border border-[#8cc540]/40">
-              Official Leaderboard
+              {activeTeamObj ? `${activeTeamObj.code} Team Leaderboard` : 'Official Leaderboard'}
             </span>
             <span className="text-xs font-bold text-[#666666]">
               • {selectedMonth} {selectedYear} ({selectedWeek})
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-[#101010] tracking-tight mt-1">
-            Sales Performance Rankings
+            {activeTeamObj ? `${activeTeamObj.name} Sales Leaderboard` : 'Sales Performance Rankings'}
           </h1>
           <p className="text-xs sm:text-sm text-[#555555] mt-0.5">
             50% Conversion Rate • 20% Follow-ups • 30% Order Value (Reachouts 0% weight)
@@ -77,20 +110,24 @@ export const SalesLeaderboardView: React.FC = () => {
             <Crown className="w-4 h-4 text-amber-500" />
             <span>Announce Winner</span>
           </button>
-          <button
-            onClick={() => openSalesEntryModal()}
-            className="px-4 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Enter Performance</span>
-          </button>
-          <button
-            onClick={() => setIsSalesImportModalOpen(true)}
-            className="px-3.5 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-bold text-xs border border-[#e2ebd9] transition-all flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-4 h-4 text-[#598327]" />
-            <span>Export CSV</span>
-          </button>
+          {canCreateEntry && (
+            <button
+              onClick={() => openSalesEntryModal()}
+              className="px-4 py-2.5 rounded-2xl bg-[#8cc540] hover:bg-[#7db734] text-[#101010] font-black text-xs shadow-md shadow-[#8cc540]/30 transition-all flex items-center gap-2 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Enter Performance</span>
+            </button>
+          )}
+          {canExport && (
+            <button
+              onClick={() => setIsSalesImportModalOpen(true)}
+              className="px-3.5 py-2.5 rounded-2xl bg-[#f8faf6] hover:bg-[#edf4e8] text-[#101010] font-bold text-xs border border-[#e2ebd9] transition-all flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-[#598327]" />
+              <span>Export CSV</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -125,18 +162,20 @@ export const SalesLeaderboardView: React.FC = () => {
           </select>
 
           {/* Department Filter */}
-          <select
-            value={selectedDepartment}
-            onChange={(e) => setSelectedDepartment(e.target.value as any)}
-            className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
-          >
-            <option value="all">All Departments</option>
-            {activeTeams.map((team) => (
-              <option key={team.id} value={team.code}>
-                {team.name}
-              </option>
-            ))}
-          </select>
+          {(canViewAllTeamLeaderboards || activeTeams.length > 1) && (
+            <select
+              value={selectedDepartment}
+              onChange={(e) => setSelectedDepartment(e.target.value as any)}
+              className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
+            >
+              {canViewAllTeamLeaderboards && <option value="all">All Departments</option>}
+              {activeTeams.map((team) => (
+                <option key={team.id} value={team.code}>
+                  {team.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           {/* Profile Filter */}
           <select
@@ -145,14 +184,11 @@ export const SalesLeaderboardView: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
           >
             <option value="all">All Profiles</option>
-            {Array.from(new Set(['PR', 'WR', 'HW', 'DR', 'RR', ...activeProfiles.map((p) => p.code)])).map((code) => {
-              const prof = activeProfiles.find((p) => p.code === code);
-              return (
-                <option key={code} value={code}>
-                  {code} Profile ({prof?.teamName || prof?.teamId?.toUpperCase() || 'Team'})
-                </option>
-              );
-            })}
+            {activeProfiles.map((prof) => (
+              <option key={prof.code} value={prof.code}>
+                {prof.code} Profile ({prof.teamName || prof.teamId?.toUpperCase() || 'Team'})
+              </option>
+            ))}
           </select>
         </div>
       </div>

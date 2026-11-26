@@ -51,7 +51,13 @@ const SCORING_METHOD_SHORT: Record<string, string> = {
 
 export const WeeklyDataEntryModal: React.FC = () => {
   const { currentUser, allUsers, isSuperAdmin } = useAuth();
-  const { canSubmitForEmployee, getManagedTeams, hasPermission } = usePermissions();
+  const {
+    canSubmitForEmployee,
+    getManagedTeams,
+    hasPermission,
+    filterScopedUsers,
+    filterScopedTeams,
+  } = usePermissions();
   const {
     isDataEntryModalOpen,
     closeDataEntryModal,
@@ -90,18 +96,19 @@ export const WeeklyDataEntryModal: React.FC = () => {
   const sym = settings.currencySymbol || '$';
 
   const managedTeams = useMemo(() => getManagedTeams(teams), [getManagedTeams, teams]);
+  const scopedUsers = useMemo(() => filterScopedUsers(allUsers), [filterScopedUsers, allUsers]);
 
   const canSelectOtherUsers = useMemo(() => {
     return (
       isSuperAdmin ||
-      hasPermission('pm.data_management', 'create') ||
-      hasPermission('pm.data_management', 'edit') ||
+      hasPermission('pm.submissions', 'create') ||
+      hasPermission('pm.submissions', 'edit') ||
       managedTeams.length > 0
     );
   }, [isSuperAdmin, hasPermission, managedTeams]);
 
   const eligibleUsers = useMemo(() => {
-    return allUsers.filter((u) => {
+    return scopedUsers.filter((u) => {
       if (u.status !== 'active') return false;
       const roleLower = (u.role || '').toLowerCase();
       if (roleLower === 'sales_member' && u.moduleAssignment !== 'pm' && u.moduleAssignment !== 'both') {
@@ -112,9 +119,12 @@ export const WeeklyDataEntryModal: React.FC = () => {
       }
       return canSubmitForEmployee(u, teams);
     });
-  }, [allUsers, canSelectOtherUsers, canSubmitForEmployee, currentUser, teams]);
+  }, [scopedUsers, canSelectOtherUsers, canSubmitForEmployee, currentUser, teams]);
 
-  const activeTeams = useMemo(() => teams.filter((t) => t.isActive !== false), [teams]);
+  const activeTeams = useMemo(
+    () => filterScopedTeams(teams.filter((t) => t.isActive !== false)),
+    [filterScopedTeams, teams]
+  );
 
   const filteredSelectableUsers = useMemo(() => {
     if (teamFilter === 'all') return eligibleUsers;
@@ -520,19 +530,20 @@ export const WeeklyDataEntryModal: React.FC = () => {
     if (!canSelectOtherUsers) return currentUser;
     return (
       eligibleUsers.find((u) => u.uid === selectedUserId || u.userId === selectedUserId) ||
-      allUsers.find((u) => u.uid === selectedUserId || u.userId === selectedUserId) ||
+      scopedUsers.find((u) => u.uid === selectedUserId || u.userId === selectedUserId) ||
+      eligibleUsers[0] ||
       currentUser
     );
-  }, [canSelectOtherUsers, eligibleUsers, allUsers, selectedUserId, currentUser]);
+  }, [canSelectOtherUsers, eligibleUsers, scopedUsers, selectedUserId, currentUser]);
 
   // Resolve target employee's Team, Team ID & Profile dynamically
   const targetTeamCode = useMemo(
-    () => (targetUser ? resolveUserTeam(targetUser, teams) : 'IT'),
-    [targetUser, teams]
+    () => (targetUser ? resolveUserTeam(targetUser, teams) : activeTeams[0]?.code || ''),
+    [targetUser, teams, activeTeams]
   );
   const targetTeamId = useMemo(
-    () => (targetUser ? resolveUserTeamId(targetUser, teams) : 'it'),
-    [targetUser, teams]
+    () => (targetUser ? resolveUserTeamId(targetUser, teams) : activeTeams[0]?.id || ''),
+    [targetUser, teams, activeTeams]
   );
   const resolvedTeam = useMemo(
     () => teams.find((t) => t.id === targetTeamId),
@@ -551,7 +562,7 @@ export const WeeklyDataEntryModal: React.FC = () => {
             teams,
             profiles
           )
-        : 'PR',
+        : '',
     [targetUser, targetTeamCode, targetTeamId, teams, profiles]
   );
 
@@ -772,7 +783,8 @@ export const WeeklyDataEntryModal: React.FC = () => {
       teamId: targetTeamId,
       teamName: resolvedTeam?.name || targetTeamCode,
       department: targetUser.department || resolvedTeam?.name || targetTeamCode,
-      profileCode: targetProfile || activeExistingRecord?.profileCode || editingRecord?.profileCode || 'PR',
+      profileCode:
+        targetProfile || activeExistingRecord?.profileCode || editingRecord?.profileCode || '',
       periodId: selectedPeriodId,
       month: currentPeriod?.month || selectedMonth,
       year: currentPeriod?.year || selectedYear,

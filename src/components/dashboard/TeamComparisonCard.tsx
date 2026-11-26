@@ -1,5 +1,6 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   Code2,
   Share2,
@@ -100,10 +101,11 @@ const TEAM_CARD_STYLES: Record<
 
 export const TeamComparisonCard: React.FC = () => {
   const { teams, teamLeaderboards, setSelectedTeam, settings } = useApp();
+  const { filterLeaderboardTeams } = usePermissions();
   const sym = settings.currencySymbol || '$';
 
-  const activeTeams = teams.filter((t) => t.isActive !== false);
-  if (activeTeams.length === 0) return null;
+  const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
+  if (activeTeams.length <= 1) return null;
 
   const teamRows = activeTeams.map((team) => {
     const tid = team.id.toLowerCase();

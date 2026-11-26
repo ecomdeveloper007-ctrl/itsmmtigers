@@ -1,6 +1,7 @@
 import React from 'react';
 import { useSales } from '../../context/SalesContext';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   Building,
   Sparkles,
@@ -18,17 +19,20 @@ export const SalesDepartmentPerformanceView: React.FC = () => {
   } = useSales();
 
   const { selectedMonth, selectedYear, teams, profiles } = useApp();
-  const activeTeams = teams.filter((t) => t.isActive);
-  const activeProfiles = profiles.filter((p) => p.isActive);
+  const { filterLeaderboardTeams, filterScopedProfiles, canViewAllTeamLeaderboards } = usePermissions();
+  const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
+  const activeProfiles = filterScopedProfiles(profiles.filter((p) => p.isActive !== false));
   const currSymbol = salesSettings.currencySymbol || '₹';
 
   const departmentList =
     activeTeams.length > 0
       ? activeTeams
-      : [
+      : canViewAllTeamLeaderboards && teams.length === 0
+      ? [
           { id: 'it', code: 'IT', name: 'IT Sales Division', description: 'PR (Solutions), WR (Web Eng), HW (Cloud Infra)' },
           { id: 'smm', code: 'SMM', name: 'SMM Sales Division', description: 'DR (Direct Response), RR (Retainers & Growth)' },
-        ];
+        ]
+      : [];
 
   return (
     <div className="space-y-6">
@@ -53,11 +57,16 @@ export const SalesDepartmentPerformanceView: React.FC = () => {
       </div>
 
       {/* Dynamic Department Cards */}
+      {departmentList.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-[#e2ebd9] p-12 text-center text-xs text-[#666666]">
+          No departments available within your assigned team scope.
+        </div>
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {departmentList.map((team) => {
           const summary =
             departmentSummaries[team.code] ||
-            (team.code === 'IT' ? itDepartmentSummary : team.code === 'SMM' ? smmDepartmentSummary : {
+            (team.code === 'IT' && canViewAllTeamLeaderboards ? itDepartmentSummary : team.code === 'SMM' && canViewAllTeamLeaderboards ? smmDepartmentSummary : {
               department: team.code,
               employeeCount: 0,
               totalReachout: 0,
@@ -191,6 +200,7 @@ export const SalesDepartmentPerformanceView: React.FC = () => {
           );
         })}
       </div>
+      )}
     </div>
   );
 };

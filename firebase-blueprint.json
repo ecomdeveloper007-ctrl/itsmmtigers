@@ -10,13 +10,17 @@
         "name": { "type": "string" },
         "email": { "type": "string" },
         "password": { "type": "string" },
-        "role": { "type": "string", "enum": ["super_admin", "admin", "team_member"] },
+        "role": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "pending_approval", "rejected", "disabled"] },
         "department": { "type": "string" },
         "team": { "type": "string" },
         "teamId": { "type": "string" },
         "teamName": { "type": "string" },
         "profileCode": { "type": "string" },
+        "assignedTeams": { "type": "array" },
+        "assignedProfiles": { "type": "array" },
+        "leaderboardVisibilityMode": { "type": "string", "enum": ["own_only", "custom", "all"] },
+        "visibleLeaderboardTeams": { "type": "array" },
         "managerId": { "type": "string" },
         "managerName": { "type": "string" },
         "avatarUrl": { "type": "string" },
@@ -193,20 +197,25 @@
     },
     "RoleDefinition": {
       "title": "RoleDefinition",
-      "description": "Dynamic role definition and granular permission matrices",
+      "description": "Dynamic role definition with team/profile scope and granular permission matrices",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
         "description": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "scopeType": { "type": "string", "enum": ["global", "team", "profile", "both"] },
+        "assignedTeams": { "type": "array" },
+        "assignedProfiles": { "type": "array" },
         "isSystem": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
         "isActive": { "type": "boolean" },
         "permissions": { "type": "object" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" },
         "createdBy": { "type": "string" }
       },
-      "required": ["id", "name", "isActive", "permissions"]
+      "required": ["id", "name", "status", "scopeType", "permissions"]
     }
   },
   "firestore": {

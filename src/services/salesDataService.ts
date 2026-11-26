@@ -9,7 +9,7 @@ import {
   onSnapshot,
   Unsubscribe,
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, handleFirestoreError, isFirestorePermissionError, OperationType } from '../firebase';
 import {
   SalesEmployee,
   SalesPerformanceRecord,
@@ -22,14 +22,17 @@ import {
   DEFAULT_SALES_SETTINGS,
   computeCompleteSalesRecord,
   sanitizeSalesNumber,
+  calculateSalesLeaderboard,
 } from './salesCalculationService';
 import {
   isUserSuperAdmin,
   canUserManageRecord,
   validateRecordAccess,
-  findMatchingSalesEmployee,
 } from '../utils/salesAuthUtils';
 import { PermissionService } from './permissionService';
+import { resolveTeamsList, resolveProfilesList } from './calculationService';
+import { ProfileDefinitionConfig, TeamDefinition, UserProfile } from '../types';
+import { AppRole } from '../types/permissions';
 
 const SALES_LS_KEYS = {
   EMPLOYEES: 'tiger_sales_employees_v3',
@@ -128,13 +131,16 @@ export class SalesDataService {
     };
 
     const normalizeEmployee = (e: SalesEmployee): SalesEmployee => {
-      const assigned = e.assignedProfiles && e.assignedProfiles.length > 0
-        ? e.assignedProfiles
-        : [e.profileCode || 'PR'];
+      const assigned =
+        e.assignedProfiles && e.assignedProfiles.length > 0
+          ? e.assignedProfiles
+          : e.profileCode
+          ? [e.profileCode]
+          : [];
       return {
         ...e,
         assignedProfiles: assigned,
-        profileCode: assigned[0] || e.profileCode || 'PR',
+        profileCode: assigned[0] || e.profileCode || '',
       };
     };
 
@@ -153,33 +159,108 @@ export class SalesDataService {
         }
       }
     } catch (e) {
+      if (isFirestorePermissionError(e)) {
+        handleFirestoreError(e, OperationType.LIST, 'sales_employees');
+      }
       console.warn('Firestore fetch employees failed, fallback to local storage:', e);
     }
     const local = getFromStorage<SalesEmployee[]>(SALES_LS_KEYS.EMPLOYEES, []);
     return local.map(normalizeEmployee).filter((e) => !isDeleted(e));
   }
 
-  static async saveEmployee(employee: SalesEmployee, actor?: { id: string; name: string; role: string; email?: string }): Promise<SalesEmployee> {
+  private static async resolveScopeContext(): Promise<{
+    teams: TeamDefinition[];
+    profiles: ProfileDefinitionConfig[];
+  }> {
+    try {
+      const { DataService } = await import('./dataService');
+      const [appSettings, users] = await Promise.all([
+        DataService.getSettings(),
+        DataService.getUsers(),
+      ]);
+      const teams = resolveTeamsList(appSettings.teams, users);
+      const profiles = resolveProfilesList(appSettings.profiles, teams, users);
+      return { teams, profiles };
+    } catch {
+      return { teams: [], profiles: [] };
+    }
+  }
+
+  static async saveEmployee(
+    employee: SalesEmployee,
+    actor?: { id: string; uid?: string; userId?: string; name: string; role: string; email?: string }
+  ): Promise<SalesEmployee> {
     const all = await this.getEmployees();
     const idx = all.findIndex((e) => e.id === employee.id);
 
-    if (actor) {
-      const isSuper = isUserSuperAdmin(actor);
+    let auditActor = actor;
+    if (actor && actor.id !== 'system_sync') {
+      const [{ user: authActor, roles }, { teams, profiles }] = await Promise.all([
+        PermissionService.resolveAuthoritativeActor(actor),
+        this.resolveScopeContext(),
+      ]);
+      auditActor = {
+        id: authActor.uid,
+        uid: authActor.uid,
+        userId: authActor.userId,
+        name: authActor.name,
+        role: authActor.role,
+        email: authActor.email,
+      };
+      const isSuper = isUserSuperAdmin(authActor);
       const action = idx >= 0 ? 'edit' : 'create';
-      const hasPerm = isSuper || PermissionService.checkUserPermission(actor as any, 'sales.members', action);
+      const hasPerm = isSuper || PermissionService.checkUserPermission(authActor, 'sales.members', action, roles);
       if (!hasPerm) {
         throw new Error(`403 Forbidden: You do not have permission to ${action} sales members.`);
       }
+      if (!isSuper) {
+        if (idx >= 0) {
+          const existingEmp = all[idx];
+          const existingInScope = PermissionService.canAccessTargetEntity(
+            authActor,
+            {
+              team: existingEmp.department,
+              department: existingEmp.department,
+              profileCode: existingEmp.profileCode,
+              assignedProfiles: existingEmp.assignedProfiles,
+            },
+            roles,
+            teams,
+            profiles
+          );
+          if (!existingInScope) {
+            throw new Error('403 Forbidden: You cannot edit a sales member outside your assigned scope.');
+          }
+        }
+        const targetInScope = PermissionService.canAccessTargetEntity(
+          authActor,
+          {
+            team: employee.department,
+            department: employee.department,
+            profileCode: employee.profileCode,
+            assignedProfiles: employee.assignedProfiles,
+          },
+          roles,
+          teams,
+          profiles
+        );
+        if (!targetInScope) {
+          throw new Error('403 Forbidden: You cannot assign a sales member to a team or profile outside your scope.');
+        }
+      }
     }
 
-    const assigned = employee.assignedProfiles && employee.assignedProfiles.length > 0
-      ? employee.assignedProfiles
-      : [employee.profileCode || 'PR'];
+    const assigned =
+      employee.assignedProfiles && employee.assignedProfiles.length > 0
+        ? employee.assignedProfiles
+        : employee.profileCode
+        ? [employee.profileCode]
+        : [];
 
     const employeeWithTimestamp: SalesEmployee = {
       ...employee,
       assignedProfiles: assigned,
-      profileCode: assigned[0],
+      profileCode: assigned[0] || employee.profileCode || '',
       updatedAt: new Date().toISOString(),
     };
 
@@ -195,21 +276,21 @@ export class SalesDataService {
 
     if (db) {
       try {
-        await setDoc(doc(db, 'sales_employees', employee.id), employeeWithTimestamp);
+        await setDoc(doc(db, 'sales_employees', employee.id), sanitizeForFirestore(employeeWithTimestamp));
       } catch (e) {
         console.warn('Firestore save employee failed:', e);
       }
     }
 
-    if (actor) {
+    if (auditActor && auditActor.id !== 'system_sync') {
       this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: auditActor.id,
+        userName: auditActor.name,
+        userRole: auditActor.role,
         action: idx >= 0 ? 'UPDATE_SALES_EMPLOYEE' : 'CREATE_SALES_EMPLOYEE',
         entityType: 'employee',
         entityId: employee.id,
-        details: `${actor.name} ${idx >= 0 ? 'updated' : 'created'} Sales member ${employee.name} with profiles: ${assigned.join(', ')}`,
+        details: `${auditActor.name} ${idx >= 0 ? 'updated' : 'created'} Sales member ${employee.name} with profiles: ${assigned.join(', ')}`,
         newValue: employeeWithTimestamp,
       });
     }
@@ -217,21 +298,18 @@ export class SalesDataService {
     return employeeWithTimestamp;
   }
 
-  static async deleteEmployee(empId: string, actor?: { id: string; name: string; role: string; email?: string }): Promise<void> {
-    if (actor) {
-      const isSuper = isUserSuperAdmin(actor);
-      const hasPerm = isSuper || PermissionService.checkUserPermission(actor as any, 'sales.members', 'delete');
-      if (!hasPerm) {
-        throw new Error('403 Forbidden: You do not have permission to delete sales members.');
-      }
-    }
-
+  static async deleteEmployee(
+    empId: string,
+    actor?: { id: string; uid?: string; userId?: string; name: string; role: string; email?: string }
+  ): Promise<void> {
     const cleanId = (empId || '').trim();
     if (!cleanId) return;
     const cleanIdLower = cleanId.toLowerCase();
 
-    // 1. Collect all identifiers
-    const all = getFromStorage<SalesEmployee[]>(SALES_LS_KEYS.EMPLOYEES, []);
+    // 1. Collect all identifiers from live + cached employees
+    const liveEmployees = await this.getEmployees();
+    const cachedEmployees = getFromStorage<SalesEmployee[]>(SALES_LS_KEYS.EMPLOYEES, []);
+    const all = liveEmployees.length > 0 ? liveEmployees : cachedEmployees;
     const targetEmp = all.find(
       (e) =>
         (e.id && e.id.toLowerCase() === cleanIdLower) ||
@@ -239,6 +317,47 @@ export class SalesDataService {
         (e.email && e.email.toLowerCase() === cleanIdLower) ||
         (e.name && e.name.toLowerCase() === cleanIdLower)
     );
+
+    let auditActor = actor;
+    if (actor && actor.id !== 'system_sync') {
+      const [{ user: authActor, roles }, { teams, profiles }] = await Promise.all([
+        PermissionService.resolveAuthoritativeActor(actor),
+        this.resolveScopeContext(),
+      ]);
+      auditActor = {
+        id: authActor.uid,
+        uid: authActor.uid,
+        userId: authActor.userId,
+        name: authActor.name,
+        role: authActor.role,
+        email: authActor.email,
+      };
+      const isSuper = isUserSuperAdmin(authActor);
+      const hasPerm = isSuper || PermissionService.checkUserPermission(authActor, 'sales.members', 'delete', roles);
+      if (!hasPerm) {
+        throw new Error('403 Forbidden: You do not have permission to delete sales members.');
+      }
+      if (!isSuper) {
+        if (!targetEmp) {
+          throw new Error('403 Forbidden: Sales member not found or outside your assigned scope.');
+        }
+        const inScope = PermissionService.canAccessTargetEntity(
+          authActor,
+          {
+            team: targetEmp.department,
+            department: targetEmp.department,
+            profileCode: targetEmp.profileCode,
+            assignedProfiles: targetEmp.assignedProfiles,
+          },
+          roles,
+          teams,
+          profiles
+        );
+        if (!inScope) {
+          throw new Error('403 Forbidden: You cannot delete a sales member outside your assigned scope.');
+        }
+      }
+    }
 
     // 2. Add to tombstone deleted list
     const deleted = getFromStorage<string[]>(SALES_LS_KEYS.DELETED_EMPLOYEES, []);
@@ -354,21 +473,21 @@ export class SalesDataService {
       }
     }
 
-    if (actor) {
+    if (auditActor && auditActor.id !== 'system_sync') {
       this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: auditActor.id,
+        userName: auditActor.name,
+        userRole: auditActor.role,
         action: 'DELETE_SALES_EMPLOYEE',
         entityType: 'employee',
         entityId: cleanId,
-        details: `${actor.name} permanently deleted Sales member (${targetEmp?.name || cleanId}) and purged records.`,
+        details: `${auditActor.name} permanently deleted Sales member (${targetEmp?.name || cleanId}) and purged records.`,
       });
     }
   }
 
   /**
-   * Sync a UserProfile into Sales Employees roster
+   * Sync a UserProfile into Sales Employees roster dynamically using configured Teams & Profiles
    */
   static async syncUserToSales(user: {
     uid: string;
@@ -378,7 +497,9 @@ export class SalesDataService {
     avatarUrl?: string;
     department?: string;
     team?: string;
+    teamId?: string;
     profileCode?: string;
+    assignedProfiles?: string[];
     salesDepartment?: string;
     salesProfileCode?: SalesProfileCode;
     salesAssignedProfiles?: SalesProfileCode[];
@@ -386,14 +507,31 @@ export class SalesDataService {
     status?: string;
     joiningDate?: string;
   }): Promise<SalesEmployee> {
-    const rawProfiles = user.salesAssignedProfiles && user.salesAssignedProfiles.length > 0
-      ? user.salesAssignedProfiles
-      : user.salesProfileCode
-      ? [user.salesProfileCode]
-      : [(['PR', 'WR', 'HW'].includes(user.profileCode as any) ? (user.profileCode as SalesProfileCode) : 'PR')];
+    const { teams, profiles } = await this.resolveScopeContext();
 
+    const rawProfiles =
+      user.salesAssignedProfiles && user.salesAssignedProfiles.length > 0
+        ? user.salesAssignedProfiles
+        : user.salesProfileCode
+        ? [user.salesProfileCode]
+        : user.assignedProfiles && user.assignedProfiles.length > 0
+        ? user.assignedProfiles
+        : user.profileCode
+        ? [user.profileCode]
+        : [];
+
+    const primaryProfileCode = (rawProfiles[0] || '').toUpperCase();
+    const matchedProfile = profiles.find((p) => p.code.toUpperCase() === primaryProfileCode);
+
+    const rawTeamCandidate = user.salesDepartment || user.teamId || user.team || user.department || matchedProfile?.teamId || '';
+    const matchedTeam = teams.find(
+      (t) =>
+        t.id.toLowerCase() === rawTeamCandidate.trim().toLowerCase() ||
+        t.code.toLowerCase() === rawTeamCandidate.trim().toLowerCase() ||
+        t.name.toLowerCase() === rawTeamCandidate.trim().toLowerCase()
+    );
     const resolvedDept: SalesDepartment =
-      user.salesDepartment || (['PR', 'WR', 'HW'].includes(rawProfiles[0]) ? 'IT' : 'SMM');
+      matchedTeam?.code || user.salesDepartment || user.team || matchedProfile?.teamName || '';
 
     // Unmark from deleted if re-assigning
     const deleted = getFromStorage<string[]>(SALES_LS_KEYS.DELETED_EMPLOYEES, []);
@@ -415,7 +553,7 @@ export class SalesDataService {
       email: user.email,
       avatarUrl: user.avatarUrl,
       department: resolvedDept,
-      profileCode: rawProfiles[0] || 'PR',
+      profileCode: primaryProfileCode,
       assignedProfiles: rawProfiles,
       moduleAssignment: user.moduleAssignment || 'both',
       joiningDate: user.joiningDate || new Date().toISOString().split('T')[0],
@@ -491,24 +629,58 @@ export class SalesDataService {
    */
   static async saveRecord(
     record: SalesPerformanceRecord,
-    actor?: { id: string; name: string; role: string; userId?: string; email?: string }
+    actor?: { id: string; uid?: string; name: string; role: string; userId?: string; email?: string }
   ): Promise<SalesPerformanceRecord> {
     const all = await this.getRecords();
     const employees = await this.getEmployees();
 
-    // Backend-level security check
+    let authActor: UserProfile | undefined;
+    let resolvedRoles: AppRole[] | undefined;
+    let resolvedTeams: TeamDefinition[] = [];
+    let resolvedProfiles: ProfileDefinitionConfig[] = [];
+
     if (actor) {
-      const isSuper = isUserSuperAdmin(actor);
-      const canManageOthers = isSuper || PermissionService.checkUserPermission(actor as any, 'sales.performance_records', 'edit');
-      const accessCheck = validateRecordAccess(actor, record.employeeId, record.profileCode, employees, canManageOthers);
+      const [resolvedAuth, scopeCtx] = await Promise.all([
+        PermissionService.resolveAuthoritativeActor(actor),
+        this.resolveScopeContext(),
+      ]);
+      authActor = resolvedAuth.user;
+      resolvedRoles = resolvedAuth.roles;
+      resolvedTeams = scopeCtx.teams;
+      resolvedProfiles = scopeCtx.profiles;
+
+      const isSuper = isUserSuperAdmin(authActor);
+      const canManageOthers =
+        isSuper ||
+        PermissionService.checkUserPermission(authActor, 'sales.performance_records', 'edit', resolvedRoles) ||
+        PermissionService.checkUserPermission(authActor, 'sales.performance_records', 'create', resolvedRoles);
+      const accessCheck = validateRecordAccess(
+        authActor,
+        record.employeeId,
+        record.profileCode,
+        employees,
+        canManageOthers,
+        resolvedRoles,
+        resolvedTeams,
+        resolvedProfiles
+      );
       if (!accessCheck.allowed) {
         throw new Error(accessCheck.message || '403 Forbidden: Access Denied.');
       }
 
-      // If record is updating an existing record, verify that the existing record belongs to the actor as well
       const existingById = all.find((r) => r.id === record.id);
       if (existingById && !isSuper) {
-        if (!canUserManageRecord(existingById, actor, employees, canManageOthers)) {
+        if (
+          !canUserManageRecord(
+            existingById,
+            authActor,
+            employees,
+            canManageOthers,
+            resolvedRoles,
+            resolvedTeams,
+            resolvedProfiles
+          )
+        ) {
           throw new Error('403 Forbidden: You cannot overwrite another member\'s performance record.');
         }
       }
@@ -547,9 +719,20 @@ export class SalesDataService {
     };
 
     if (idx >= 0) {
-      // If updating matched record by key, also verify ownership of old record if not Super Admin
-      if (actor && !isUserSuperAdmin(actor)) {
-        if (!canUserManageRecord(all[idx], actor, employees)) {
+      if (authActor && !isUserSuperAdmin(authActor)) {
+        const canManageOthers =
+          PermissionService.checkUserPermission(authActor, 'sales.performance_records', 'edit', resolvedRoles);
+        if (
+          !canUserManageRecord(
+            all[idx],
+            authActor,
+            employees,
+            canManageOthers,
+            resolvedRoles,
+            resolvedTeams,
+            resolvedProfiles
+          )
+        ) {
           throw new Error('403 Forbidden: You cannot overwrite another member\'s performance record.');
         }
       }
@@ -570,18 +753,23 @@ export class SalesDataService {
       }
     }
 
-    if (actor) {
-      const periodLabel = isDaily ? `Daily (${recToSave.entryDate})` : `Weekly (${recToSave.week}, ${recToSave.month} ${recToSave.year})`;
+    if (authActor || actor) {
+      const logUser = authActor
+        ? { id: authActor.uid, name: authActor.name, role: authActor.role }
+        : actor!;
+      const periodLabel = isDaily
+        ? `Daily (${recToSave.entryDate})`
+        : `Weekly (${recToSave.week}, ${recToSave.month} ${recToSave.year})`;
       this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: logUser.id,
+        userName: logUser.name,
+        userRole: logUser.role,
         action: idx >= 0 ? 'UPDATE_PERFORMANCE_RECORD' : 'CREATE_PERFORMANCE_RECORD',
         actionCategory: 'performance',
         entityType: 'record',
         recordType: isDaily ? 'Performance Record (Daily)' : 'Performance Record (Weekly)',
         entityId: recToSave.id,
-        details: `${actor.name} ${idx >= 0 ? 'updated' : 'entered'} ${recToSave.profileCode} ${periodLabel} performance for ${recToSave.employeeName} (Reachouts: ${recToSave.reachouts}, Conversions: ${recToSave.conversions}, Follow-ups: ${recToSave.followups}, Order Value: ₹${recToSave.orderValue}, Score: ${recToSave.totalPerformanceScore}/100)`,
+        details: `${logUser.name} ${idx >= 0 ? 'updated' : 'entered'} ${recToSave.profileCode} ${periodLabel} performance for ${recToSave.employeeName} (Reachouts: ${recToSave.reachouts}, Conversions: ${recToSave.conversions}, Follow-ups: ${recToSave.followups}, Order Value: ₹${recToSave.orderValue}, Score: ${recToSave.totalPerformanceScore}/100)`,
         previousValue: idx >= 0 ? all[idx] : undefined,
         newValue: recToSave,
         status: 'Success',
@@ -594,7 +782,7 @@ export class SalesDataService {
 
   static async deleteRecord(
     recordId: string,
-    actor?: { id: string; name: string; role: string; userId?: string; email?: string }
+    actor?: { id: string; uid?: string; name: string; role: string; userId?: string; email?: string }
   ): Promise<void> {
     const cleanId = (recordId || '').trim();
     const cleanIdLower = cleanId.toLowerCase();
@@ -607,11 +795,34 @@ export class SalesDataService {
     );
     const employees = await this.getEmployees();
 
-    if (actor && targetRec) {
-      const isSuper = isUserSuperAdmin(actor);
-      const canManageOthers = isSuper || PermissionService.checkUserPermission(actor as any, 'sales.performance_records', 'delete');
-      if (!isSuper && !canUserManageRecord(targetRec, actor, employees, canManageOthers)) {
-        throw new Error('403 Forbidden: You cannot delete another member\'s performance record.');
+    let auditActor = actor;
+    if (actor) {
+      const [{ user: authActor, roles }, { teams, profiles }] = await Promise.all([
+        PermissionService.resolveAuthoritativeActor(actor),
+        this.resolveScopeContext(),
+      ]);
+      auditActor = {
+        id: authActor.uid,
+        uid: authActor.uid,
+        userId: authActor.userId,
+        name: authActor.name,
+        role: authActor.role,
+        email: authActor.email,
+      };
+      const isSuper = isUserSuperAdmin(authActor);
+      if (!isSuper) {
+        if (!targetRec) {
+          throw new Error('403 Forbidden: Record not found or outside your assigned scope.');
+        }
+        const canManageOthers = PermissionService.checkUserPermission(
+          authActor,
+          'sales.performance_records',
+          'delete',
+          roles
+        );
+        if (!canUserManageRecord(targetRec, authActor, employees, canManageOthers, roles, teams, profiles)) {
+          throw new Error('403 Forbidden: You cannot delete another member\'s performance record or records outside your scope.');
+        }
       }
     }
 
@@ -652,21 +863,21 @@ export class SalesDataService {
       }
     }
 
-    if (actor) {
+    if (auditActor) {
       const isDaily = targetRec?.entryType === 'daily';
       const periodLabel = isDaily
         ? `Daily (${targetRec?.entryDate})`
         : `Weekly (${targetRec?.week || 'Weekly'}, ${targetRec?.month || ''} ${targetRec?.year || ''})`;
       this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: auditActor.id,
+        userName: auditActor.name,
+        userRole: auditActor.role,
         action: 'DELETE_PERFORMANCE_RECORD',
         actionCategory: 'performance',
         entityType: 'record',
         recordType: isDaily ? 'Performance Record (Daily)' : 'Performance Record (Weekly)',
         entityId: cleanId,
-        details: `${actor.name} deleted ${targetRec?.profileCode || ''} performance record for ${targetRec?.employeeName || cleanId} (${periodLabel}).`,
+        details: `${auditActor.name} deleted ${targetRec?.profileCode || ''} performance record for ${targetRec?.employeeName || cleanId} (${periodLabel}).`,
         previousValue: targetRec,
         status: 'Success',
         source: 'UI',
@@ -693,11 +904,24 @@ export class SalesDataService {
 
   static async saveSettings(
     settings: SalesRewardSettings,
-    actor?: { id: string; name: string; role: string; email?: string }
+    actor?: { id: string; uid?: string; userId?: string; name: string; role: string; email?: string }
   ): Promise<SalesRewardSettings> {
+    let auditActor = actor;
     if (actor) {
-      const isSuper = isUserSuperAdmin(actor);
-      const hasPerm = isSuper || PermissionService.checkUserPermission(actor as any, 'sales.kpi_config', 'edit');
+      const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+      auditActor = {
+        id: authActor.uid,
+        uid: authActor.uid,
+        userId: authActor.userId,
+        name: authActor.name,
+        role: authActor.role,
+        email: authActor.email,
+      };
+      const isSuper = isUserSuperAdmin(authActor);
+      const hasPerm =
+        isSuper ||
+        PermissionService.checkUserPermission(authActor, 'sales.targets', 'edit', roles) ||
+        PermissionService.checkUserPermission(authActor, 'sales.rewards', 'edit', roles);
       if (!hasPerm) {
         throw new Error('403 Forbidden: You do not have permission to update targets, KPIs, and reward settings.');
       }
@@ -718,15 +942,15 @@ export class SalesDataService {
       }
     }
 
-    if (actor) {
+    if (auditActor) {
       this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: auditActor.id,
+        userName: auditActor.name,
+        userRole: auditActor.role,
         action: 'UPDATE_SALES_SETTINGS',
         entityType: 'settings',
         entityId: 'global_config',
-        details: `${actor.name} updated Sales Targets, Scoring Weights, and Reward Slabs.`,
+        details: `${auditActor.name} updated Sales Targets, Scoring Weights, and Reward Slabs.`,
         previousValue: prev,
         newValue: toSave,
       });
@@ -735,10 +959,16 @@ export class SalesDataService {
     return toSave;
   }
 
-  static async resetSettingsToDefault(actor?: { id: string; name: string; role: string; email?: string }): Promise<SalesRewardSettings> {
+  static async resetSettingsToDefault(
+    actor?: { id: string; uid?: string; userId?: string; name: string; role: string; email?: string }
+  ): Promise<SalesRewardSettings> {
     if (actor) {
-      const isSuper = isUserSuperAdmin(actor);
-      const hasPerm = isSuper || PermissionService.checkUserPermission(actor as any, 'sales.kpi_config', 'edit');
+      const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+      const isSuper = isUserSuperAdmin(authActor);
+      const hasPerm =
+        isSuper ||
+        PermissionService.checkUserPermission(authActor, 'sales.targets', 'edit', roles) ||
+        PermissionService.checkUserPermission(authActor, 'sales.rewards', 'edit', roles);
       if (!hasPerm) {
         throw new Error('403 Forbidden: You do not have permission to reset sales targets and settings.');
       }
@@ -747,18 +977,39 @@ export class SalesDataService {
   }
 
   /**
-   * Import Performance Records from CSV with Admin / Super Admin validation
+   * Import Performance Records from CSV with Role, Permission & Team/Profile Scope Validation
    */
   static async importSalesCSV(
     csvText: string,
-    actor?: { id: string; name: string; role: string; email?: string }
+    actor?: { id: string; uid?: string; userId?: string; name: string; role: string; email?: string }
   ): Promise<{ success: boolean; count: number; errors: string[] }> {
+    let authActor: UserProfile | undefined;
+    let resolvedRoles: AppRole[] | undefined;
+    let resolvedTeams: TeamDefinition[] = [];
+    let resolvedProfiles: ProfileDefinitionConfig[] = [];
+
     if (actor) {
-      const isSuper = isUserSuperAdmin(actor);
-      const hasPerm = isSuper || PermissionService.checkUserPermission(actor as any, 'sales.performance_records', 'create');
+      const [resolvedAuth, scopeCtx] = await Promise.all([
+        PermissionService.resolveAuthoritativeActor(actor),
+        this.resolveScopeContext(),
+      ]);
+      authActor = resolvedAuth.user;
+      resolvedRoles = resolvedAuth.roles;
+      resolvedTeams = scopeCtx.teams;
+      resolvedProfiles = scopeCtx.profiles;
+
+      const isSuper = isUserSuperAdmin(authActor);
+      const hasPerm =
+        isSuper ||
+        PermissionService.checkUserPermission(authActor, 'sales.import_export', 'import', resolvedRoles) ||
+        PermissionService.checkUserPermission(authActor, 'sales.performance_records', 'create', resolvedRoles);
       if (!hasPerm) {
         throw new Error('403 Forbidden: You do not have permission to import sales records via CSV.');
       }
+    } else {
+      const scopeCtx = await this.resolveScopeContext();
+      resolvedTeams = scopeCtx.teams;
+      resolvedProfiles = scopeCtx.profiles;
     }
 
     const employees = await this.getEmployees();
@@ -788,15 +1039,6 @@ export class SalesDataService {
       });
 
       const empName = rowObj['employee'] || rowObj['name'] || rowObj['sales member'] || cols[0];
-      const code = (rowObj['profile'] || rowObj['profilecode'] || cols[2] || 'PR').toUpperCase() as SalesProfileCode;
-      const month = rowObj['month'] || cols[3] || 'September';
-      const year = Number(rowObj['year']) || 2026;
-      const week = rowObj['week'] || 'Week 1';
-      const reachouts = Number(rowObj['total reachout'] || rowObj['reachout'] || rowObj['reachouts'] || cols[4] || 0);
-      const conversions = Number(rowObj['order convert'] || rowObj['conversions'] || rowObj['orders'] || cols[5] || 0);
-      const followups = Number(rowObj['follow-up sent'] || rowObj['followup sent'] || rowObj['followups'] || cols[7] || 0);
-      const orderValue = Number(rowObj['order value'] || rowObj['ordervalue'] || rowObj['value'] || 0);
-
       const emp = employees.find(
         (e) => e.name.toLowerCase() === empName.toLowerCase() || (e.email && e.email.toLowerCase() === empName.toLowerCase())
       );
@@ -806,11 +1048,62 @@ export class SalesDataService {
         continue;
       }
 
+      const code = (
+        rowObj['profile'] ||
+        rowObj['profilecode'] ||
+        cols[2] ||
+        emp.profileCode ||
+        ''
+      ).toUpperCase() as SalesProfileCode;
+      const month = rowObj['month'] || cols[3] || 'September';
+      const year = Number(rowObj['year']) || 2026;
+      const week = rowObj['week'] || 'Week 1';
+      const reachouts = sanitizeSalesNumber(Number(rowObj['total reachout'] || rowObj['reachout'] || rowObj['reachouts'] || cols[4] || 0));
+      const conversions = sanitizeSalesNumber(Number(rowObj['order convert'] || rowObj['conversions'] || rowObj['orders'] || cols[5] || 0));
+      const followups = sanitizeSalesNumber(Number(rowObj['follow-up sent'] || rowObj['followup sent'] || rowObj['followups'] || cols[7] || 0));
+      const orderValue = sanitizeSalesNumber(Number(rowObj['order value'] || rowObj['ordervalue'] || rowObj['value'] || 0));
+
+      const matchedProfile = resolvedProfiles.find((p) => p.code.toUpperCase() === code);
+      const matchedTeam = resolvedTeams.find(
+        (t) =>
+          (emp.department && (t.code.toLowerCase() === emp.department.toLowerCase() || t.id.toLowerCase() === emp.department.toLowerCase())) ||
+          (matchedProfile && t.id.toLowerCase() === matchedProfile.teamId.toLowerCase())
+      );
+      const resolvedDepartment =
+        rowObj['department'] ||
+        rowObj['team'] ||
+        emp.department ||
+        matchedTeam?.code ||
+        matchedProfile?.teamName ||
+        '';
+
+      if (authActor) {
+        const isSuper = isUserSuperAdmin(authActor);
+        const canManageOthers =
+          isSuper ||
+          PermissionService.checkUserPermission(authActor, 'sales.performance_records', 'create', resolvedRoles) ||
+          PermissionService.checkUserPermission(authActor, 'sales.performance_records', 'edit', resolvedRoles);
+        const rowAccess = validateRecordAccess(
+          authActor,
+          emp.id,
+          code,
+          employees,
+          canManageOthers,
+          resolvedRoles,
+          resolvedTeams,
+          resolvedProfiles
+        );
+        if (!rowAccess.allowed) {
+          errors.push(`Row ${lineNum}: ${rowAccess.message || '403 Forbidden - outside your assigned scope.'}`);
+          continue;
+        }
+      }
+
       const recordToCompute: SalesPerformanceRecord = {
         id: `sales_rec_${emp.id}_${code}_${week.replace(' ', '_')}_${month}_${year}`,
         employeeId: emp.id,
         employeeName: emp.name,
-        department: ['PR', 'WR', 'HW'].includes(code) ? 'IT' : 'SMM',
+        department: resolvedDepartment,
         profileCode: code,
         week,
         month,
@@ -829,7 +1122,7 @@ export class SalesDataService {
         rewardEligibility: 'Not Eligible',
         rewardLevel: 'Standard',
         rewardAmount: 0,
-        submittedBy: actor.name || 'Admin Import',
+        submittedBy: authActor?.name || actor?.name || 'Admin Import',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
@@ -839,15 +1132,18 @@ export class SalesDataService {
       savedCount++;
     }
 
-    if (actor) {
+    if (authActor || actor) {
+      const logUser = authActor
+        ? { id: authActor.uid, name: authActor.name, role: authActor.role }
+        : actor!;
       this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: logUser.id,
+        userName: logUser.name,
+        userRole: logUser.role,
         action: 'IMPORT_SALES_RECORDS',
         entityType: 'record',
         entityId: 'csv_bulk_import',
-        details: `${actor.name} imported ${savedCount} performance records via CSV.`,
+        details: `${logUser.name} imported ${savedCount} performance records via CSV.`,
       });
     }
 
@@ -859,34 +1155,85 @@ export class SalesDataService {
   }
 
   // --- AUDIT LOGS ---
-  static async getAuditLogs(actor?: { role?: string; email?: string }): Promise<SalesAuditLog[]> {
+  static async getAuditLogs(actor?: { id?: string; uid?: string; userId?: string; role?: string; email?: string }): Promise<SalesAuditLog[]> {
     // Backend security check: Only authorized roles can view Audit Logs
+    let authActor: UserProfile | undefined;
+    let resolvedRoles: AppRole[] | undefined;
+    let resolvedTeams: TeamDefinition[] = [];
+    let resolvedProfiles: ProfileDefinitionConfig[] = [];
+
     if (actor) {
-      const isSuper = isUserSuperAdmin(actor);
-      const hasPerm = isSuper || PermissionService.checkUserPermission(actor as any, 'sales.audit', 'view');
+      const [resolvedAuth, scopeCtx] = await Promise.all([
+        PermissionService.resolveAuthoritativeActor(actor),
+        this.resolveScopeContext(),
+      ]);
+      authActor = resolvedAuth.user;
+      resolvedRoles = resolvedAuth.roles;
+      resolvedTeams = scopeCtx.teams;
+      resolvedProfiles = scopeCtx.profiles;
+
+      const isSuper = isUserSuperAdmin(authActor);
+      const hasPerm =
+        isSuper ||
+        PermissionService.checkUserPermission(authActor, 'sales.audit_logs', 'view', resolvedRoles) ||
+        PermissionService.checkUserPermission(authActor, 'sales.audit', 'view', resolvedRoles);
       if (!hasPerm) {
         throw new Error('403 Forbidden: You do not have permission to access Audit Logs.');
       }
     }
 
+    let logs: SalesAuditLog[] = [];
     try {
       if (db) {
         const snap = await getDocs(collection(db, 'sales_audit_logs'));
         if (!snap.empty) {
-          const logs = snap.docs.map((d) => d.data() as SalesAuditLog);
+          logs = snap.docs.map((d) => d.data() as SalesAuditLog);
           logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
           saveToStorage(SALES_LS_KEYS.AUDIT_LOGS, logs);
-          return logs;
         } else {
           saveToStorage(SALES_LS_KEYS.AUDIT_LOGS, []);
           return [];
         }
+      } else {
+        logs = getFromStorage<SalesAuditLog[]>(SALES_LS_KEYS.AUDIT_LOGS, []);
+        logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
       }
     } catch (e) {
       console.warn('Firestore fetch audit logs failed, fallback to local storage:', e);
+      logs = getFromStorage<SalesAuditLog[]>(SALES_LS_KEYS.AUDIT_LOGS, []);
+      logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
     }
-    const local = getFromStorage<SalesAuditLog[]>(SALES_LS_KEYS.AUDIT_LOGS, []);
-    return local.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+    if (authActor && !isUserSuperAdmin(authActor)) {
+      const scope = PermissionService.resolveUserDataScope(authActor, resolvedRoles, resolvedTeams, resolvedProfiles);
+      if (!scope.isUnrestricted) {
+        if (scope.isInactiveRole) return [];
+        const employees = await this.getEmployees();
+        const scopedEmps = PermissionService.filterSalesEmployeesByScope(
+          authActor,
+          employees,
+          resolvedRoles,
+          resolvedTeams,
+          resolvedProfiles
+        );
+        const allowedEmpIds = new Set(scopedEmps.flatMap((e) => [e.id, e.userId || '']).filter(Boolean));
+        logs = logs.filter((log) => {
+          if (log.userId === authActor!.uid || log.userId === authActor!.userId) return true;
+          if (log.entityType === 'employee' && allowedEmpIds.has(log.entityId)) return true;
+          if (log.newValue && (log.newValue.department || log.newValue.profileCode)) {
+            return PermissionService.matchesEntityScope(
+              scope,
+              { team: log.newValue.department, department: log.newValue.department, profileCode: log.newValue.profileCode },
+              resolvedTeams,
+              resolvedProfiles
+            );
+          }
+          return false;
+        });
+      }
+    }
+
+    return logs;
   }
 
   static async logAudit(entry: Omit<SalesAuditLog, 'id' | 'timestamp'>): Promise<void> {
@@ -941,9 +1288,12 @@ export class SalesDataService {
     currentUser: { uid?: string; userId?: string; email?: string; name?: string; role?: string } | null | undefined,
     targetEmployeeId: string,
     profileCode: SalesProfileCode,
-    employees: SalesEmployee[]
+    employees: SalesEmployee[],
+    roles?: AppRole[],
+    teams: TeamDefinition[] = [],
+    profiles: ProfileDefinitionConfig[] = []
   ): { allowed: boolean; message?: string } {
-    return validateRecordAccess(currentUser, targetEmployeeId, profileCode, employees);
+    return validateRecordAccess(currentUser, targetEmployeeId, profileCode, employees, undefined, roles, teams, profiles);
   }
 
   // --- SUBSCRIPTIONS ---
@@ -957,13 +1307,16 @@ export class SalesDataService {
           const items = snap.docs
             .map((d) => {
               const data = d.data() as SalesEmployee;
-              const assigned = data.assignedProfiles && data.assignedProfiles.length > 0
-                ? data.assignedProfiles
-                : [data.profileCode || 'PR'];
+              const assigned =
+                data.assignedProfiles && data.assignedProfiles.length > 0
+                  ? data.assignedProfiles
+                  : data.profileCode
+                  ? [data.profileCode]
+                  : [];
               return {
                 ...data,
                 assignedProfiles: assigned,
-                profileCode: assigned[0],
+                profileCode: assigned[0] || data.profileCode || '',
               };
             })
             .filter((e) => {
@@ -983,6 +1336,9 @@ export class SalesDataService {
           callback(items);
         },
         (error) => {
+          if (isFirestorePermissionError(error)) {
+            handleFirestoreError(error, OperationType.LIST, 'sales_employees');
+          }
           console.warn('Real-time sales employees subscription warning:', error);
           const cached = getFromStorage<SalesEmployee[]>(SALES_LS_KEYS.EMPLOYEES, []);
           callback(cached);
@@ -1023,6 +1379,9 @@ export class SalesDataService {
           callback(items);
         },
         (error) => {
+          if (isFirestorePermissionError(error)) {
+            handleFirestoreError(error, OperationType.LIST, 'sales_records');
+          }
           console.warn('Real-time sales records subscription warning:', error);
           const cached = getFromStorage<SalesPerformanceRecord[]>(SALES_LS_KEYS.RECORDS, []);
           callback(cached);
@@ -1047,6 +1406,9 @@ export class SalesDataService {
           }
         },
         (error) => {
+          if (isFirestorePermissionError(error)) {
+            handleFirestoreError(error, OperationType.GET, 'sales_settings/global_config');
+          }
           console.warn('Real-time sales settings subscription warning:', error);
           const cached = getFromStorage<SalesRewardSettings>(SALES_LS_KEYS.SETTINGS, DEFAULT_SALES_SETTINGS);
           callback(cached);
@@ -1056,5 +1418,125 @@ export class SalesDataService {
       console.warn('Subscription error for sales settings:', e);
       return () => {};
     }
+  }
+
+  /**
+   * Authoritative, team-scoped Sales leaderboard query. Rejects unauthorized department requests with 403.
+   */
+  static async getAuthorizedSalesLeaderboard(
+    actor: { uid?: string; userId?: string; email?: string; name?: string; role?: string },
+    requestedDepartment: string,
+    options: { month?: string; year?: number; week?: string; periodType?: 'weekly' | 'monthly' | 'daily'; date?: string } = {}
+  ) {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    const { DataService } = await import('./dataService');
+    const [globalSettings, users, employees, records, salesSettings] = await Promise.all([
+      DataService.getSettings(),
+      DataService.getUsers(),
+      this.getEmployees(),
+      this.getRecords(),
+      this.getSettings(),
+    ]);
+
+    const teams = resolveTeamsList(globalSettings.teams, users);
+    const profiles = resolveProfilesList(globalSettings.profiles, teams, users);
+
+    PermissionService.assertCanViewTeamLeaderboard(
+      authActor,
+      requestedDepartment,
+      roles,
+      teams,
+      profiles
+    );
+
+    const visibleEmployees = PermissionService.filterSalesEmployeesForLeaderboard(
+      authActor,
+      employees,
+      roles,
+      teams,
+      profiles
+    );
+    const visibleRecords = PermissionService.filterSalesRecordsForLeaderboard(
+      authActor,
+      records,
+      employees,
+      roles,
+      teams,
+      profiles
+    );
+
+    const now = new Date();
+    const month = options.month || now.toLocaleString('en-US', { month: 'long' });
+    const year = options.year || now.getFullYear();
+
+    return calculateSalesLeaderboard(
+      visibleEmployees,
+      visibleRecords,
+      salesSettings,
+      month,
+      year,
+      options.week || 'all',
+      requestedDepartment,
+      'all',
+      'all',
+      '',
+      options.periodType || 'monthly',
+      options.date,
+      'all'
+    );
+  }
+
+  /**
+   * Authoritative, team-scoped Sales employee lookup. Rejects cross-team lookups with 403.
+   */
+  static async getAuthorizedSalesEmployeeDetails(
+    actor: { uid?: string; userId?: string; email?: string; name?: string; role?: string },
+    targetEmpId: string
+  ): Promise<{ employee: SalesEmployee; records: SalesPerformanceRecord[] }> {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    const { DataService } = await import('./dataService');
+    const [globalSettings, users, employees, records] = await Promise.all([
+      DataService.getSettings(),
+      DataService.getUsers(),
+      this.getEmployees(),
+      this.getRecords(),
+    ]);
+
+    const teams = resolveTeamsList(globalSettings.teams, users);
+    const profiles = resolveProfilesList(globalSettings.profiles, teams, users);
+
+    const emp = employees.find(
+      (e) =>
+        e.id === targetEmpId ||
+        e.userId === targetEmpId ||
+        e.email.toLowerCase() === targetEmpId.toLowerCase()
+    );
+    if (!emp) {
+      throw new Error('Sales employee not found.');
+    }
+
+    const canView = PermissionService.canViewTargetInLeaderboard(
+      authActor,
+      {
+        team: emp.department,
+        department: emp.department,
+        profileCode: emp.profileCode,
+        assignedProfiles: emp.assignedProfiles,
+      },
+      roles,
+      teams,
+      profiles
+    );
+
+    if (!canView) {
+      throw new Error('403 Forbidden: You do not have permission to view this sales employee.');
+    }
+
+    const empRecords = records.filter(
+      (r) =>
+        r.employeeId === emp.id ||
+        (emp.userId && r.employeeId === emp.userId)
+    );
+    return { employee: emp, records: empRecords };
   }
 }

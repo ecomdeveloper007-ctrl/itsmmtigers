@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import confetti from 'canvas-confetti';
 import { SalesWinnerSection } from './SalesWinnerSection';
 import { getKPIsForUser } from '../../services/calculationService';
@@ -33,21 +34,60 @@ export const WinnerModal: React.FC = () => {
     settings,
     kpis,
   } = useApp();
+  const {
+    filterLeaderboardTeams,
+    canViewAllTeamLeaderboards,
+    canAccessSection,
+    hasPermission,
+  } = usePermissions();
 
-  const [activeWinnerDivision, setActiveWinnerDivision] = React.useState<string>('active');
   const sym = settings.currencySymbol || '$';
 
-  const activeTeams = teams.filter((t) => t.isActive !== false);
+  const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
+  const [activeWinnerDivision, setActiveWinnerDivision] = React.useState<string>(() =>
+    canViewAllTeamLeaderboards ? 'active' : activeTeams[0]?.id.toLowerCase() || '__no_team__'
+  );
+
   const selectedDivTeam = activeTeams.find(
     (t) =>
       t.id.toLowerCase() === activeWinnerDivision.toLowerCase() ||
       t.code.toLowerCase() === activeWinnerDivision.toLowerCase()
   );
 
+  useEffect(() => {
+    if (canViewAllTeamLeaderboards) {
+      if (activeWinnerDivision !== 'active' && !selectedDivTeam) {
+        setActiveWinnerDivision('active');
+      }
+      return;
+    }
+    const firstId = activeTeams[0]?.id.toLowerCase() || '__no_team__';
+    if (activeWinnerDivision === 'active' || !selectedDivTeam) {
+      if (activeWinnerDivision !== firstId) {
+        setActiveWinnerDivision(firstId);
+      }
+    }
+  }, [activeWinnerDivision, activeTeams, canViewAllTeamLeaderboards, selectedDivTeam]);
+
+  const canViewSalesWinner =
+    canAccessSection('sales.winner') ||
+    hasPermission('sales.dashboard', 'view') ||
+    hasPermission('sales.rewards', 'manage');
+  const canViewPMWinner =
+    canAccessSection('pm.winner') || hasPermission('pm.leaderboard', 'view');
+
+  const emptyDataset = {
+    rankings: [],
+    top3: [],
+    winner: undefined,
+  };
+
   const currentDataset =
-    activeWinnerDivision === 'active'
+    activeWinnerDivision === 'active' && canViewAllTeamLeaderboards
       ? leaderboardData
-      : teamLeaderboards[activeWinnerDivision.toLowerCase()] || leaderboardData;
+      : selectedDivTeam
+      ? teamLeaderboards[selectedDivTeam.id.toLowerCase()] || emptyDataset
+      : emptyDataset;
 
   const { winner, top3, rankings } = currentDataset;
 
@@ -130,30 +170,34 @@ export const WinnerModal: React.FC = () => {
 
           <div className="flex items-center gap-2 self-end sm:self-auto">
             <div className="inline-flex items-center p-1 rounded-xl bg-[#eaeaea] border border-[#d8d8d8]">
-              <button
-                type="button"
-                onClick={() => setWinnerModalModule('sales')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-                  winnerModalModule === 'sales'
-                    ? 'bg-[#8cc540] text-[#101010] shadow-xs'
-                    : 'text-[#666666] hover:text-[#101010]'
-                }`}
-              >
-                <Briefcase className="w-3.5 h-3.5" />
-                <span>Sales Winner</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWinnerModalModule('pm')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-                  winnerModalModule === 'pm'
-                    ? 'bg-[#8cc540] text-[#101010] shadow-xs'
-                    : 'text-[#666666] hover:text-[#101010]'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>PM Winner</span>
-              </button>
+              {canViewSalesWinner && (
+                <button
+                  type="button"
+                  onClick={() => setWinnerModalModule('sales')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    winnerModalModule === 'sales'
+                      ? 'bg-[#8cc540] text-[#101010] shadow-xs'
+                      : 'text-[#666666] hover:text-[#101010]'
+                  }`}
+                >
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>Sales Winner</span>
+                </button>
+              )}
+              {canViewPMWinner && (
+                <button
+                  type="button"
+                  onClick={() => setWinnerModalModule('pm')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    winnerModalModule === 'pm'
+                      ? 'bg-[#8cc540] text-[#101010] shadow-xs'
+                      : 'text-[#666666] hover:text-[#101010]'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>PM Winner</span>
+                </button>
+              )}
             </div>
 
             <button
@@ -197,43 +241,47 @@ export const WinnerModal: React.FC = () => {
                 </p>
 
                 {/* Dynamic Division Switching Buttons */}
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-2 print:hidden">
-                  <button
-                    type="button"
-                    onClick={() => setActiveWinnerDivision('active')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                      activeWinnerDivision === 'active'
-                        ? 'bg-[#8cc540] text-[#101010] shadow-sm'
-                        : 'bg-[#f5f5f5] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
-                    }`}
-                  >
-                    Overall Winner
-                  </button>
-                  {activeTeams.map((team) => {
-                    const tid = team.id.toLowerCase();
-                    const isSelected = activeWinnerDivision.toLowerCase() === tid;
-                    const activeColor =
-                      tid === 'it'
-                        ? 'bg-blue-600 text-white shadow-sm'
-                        : tid === 'smm'
-                        ? 'bg-purple-600 text-white shadow-sm'
-                        : 'bg-emerald-600 text-white shadow-sm';
-                    return (
+                {(canViewAllTeamLeaderboards || activeTeams.length > 1) && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2 print:hidden">
+                    {canViewAllTeamLeaderboards && (
                       <button
                         type="button"
-                        key={team.id}
-                        onClick={() => setActiveWinnerDivision(tid)}
+                        onClick={() => setActiveWinnerDivision('active')}
                         className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                          isSelected
-                            ? activeColor
+                          activeWinnerDivision === 'active'
+                            ? 'bg-[#8cc540] text-[#101010] shadow-sm'
                             : 'bg-[#f5f5f5] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
                         }`}
                       >
-                        {team.name} Winner
+                        Overall Winner
                       </button>
-                    );
-                  })}
-                </div>
+                    )}
+                    {activeTeams.map((team) => {
+                      const tid = team.id.toLowerCase();
+                      const isSelected = activeWinnerDivision.toLowerCase() === tid;
+                      const activeColor =
+                        tid === 'it'
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : tid === 'smm'
+                          ? 'bg-purple-600 text-white shadow-sm'
+                          : 'bg-emerald-600 text-white shadow-sm';
+                      return (
+                        <button
+                          type="button"
+                          key={team.id}
+                          onClick={() => setActiveWinnerDivision(tid)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                            isSelected
+                              ? activeColor
+                              : 'bg-[#f5f5f5] text-[#666666] hover:text-[#101010] border border-[#e2ebd9]'
+                          }`}
+                        >
+                          {team.name} Winner
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {winner ? (

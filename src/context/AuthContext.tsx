@@ -14,14 +14,31 @@ interface AuthContextType {
     email: string;
     password?: string;
     department?: string;
-    team?: 'IT' | 'SMM' | 'Operations' | 'Leadership';
+    team?: string;
+    teamId?: string;
     profileCode?: ProfileCode;
+    assignedTeams?: string[];
+    assignedProfiles?: string[];
     avatarUrl?: string;
     notes?: string;
   }) => Promise<{ success: boolean; message?: string }>;
-  approveUser: (userId: string, assignedRole?: UserRole, assignedProfileCode?: ProfileCode) => Promise<void>;
-  rejectUser: (userId: string, reason?: string) => Promise<void>;
-  deleteUser: (userId: string) => Promise<void>;
+  approveUser: (
+    userId: string,
+    assignedRole?: UserRole,
+    assignedProfileCodeOrOptions?:
+      | ProfileCode
+      | {
+          profileCode?: ProfileCode;
+          moduleAssignment?: 'pm' | 'sales' | 'both';
+          teamId?: string;
+          team?: string;
+          department?: string;
+          assignedTeams?: string[];
+          assignedProfiles?: string[];
+        }
+  ) => Promise<{ success: boolean; message?: string }>;
+  rejectUser: (userId: string, reason?: string) => Promise<{ success: boolean; message?: string }>;
+  deleteUser: (userId: string) => Promise<{ success: boolean; message?: string }>;
   logout: () => void;
   switchUser: (userId: string) => void;
   updateCurrentUserProfile: (profile: Partial<UserProfile>) => void;
@@ -29,7 +46,10 @@ interface AuthContextType {
     userId: string,
     department: string,
     profileCode: ProfileCode,
-    team?: 'IT' | 'SMM'
+    team?: string,
+    teamId?: string,
+    assignedTeams?: string[],
+    assignedProfiles?: string[]
   ) => Promise<boolean>;
   isSuperAdmin: boolean;
   isAdmin: boolean;
@@ -80,6 +100,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   useEffect(() => {
     loadUsersAndSession();
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser?.uid) return;
     const unsub = DataService.subscribeToUsers((users) => {
       if (users && users.length > 0) {
         setAllUsers(users);
@@ -99,7 +123,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
     });
     return () => unsub();
-  }, []);
+  }, [currentUser?.uid]);
 
   const refreshUsers = async () => {
     const users = await DataService.getUsers();
@@ -262,6 +286,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     try {
       await DataService.saveUser(updatedUser, {
         id: matched.uid,
+        uid: matched.uid,
+        userId: matched.userId,
+        email: matched.email,
         name: matched.name,
         role: matched.role,
       });
@@ -278,8 +305,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     email: string;
     password?: string;
     department?: string;
-    team?: 'IT' | 'SMM' | 'Operations' | 'Leadership';
+    team?: string;
+    teamId?: string;
     profileCode?: ProfileCode;
+    assignedTeams?: string[];
+    assignedProfiles?: string[];
     avatarUrl?: string;
     notes?: string;
   }): Promise<{ success: boolean; message?: string }> => {
@@ -291,69 +321,103 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const approveUser = async (
     userId: string,
     assignedRole: UserRole = 'team_member',
-    assignedProfileCode?: ProfileCode
-  ) => {
-    if (!currentUser) return;
-    // Strict Super Admin Access: Only Super Admin can assign custom or elevated roles
-    const effectiveRole: UserRole = currentUser.role === 'super_admin' ? assignedRole : 'team_member';
-    setAllUsers((prev) =>
-      prev.map((u) =>
-        u.uid === userId || (u.userId && u.userId.toLowerCase() === userId.toLowerCase())
-          ? {
-              ...u,
-              status: 'active',
-              role: effectiveRole,
-              profileCode: assignedProfileCode || u.profileCode,
-              approvedBy: currentUser.name,
-              approvedAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            }
-          : u
-      )
-    );
-    await DataService.approveRegistration(
-      userId,
-      effectiveRole,
-      {
+    assignedProfileCodeOrOptions?:
+      | ProfileCode
+      | {
+          profileCode?: ProfileCode;
+          moduleAssignment?: 'pm' | 'sales' | 'both';
+          teamId?: string;
+          team?: string;
+          department?: string;
+          assignedTeams?: string[];
+          assignedProfiles?: string[];
+        }
+  ): Promise<{ success: boolean; message?: string }> => {
+    if (!currentUser) {
+      return { success: false, message: '403 Forbidden: Authentication required.' };
+    }
+    try {
+      const effectiveRole: UserRole = isUserSuperAdmin(currentUser) ? assignedRole : 'team_member';
+      const options =
+        typeof assignedProfileCodeOrOptions === 'object' && assignedProfileCodeOrOptions !== null
+          ? assignedProfileCodeOrOptions
+          : undefined;
+      const assignedProfileCode =
+        typeof assignedProfileCodeOrOptions === 'string'
+          ? assignedProfileCodeOrOptions
+          : options?.profileCode;
+
+      const res = await DataService.approveRegistration(
+        userId,
+        effectiveRole,
+        {
+          id: currentUser.uid,
+          uid: currentUser.uid,
+          userId: currentUser.userId,
+          email: currentUser.email,
+          name: currentUser.name,
+          role: currentUser.role,
+        },
+        assignedProfileCode,
+        options
+      );
+      await refreshUsers();
+      return res;
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || '403 Forbidden: Unable to approve user.',
+      };
+    }
+  };
+
+  const rejectUser = async (
+    userId: string,
+    reason: string = 'Declined by Super Admin'
+  ): Promise<{ success: boolean; message?: string }> => {
+    if (!currentUser) {
+      return { success: false, message: '403 Forbidden: Authentication required.' };
+    }
+    try {
+      await DataService.rejectRegistration(userId, reason, {
         id: currentUser.uid,
+        uid: currentUser.uid,
+        userId: currentUser.userId,
+        email: currentUser.email,
         name: currentUser.name,
         role: currentUser.role,
-      },
-      assignedProfileCode
-    );
-    await refreshUsers();
+      });
+      await refreshUsers();
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || '403 Forbidden: Unable to reject user.',
+      };
+    }
   };
 
-  const rejectUser = async (userId: string, reason: string = 'Declined by Super Admin') => {
-    if (!currentUser) return;
-    setAllUsers((prev) =>
-      prev.map((u) =>
-        u.uid === userId || (u.userId && u.userId.toLowerCase() === userId.toLowerCase())
-          ? {
-              ...u,
-              status: 'rejected',
-              rejectionReason: reason,
-              updatedAt: new Date().toISOString(),
-            }
-          : u
-      )
-    );
-    await DataService.rejectRegistration(userId, reason, {
-      id: currentUser.uid,
-      name: currentUser.name,
-      role: currentUser.role,
-    });
-    await refreshUsers();
-  };
-
-  const deleteUser = async (userId: string) => {
-    if (!currentUser) return;
-    await DataService.deleteUser(userId, {
-      id: currentUser.uid,
-      name: currentUser.name,
-      role: currentUser.role,
-    });
-    await refreshUsers();
+  const deleteUser = async (userId: string): Promise<{ success: boolean; message?: string }> => {
+    if (!currentUser) {
+      return { success: false, message: '403 Forbidden: Authentication required.' };
+    }
+    try {
+      await DataService.deleteUser(userId, {
+        id: currentUser.uid,
+        uid: currentUser.uid,
+        userId: currentUser.userId,
+        email: currentUser.email,
+        name: currentUser.name,
+        role: currentUser.role,
+      });
+      await refreshUsers();
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || '403 Forbidden: Unable to delete user.',
+      };
+    }
   };
 
   const logout = () => {
@@ -381,6 +445,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setCurrentUser(updated);
     DataService.saveUser(updated, {
       id: currentUser.uid,
+      uid: currentUser.uid,
+      userId: currentUser.userId,
+      email: currentUser.email,
       name: currentUser.name,
       role: currentUser.role,
     });
@@ -390,65 +457,45 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     userId: string,
     department: string,
     profileCode: ProfileCode,
-    team?: 'IT' | 'SMM'
+    team?: string,
+    teamId?: string,
+    assignedTeams?: string[],
+    assignedProfiles?: string[]
   ): Promise<boolean> => {
     if (!currentUser) return false;
-    const resolvedTeam: 'IT' | 'SMM' =
-      team || (['PR', 'WR', 'HW'].includes(profileCode) ? 'IT' : 'SMM');
-
-    setAllUsers((prev) =>
-      prev.map((u) =>
-        u.uid === userId || (u.userId && u.userId.toLowerCase() === userId.toLowerCase())
-          ? {
-              ...u,
-              department: department.trim(),
-              profileCode,
-              team: resolvedTeam,
-              updatedAt: new Date().toISOString(),
-            }
-          : u
-      )
-    );
-
-    if (
-      currentUser.uid === userId ||
-      (currentUser.userId && currentUser.userId.toLowerCase() === userId.toLowerCase())
-    ) {
-      setCurrentUser((prev) =>
-        prev
-          ? {
-              ...prev,
-              department: department.trim(),
-              profileCode,
-              team: resolvedTeam,
-              updatedAt: new Date().toISOString(),
-            }
-          : prev
+    try {
+      const res = await DataService.updateUserDepartmentAndProfile(
+        userId,
+        department,
+        profileCode,
+        {
+          id: currentUser.uid,
+          uid: currentUser.uid,
+          userId: currentUser.userId,
+          email: currentUser.email,
+          name: currentUser.name,
+          role: currentUser.role,
+        },
+        team,
+        teamId,
+        undefined,
+        undefined,
+        assignedTeams,
+        assignedProfiles
       );
+
+      await refreshUsers();
+      return !!res;
+    } catch (err) {
+      console.error('updateUserDepartmentAndProfile error:', err);
+      return false;
     }
-
-    const res = await DataService.updateUserDepartmentAndProfile(
-      userId,
-      department,
-      profileCode,
-      {
-        id: currentUser.uid,
-        name: currentUser.name,
-        role: currentUser.role,
-      },
-      resolvedTeam
-    );
-
-    await refreshUsers();
-    return !!res;
   };
 
   const isSuperAdmin = isUserSuperAdmin(currentUser);
   const isAdmin =
     currentUser?.role === 'admin' ||
     currentUser?.role === 'administrator' ||
-    currentUser?.role === 'manager' ||
-    Boolean(currentUser?.email?.toLowerCase().includes('admin')) ||
     isSuperAdmin;
   const isTeamMember = currentUser?.role === 'team_member';
   const isViewer = currentUser?.role === 'viewer';

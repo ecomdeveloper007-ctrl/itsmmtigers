@@ -1,5 +1,6 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   Code2,
   Share2,
@@ -65,9 +66,10 @@ export const TeamDashboardSwitcher: React.FC = () => {
     teamLeaderboards,
     settings,
   } = useApp();
+  const { filterLeaderboardTeams, canViewAllTeamLeaderboards } = usePermissions();
 
   const sym = settings.currencySymbol || '$';
-  const activeTeams = teams.filter((t) => t.isActive !== false);
+  const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
   const selectedTeamObj = activeTeams.find(
     (t) =>
       t.id.toLowerCase() === selectedTeam.toLowerCase() ||
@@ -79,6 +81,8 @@ export const TeamDashboardSwitcher: React.FC = () => {
     if (teamId === 'smm') return Share2;
     return Briefcase;
   };
+
+  const showSwitcher = canViewAllTeamLeaderboards || activeTeams.length > 1;
 
   return (
     <div className="bg-white border border-[#e2ebd9] rounded-3xl p-4 sm:p-5 shadow-sm">
@@ -92,67 +96,81 @@ export const TeamDashboardSwitcher: React.FC = () => {
             <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-wider text-[#436320]">
               <span>Team-Wise Dashboard</span>
               <span aria-hidden="true">·</span>
-              <span className="text-[#598327]">Division Filter</span>
+              <span className="text-[#598327]">
+                {showSwitcher ? 'Division Filter' : 'Assigned Team Scope'}
+              </span>
             </div>
             <h3 className="text-base sm:text-lg font-black text-[#101010]">
               {selectedTeamObj
                 ? `${selectedTeamObj.name} Performance Dashboard`
-                : 'All Teams Consolidated Dashboard'}
+                : canViewAllTeamLeaderboards
+                ? 'All Teams Consolidated Dashboard'
+                : activeTeams[0]
+                ? `${activeTeams[0].name} Performance Dashboard`
+                : 'No Team Leaderboard Assigned'}
             </h3>
           </div>
         </div>
 
         {/* Team Selector Navigation Controls */}
-        <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-[#f5f5f5] rounded-2xl border border-[#e2ebd9]">
-          <button
-            type="button"
-            onClick={() => setSelectedTeam('all')}
-            className={`px-3 py-2 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-              selectedTeam === 'all'
-                ? 'bg-[#101010] text-white shadow-sm'
-                : 'text-[#555555] hover:text-[#101010] hover:bg-white'
-            }`}
-          >
-            <Sparkles className="w-4 h-4 text-[#8cc540]" />
-            <span>All Teams</span>
-          </button>
-
-          {activeTeams.map((team) => {
-            const tid = team.id.toLowerCase();
-            const isSelected =
-              selectedTeam.toLowerCase() === tid ||
-              selectedTeam.toLowerCase() === team.code.toLowerCase();
-            const palette =
-              TEAM_COLOR_CLASSES[team.color || (tid === 'smm' ? 'purple' : tid === 'it' ? 'blue' : 'emerald')] ||
-              TEAM_COLOR_CLASSES.emerald;
-            const TeamIcon = getTeamIcon(tid);
-            const tBoard = teamLeaderboards[tid];
-            const memberCount = tBoard?.teamStats?.totalMembers ?? 0;
-
-            return (
+        {showSwitcher ? (
+          <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-[#f5f5f5] rounded-2xl border border-[#e2ebd9]">
+            {canViewAllTeamLeaderboards && (
               <button
                 type="button"
-                key={team.id}
-                onClick={() => setSelectedTeam(tid)}
+                onClick={() => setSelectedTeam('all')}
                 className={`px-3 py-2 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-                  isSelected
-                    ? palette.activeBtn
+                  selectedTeam === 'all'
+                    ? 'bg-[#101010] text-white shadow-sm'
                     : 'text-[#555555] hover:text-[#101010] hover:bg-white'
                 }`}
               >
-                <TeamIcon className="w-4 h-4" />
-                <span>{team.name}</span>
-                <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded font-bold tabular-nums ${
-                    isSelected ? 'bg-white/20 text-white' : palette.pill
+                <Sparkles className="w-4 h-4 text-[#8cc540]" />
+                <span>All Teams</span>
+              </button>
+            )}
+
+            {activeTeams.map((team) => {
+              const tid = team.id.toLowerCase();
+              const isSelected =
+                selectedTeam.toLowerCase() === tid ||
+                selectedTeam.toLowerCase() === team.code.toLowerCase();
+              const palette =
+                TEAM_COLOR_CLASSES[team.color || (tid === 'smm' ? 'purple' : tid === 'it' ? 'blue' : 'emerald')] ||
+                TEAM_COLOR_CLASSES.emerald;
+              const TeamIcon = getTeamIcon(tid);
+              const tBoard = teamLeaderboards[tid];
+              const memberCount = tBoard?.teamStats?.totalMembers ?? 0;
+
+              return (
+                <button
+                  type="button"
+                  key={team.id}
+                  onClick={() => setSelectedTeam(tid)}
+                  className={`px-3 py-2 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    isSelected
+                      ? palette.activeBtn
+                      : 'text-[#555555] hover:text-[#101010] hover:bg-white'
                   }`}
                 >
-                  {memberCount}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                  <TeamIcon className="w-4 h-4" />
+                  <span>{team.name}</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded font-bold tabular-nums ${
+                      isSelected ? 'bg-white/20 text-white' : palette.pill
+                    }`}
+                  >
+                    {memberCount}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : activeTeams[0] ? (
+          <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#f3f8ef] border border-[#8cc540]/40 text-xs font-black text-[#436320]">
+            <span>{activeTeams[0].name} Leaderboard Only</span>
+          </div>
+        ) : null}
       </div>
 
       {/* Division Snapshot Summary Strip */}

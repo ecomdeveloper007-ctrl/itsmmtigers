@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   DollarSign,
   TrendingDown,
@@ -66,6 +67,11 @@ const TEAM_SECTION_STYLES: Record<
 
 export const ProfileRevenueAnalysisCard: React.FC = () => {
   const { leaderboardData, settings, selectedTeam, teams, profiles } = useApp();
+  const {
+    filterLeaderboardTeams,
+    canViewTeamLeaderboard,
+    canViewAllTeamLeaderboards,
+  } = usePermissions();
   const { revenueSummary, month, year, rankings } = leaderboardData;
 
   const [activeFilter, setActiveFilter] = useState<string>('all');
@@ -77,15 +83,34 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
     return null;
   }
 
-  const activeTeams = teams.filter((t) => t.isActive !== false);
-  const activeProfiles = profiles.filter((p) => p.isActive !== false);
+  const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
+  const activeProfiles = profiles.filter(
+    (p) =>
+      p.isActive !== false &&
+      activeTeams.some(
+        (t) =>
+          t.id.toLowerCase() === p.teamId.toLowerCase() ||
+          t.code.toLowerCase() === p.teamId.toLowerCase()
+      )
+  );
   const dynamicGroups = revenueSummary.dynamicTeams || [
     ...(revenueSummary.itTeam ? [revenueSummary.itTeam] : []),
     ...(revenueSummary.smmTeam ? [revenueSummary.smmTeam] : []),
   ];
 
   // Active revenue context based on filter or selected team
-  const currentFilter = selectedTeam !== 'all' ? selectedTeam.toLowerCase() : activeFilter.toLowerCase();
+  const effectiveDefaultFilter = canViewAllTeamLeaderboards
+    ? activeFilter.toLowerCase()
+    : activeFilter !== 'all' &&
+      activeTeams.some(
+        (t) =>
+          t.id.toLowerCase() === activeFilter.toLowerCase() ||
+          t.code.toLowerCase() === activeFilter.toLowerCase()
+      )
+    ? activeFilter.toLowerCase()
+    : activeTeams[0]?.id.toLowerCase() || '__no_team__';
+
+  const currentFilter = selectedTeam !== 'all' ? selectedTeam.toLowerCase() : effectiveDefaultFilter;
 
   const matchedTeamObj = activeTeams.find(
     (t) => t.id.toLowerCase() === currentFilter || t.code.toLowerCase() === currentFilter
@@ -101,17 +126,17 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
       : undefined;
 
   const displayGross =
-    currentFilter === 'all'
+    currentFilter === 'all' && canViewAllTeamLeaderboards
       ? revenueSummary.totalGrossRevenue ?? revenueSummary.grandTotal?.grossRevenue ?? 0
       : matchedGroup?.grossRevenue ?? 0;
 
   const displayFee =
-    currentFilter === 'all'
+    currentFilter === 'all' && canViewAllTeamLeaderboards
       ? revenueSummary.totalPlatformFee ?? revenueSummary.grandTotal?.platformFeeAmount ?? 0
       : matchedGroup?.platformFee ?? matchedGroup?.platformFeeAmount ?? 0;
 
   const displayNet =
-    currentFilter === 'all'
+    currentFilter === 'all' && canViewAllTeamLeaderboards
       ? revenueSummary.totalNetRevenue ?? revenueSummary.grandTotal?.finalNetRevenue ?? 0
       : matchedGroup?.netRevenue ?? matchedGroup?.finalNetRevenue ?? 0;
 
@@ -120,19 +145,23 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
       ? `Overall Organization (${activeTeams.map((t) => t.code).join(' + ')})`
       : matchedTeamObj?.name || matchedGroup?.teamName || currentFilter.toUpperCase();
 
-  const visibleGroups = dynamicGroups.filter((group) => {
-    const teamDef = activeTeams.find(
-      (t) => t.code.toLowerCase() === group.team.toLowerCase() || t.id.toLowerCase() === group.team.toLowerCase()
-    );
-    if (!teamDef && activeTeams.length > 0 && group.grossRevenue === 0 && (group.memberCount ?? 0) === 0) {
-      return false;
-    }
-    if (currentFilter === 'all') return true;
-    return (
-      group.team.toLowerCase() === currentFilter ||
-      (matchedTeamObj && group.team.toLowerCase() === matchedTeamObj.code.toLowerCase())
-    );
-  });
+  const visibleGroups = dynamicGroups
+    .filter((group) => {
+      if (!canViewTeamLeaderboard(group.team)) return false;
+      const teamDef = activeTeams.find(
+        (t) => t.code.toLowerCase() === group.team.toLowerCase() || t.id.toLowerCase() === group.team.toLowerCase()
+      );
+      if (!teamDef) return false;
+      if (currentFilter === 'all') return true;
+      return (
+        group.team.toLowerCase() === currentFilter ||
+        (matchedTeamObj && group.team.toLowerCase() === matchedTeamObj.code.toLowerCase())
+      );
+    })
+    .map((group) => ({
+      ...group,
+      profiles: group.profiles || [],
+    }));
 
   // Collect all unique profile codes for Member Breakdown toggle
   const allProfileCodes = Array.from(
@@ -163,22 +192,24 @@ export const ProfileRevenueAnalysisCard: React.FC = () => {
         </div>
 
         {/* Filter Switcher */}
-        {selectedTeam === 'all' && (
+        {selectedTeam === 'all' && (canViewAllTeamLeaderboards || activeTeams.length > 1) && (
           <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-2xl bg-[#f5f5f5] border border-[#e2ebd9]">
-            <button
-              type="button"
-              onClick={() => setActiveFilter('all')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                activeFilter === 'all'
-                  ? 'bg-white text-[#101010] shadow-sm border border-[#e2ebd9]'
-                  : 'text-[#666666] hover:text-[#101010]'
-              }`}
-            >
-              Overall All Teams
-            </button>
+            {canViewAllTeamLeaderboards && (
+              <button
+                type="button"
+                onClick={() => setActiveFilter('all')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeFilter === 'all'
+                    ? 'bg-white text-[#101010] shadow-sm border border-[#e2ebd9]'
+                    : 'text-[#666666] hover:text-[#101010]'
+                }`}
+              >
+                Overall All Teams
+              </button>
+            )}
             {activeTeams.map((team) => {
               const tid = team.id.toLowerCase();
-              const isSelected = activeFilter.toLowerCase() === tid;
+              const isSelected = currentFilter === tid;
               const paletteKey = team.color || (tid === 'smm' ? 'purple' : tid === 'it' ? 'blue' : 'emerald');
               const style = TEAM_SECTION_STYLES[paletteKey] || TEAM_SECTION_STYLES.emerald;
               return (

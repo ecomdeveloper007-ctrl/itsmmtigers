@@ -13,7 +13,7 @@ import {
   onSnapshot,
   Unsubscribe,
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, handleFirestoreError, isFirestorePermissionError, OperationType } from '../firebase';
 import {
   UserProfile,
   ProfileCode,
@@ -32,11 +32,14 @@ import {
   DEFAULT_SETTINGS,
   sanitizeNumber,
   resolveTeamsList,
+  resolveProfilesList,
   resolveUserTeam,
   resolveUserTeamId,
+  calculateLeaderboard,
 } from './calculationService';
 import { PermissionService } from './permissionService';
 import { isUserSuperAdmin } from '../utils/salesAuthUtils';
+import { AppRole, TeamVisibilityMode } from '../types/permissions';
 
 // Fallback Local Storage Keys for resilience & speed
 const LS_KEYS = {
@@ -156,12 +159,22 @@ export class DataService {
       const resolvedTeam: string =
         (raw.team && raw.team.trim()) ||
         (raw.teamId && raw.teamId.trim().toUpperCase()) ||
-        (raw.department?.toLowerCase().includes('it') ? 'IT' : 'SMM');
+        (raw.department?.toLowerCase().includes('it') ? 'IT' : raw.department?.toLowerCase().includes('smm') ? 'SMM' : '');
       const resolvedTeamId: string =
         (raw.teamId && raw.teamId.trim().toLowerCase()) ||
         resolvedTeam.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
       const resolvedProfile: ProfileCode =
-        raw.profileCode || (resolvedTeam.toUpperCase() === 'IT' ? 'PR' : 'RR');
+        raw.profileCode || (resolvedTeam.toUpperCase() === 'IT' ? 'PR' : resolvedTeam.toUpperCase() === 'SMM' ? 'RR' : '');
+      const resolvedAssignedTeams = Array.isArray(raw.assignedTeams)
+        ? Array.from(new Set(raw.assignedTeams.map((t) => String(t).trim().toLowerCase()).filter(Boolean)))
+        : resolvedTeamId
+        ? [resolvedTeamId]
+        : [];
+      const resolvedAssignedProfiles = Array.isArray(raw.assignedProfiles)
+        ? Array.from(new Set(raw.assignedProfiles.map((p) => String(p).trim().toUpperCase()).filter(Boolean)))
+        : resolvedProfile
+        ? [resolvedProfile.toUpperCase()]
+        : [];
 
       const item: UserProfile = {
         uid,
@@ -171,10 +184,12 @@ export class DataService {
         password: (raw.password || '').trim() || 'tiger2026',
         role: raw.role || 'team_member',
         status: raw.status || 'active',
-        department: raw.department || (resolvedTeam.toUpperCase() === 'IT' ? 'IT Team' : `${resolvedTeam} Team`),
+        department: raw.department || (resolvedTeam ? `${resolvedTeam} Team` : 'Unassigned'),
         team: resolvedTeam,
         teamId: resolvedTeamId,
         profileCode: resolvedProfile,
+        assignedTeams: resolvedAssignedTeams,
+        assignedProfiles: resolvedAssignedProfiles,
         managerId: raw.managerId,
         managerName: raw.managerName,
         avatarUrl:
@@ -183,7 +198,7 @@ export class DataService {
         joiningDate: raw.joiningDate || new Date().toISOString().split('T')[0],
         moduleAssignment: raw.moduleAssignment || (raw.department?.toLowerCase().includes('sales') ? 'sales' : 'both'),
         salesDepartment: raw.salesDepartment || resolvedTeam,
-        salesProfileCode: raw.salesProfileCode || resolvedProfile || (resolvedTeam.toUpperCase() === 'IT' ? 'PR' : 'DR'),
+        salesProfileCode: raw.salesProfileCode || resolvedProfile,
         salesAssignedProfiles: raw.salesAssignedProfiles,
         permissionOverride: raw.permissionOverride,
         createdAt: raw.createdAt || new Date().toISOString(),
@@ -229,7 +244,15 @@ export class DataService {
           approvedBy: item.approvedBy || existing.approvedBy,
           approvedAt: item.approvedAt || existing.approvedAt,
           role: item.role || existing.role || 'team_member',
-          profileCode: item.profileCode || existing.profileCode || (item.team === 'IT' ? 'PR' : 'RR'),
+          profileCode: item.profileCode || existing.profileCode,
+          assignedTeams:
+            item.assignedTeams && item.assignedTeams.length > 0
+              ? item.assignedTeams
+              : existing.assignedTeams,
+          assignedProfiles:
+            item.assignedProfiles && item.assignedProfiles.length > 0
+              ? item.assignedProfiles
+              : existing.assignedProfiles,
           password:
             item.password && item.password !== 'tiger2026'
               ? item.password
@@ -277,6 +300,9 @@ export class DataService {
         return [];
       }
     } catch (e) {
+      if (isFirestorePermissionError(e)) {
+        handleFirestoreError(e, OperationType.LIST, 'users');
+      }
       console.warn('Firestore getUsers error, fallback to resilient local cache:', e);
       // Offline fallback: load cached real users from local storage
       const localUsers = getFromStorage<UserProfile[]>(LS_KEYS.USERS, []);
@@ -289,18 +315,100 @@ export class DataService {
     }
   }
 
-  public static async saveUser(user: UserProfile, actor: { id: string; name: string; role: UserRole }): Promise<void> {
+  public static async saveUser(
+    user: UserProfile,
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole }
+  ): Promise<void> {
+    const [settings, allUsers] = await Promise.all([this.getSettings(), this.getUsers()]);
+    const resolvedTeams = resolveTeamsList(settings.teams, allUsers);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, allUsers);
+
     const rawUserId = (user.userId || user.uid || '').trim().toLowerCase();
     const normalizedUserId = rawUserId || (user.email ? user.email.split('@')[0].trim().toLowerCase() : `user_${Date.now()}`);
     const uid = user.uid || `user_${normalizedUserId.replace(/[^a-z0-9]/g, '_')}_${Date.now()}`;
+
+    const existing = allUsers.find(
+      (u) =>
+        u.uid === uid ||
+        (u.userId && u.userId.toLowerCase() === normalizedUserId) ||
+        (user.email && u.email && u.email.toLowerCase() === user.email.trim().toLowerCase())
+    ) || null;
+    const isNew = !existing;
+
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    const actorIsSuper = isUserSuperAdmin(authActor);
+    const isSelfLoginOrProfileUpdate =
+      !isNew &&
+      existing &&
+      (authActor.uid === existing.uid || authActor.userId.toLowerCase() === existing.userId.toLowerCase());
+
+    if (!actorIsSuper && !isSelfLoginOrProfileUpdate) {
+      const action = isNew ? 'create' : 'edit';
+      const hasMembersAccess =
+        PermissionService.canManageEmployeeInScope(
+          authActor,
+          existing || user,
+          resolvedTeams,
+          action,
+          roles,
+          resolvedProfiles
+        ) || PermissionService.checkUserPermission(authActor, 'admin.users', action, roles);
+
+      if (!hasMembersAccess) {
+        throw new Error('403 Forbidden: You do not have permission to create or modify this user.');
+      }
+      if (!PermissionService.canAccessTargetEntity(authActor, existing || user, roles, resolvedTeams, resolvedProfiles)) {
+        throw new Error('403 Forbidden: You cannot manage users outside your assigned team/profile scope.');
+      }
+    }
 
     // Remove from deleted list if intentionally saving/updating
     this.unmarkDeletedUserId(normalizedUserId);
     this.unmarkDeletedUserId(uid);
     if (user.email) this.unmarkDeletedUserId(user.email);
 
-    const resolvedTeam = (user.team && user.team.trim()) || (user.department?.toLowerCase().includes('it') ? 'IT' : 'SMM');
-    const resolvedTeamId = (user.teamId && user.teamId.trim().toLowerCase()) || resolvedTeam.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
+    // Resolve team & profile dynamically against configured Teams & Profiles
+    const matchedTeam = resolvedTeams.find(
+      (t) =>
+        (user.teamId && t.id.toLowerCase() === user.teamId.trim().toLowerCase()) ||
+        (user.team && (t.code.toLowerCase() === user.team.trim().toLowerCase() || t.name.toLowerCase() === user.team.trim().toLowerCase())) ||
+        (user.department && t.name.toLowerCase() === user.department.trim().toLowerCase())
+    );
+    const resolvedTeam = matchedTeam?.code || (user.team && user.team.trim()) || '';
+    const resolvedTeamId =
+      matchedTeam?.id ||
+      (user.teamId && user.teamId.trim().toLowerCase()) ||
+      resolvedTeam.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
+
+    const matchedProfile = resolvedProfiles.find(
+      (p) => user.profileCode && p.code.toUpperCase() === user.profileCode.trim().toUpperCase()
+    );
+    const resolvedProfileCode = matchedProfile?.code || (user.profileCode || '').trim().toUpperCase();
+
+    const assignedTeams = Array.from(
+      new Set(
+        (user.assignedTeams && user.assignedTeams.length > 0
+          ? user.assignedTeams
+          : resolvedTeamId
+          ? [resolvedTeamId]
+          : []
+        )
+          .map((t) => PermissionService.normalizeTeamKey(t, resolvedTeams))
+          .filter(Boolean)
+      )
+    );
+    const assignedProfiles = Array.from(
+      new Set(
+        (user.assignedProfiles && user.assignedProfiles.length > 0
+          ? user.assignedProfiles
+          : resolvedProfileCode
+          ? [resolvedProfileCode]
+          : []
+        )
+          .map((p) => p.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
 
     const cleanUser: UserProfile = {
       ...user,
@@ -311,24 +419,60 @@ export class DataService {
       password: (user.password || '').trim() || 'tiger2026',
       status: user.status || 'active',
       role: user.role || 'team_member',
-      department: user.department || `${resolvedTeam} Team`,
+      department: user.department || matchedTeam?.name || (resolvedTeam ? `${resolvedTeam} Team` : ''),
       team: resolvedTeam,
       teamId: resolvedTeamId,
-      profileCode:
-        user.profileCode ||
-        (resolvedTeam.toUpperCase() === 'IT' ? 'PR' : 'RR'),
+      profileCode: resolvedProfileCode,
+      assignedTeams,
+      assignedProfiles,
       avatarUrl:
         user.avatarUrl ||
         'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
       joiningDate: user.joiningDate || new Date().toISOString().split('T')[0],
       moduleAssignment: user.moduleAssignment || 'both',
       salesDepartment: user.salesDepartment || resolvedTeam,
-      salesProfileCode: user.salesProfileCode || user.profileCode || (resolvedTeam.toUpperCase() === 'IT' ? 'PR' : 'DR'),
+      salesProfileCode: user.salesProfileCode || resolvedProfileCode,
+      leaderboardVisibilityMode: user.leaderboardVisibilityMode ?? existing?.leaderboardVisibilityMode,
+      visibleLeaderboardTeams: Array.from(
+        new Set(
+          (user.visibleLeaderboardTeams ?? existing?.visibleLeaderboardTeams ?? [])
+            .map((t) => PermissionService.normalizeTeamKey(t, resolvedTeams))
+            .filter(Boolean)
+        )
+      ),
       createdAt: user.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
-    // 1. Immediately update Local Storage cache for instantaneous availability
+    // Strict Super Admin Access: Only Super Admin can assign/change roles, permission overrides, or team leaderboard visibility
+    if (!actorIsSuper) {
+      if (existing) {
+        cleanUser.role = existing.role || 'team_member';
+        cleanUser.permissionOverride = existing.permissionOverride;
+        cleanUser.leaderboardVisibilityMode = existing.leaderboardVisibilityMode;
+        cleanUser.visibleLeaderboardTeams = existing.visibleLeaderboardTeams;
+        if (isSelfLoginOrProfileUpdate) {
+          // Self profile/login update cannot alter own role, status, or assigned team/profile scope
+          cleanUser.status = existing.status;
+          cleanUser.teamId = existing.teamId;
+          cleanUser.team = existing.team;
+          cleanUser.department = existing.department;
+          cleanUser.profileCode = existing.profileCode;
+          cleanUser.assignedTeams = existing.assignedTeams;
+          cleanUser.assignedProfiles = existing.assignedProfiles;
+        }
+      } else {
+        cleanUser.role = 'team_member';
+        cleanUser.permissionOverride = undefined;
+        cleanUser.leaderboardVisibilityMode = undefined;
+        cleanUser.visibleLeaderboardTeams = undefined;
+      }
+
+      if (!isSelfLoginOrProfileUpdate && !PermissionService.canAccessTargetEntity(authActor, cleanUser, roles, resolvedTeams, resolvedProfiles)) {
+        throw new Error('403 Forbidden: Target team or profile is outside your assigned scope.');
+      }
+    }
+
     const users = getFromStorage<UserProfile[]>(LS_KEYS.USERS, INITIAL_USERS);
     const idx = users.findIndex(
       (u) =>
@@ -336,21 +480,6 @@ export class DataService {
         (u.userId && u.userId.toLowerCase() === cleanUser.userId.toLowerCase()) ||
         (u.email && u.email.toLowerCase() === cleanUser.email.toLowerCase())
     );
-    const isNew = idx < 0;
-    const existing = idx >= 0 ? users[idx] : null;
-
-    // Strict Super Admin Access: Only Super Admin can assign or update user roles or permissions
-    if (actor.role !== 'super_admin') {
-      if (existing) {
-        cleanUser.role = existing.role || 'team_member';
-        cleanUser.permissionOverride = existing.permissionOverride;
-      } else {
-        if (cleanUser.role === 'super_admin' || cleanUser.role === 'admin') {
-          cleanUser.role = 'team_member';
-        }
-      }
-    }
-
     if (idx >= 0) {
       users[idx] = cleanUser;
     } else {
@@ -358,19 +487,17 @@ export class DataService {
     }
     saveToStorage(LS_KEYS.USERS, users);
 
-    // 2. Persist to Firestore
     try {
       await setDoc(doc(db, 'users', cleanUser.uid), cleanUser, { merge: true });
     } catch (e) {
       console.warn('Firestore saveUser error, stored locally:', e);
     }
 
-    // 3. Audit Log (non-blocking)
     try {
       await this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: authActor.uid,
+        userName: authActor.name,
+        userRole: authActor.role,
         action: isNew ? 'User Created' : 'User Updated',
         entityType: 'user',
         entityId: cleanUser.uid,
@@ -386,37 +513,103 @@ export class DataService {
     userId: string,
     department: string,
     profileCode: ProfileCode,
-    actor: { id: string; name: string; role: UserRole },
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole },
     team?: string,
     teamId?: string,
     managerId?: string,
-    managerName?: string
+    managerName?: string,
+    assignedTeams?: string[],
+    assignedProfiles?: string[]
   ): Promise<UserProfile | null> {
-    const users = getFromStorage<UserProfile[]>(LS_KEYS.USERS, INITIAL_USERS);
-    const idx = users.findIndex(
+    const [{ user: authActor, roles }, settings, allUsers] = await Promise.all([
+      PermissionService.resolveAuthoritativeActor(actor),
+      this.getSettings(),
+      this.getUsers(),
+    ]);
+    const resolvedTeams = resolveTeamsList(settings.teams, allUsers);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, allUsers);
+
+    const prevUser = allUsers.find(
       (x) => x.uid === userId || (x.userId && x.userId.toLowerCase() === userId.toLowerCase())
     );
-    if (idx < 0) return null;
+    if (!prevUser) return null;
 
-    const resolvedTeam: string =
-      (team && team.trim()) || (['PR', 'WR', 'HW'].includes(profileCode.toUpperCase()) ? 'IT' : 'SMM');
+    if (
+      !isUserSuperAdmin(authActor) &&
+      !PermissionService.canManageEmployeeInScope(authActor, prevUser, resolvedTeams, 'edit', roles, resolvedProfiles)
+    ) {
+      throw new Error('403 Forbidden: You do not have permission to update this member.');
+    }
+
+    const cleanProfile = (profileCode || '').trim().toUpperCase();
+    const matchedProfile = resolvedProfiles.find((p) => p.code.toUpperCase() === cleanProfile);
+    const matchedTeam = resolvedTeams.find(
+      (t) =>
+        (teamId && t.id.toLowerCase() === teamId.trim().toLowerCase()) ||
+        (team && (t.code.toLowerCase() === team.trim().toLowerCase() || t.name.toLowerCase() === team.trim().toLowerCase())) ||
+        (matchedProfile && t.id.toLowerCase() === matchedProfile.teamId.toLowerCase())
+    );
+
+    const resolvedTeam: string = matchedTeam?.code || (team && team.trim()) || prevUser.team || '';
     const resolvedTeamId: string =
-      (teamId && teamId.trim().toLowerCase()) || resolvedTeam.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
+      matchedTeam?.id ||
+      (teamId && teamId.trim().toLowerCase()) ||
+      resolvedTeam.toLowerCase().replace(/[^a-z0-9_]+/g, '_');
 
-    const prevUser = { ...users[idx] };
+    const finalAssignedTeams = assignedTeams
+      ? Array.from(new Set(assignedTeams.map((t) => PermissionService.normalizeTeamKey(t, resolvedTeams)).filter(Boolean)))
+      : resolvedTeamId
+      ? [resolvedTeamId]
+      : prevUser.assignedTeams;
+    const finalAssignedProfiles = assignedProfiles
+      ? Array.from(new Set(assignedProfiles.map((p) => p.trim().toUpperCase()).filter(Boolean)))
+      : cleanProfile
+      ? [cleanProfile]
+      : prevUser.assignedProfiles;
+
+    if (
+      !isUserSuperAdmin(authActor) &&
+      !PermissionService.canAccessTargetEntity(
+        authActor,
+        {
+          teamId: resolvedTeamId,
+          team: resolvedTeam,
+          department: department.trim(),
+          profileCode: cleanProfile,
+          assignedTeams: finalAssignedTeams,
+          assignedProfiles: finalAssignedProfiles,
+        },
+        roles,
+        resolvedTeams,
+        resolvedProfiles
+      )
+    ) {
+      throw new Error('403 Forbidden: Cannot assign member to a team or profile outside your scope.');
+    }
+
     const updatedUser: UserProfile = {
       ...prevUser,
-      department: department.trim(),
-      profileCode,
+      department: department.trim() || matchedTeam?.name || prevUser.department,
+      profileCode: cleanProfile || prevUser.profileCode,
       team: resolvedTeam,
       teamId: resolvedTeamId,
+      assignedTeams: finalAssignedTeams,
+      assignedProfiles: finalAssignedProfiles,
       ...(managerId !== undefined ? { managerId } : {}),
       ...(managerName !== undefined ? { managerName } : {}),
       updatedAt: new Date().toISOString(),
     };
 
-    users[idx] = updatedUser;
-    saveToStorage(LS_KEYS.USERS, users);
+    const cachedUsers = getFromStorage<UserProfile[]>(LS_KEYS.USERS, INITIAL_USERS);
+    const idx = cachedUsers.findIndex(
+      (x) => x.uid === updatedUser.uid || (x.userId && x.userId.toLowerCase() === updatedUser.userId.toLowerCase())
+    );
+    if (idx >= 0) {
+      cachedUsers[idx] = updatedUser;
+    } else {
+      cachedUsers.push(updatedUser);
+    }
+    saveToStorage(LS_KEYS.USERS, cachedUsers);
 
     try {
       await setDoc(doc(db, 'users', updatedUser.uid), updatedUser, { merge: true });
@@ -426,14 +619,14 @@ export class DataService {
 
     try {
       await this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: authActor.uid,
+        userName: authActor.name,
+        userRole: authActor.role,
         action: 'Member Department Updated',
         entityType: 'user',
         entityId: updatedUser.uid,
-        details: `Updated ${updatedUser.name} department to "${updatedUser.department}" (Profile: ${profileCode}, Team: ${resolvedTeam})`,
-        newValue: { department: updatedUser.department, profileCode, team: resolvedTeam, teamId: resolvedTeamId },
+        details: `Updated ${updatedUser.name} department to "${updatedUser.department}" (Profile: ${updatedUser.profileCode}, Team: ${resolvedTeam})`,
+        newValue: { department: updatedUser.department, profileCode: updatedUser.profileCode, team: resolvedTeam, teamId: resolvedTeamId },
         oldValue: { department: prevUser.department, profileCode: prevUser.profileCode, team: prevUser.team },
       });
     } catch (err) {
@@ -446,10 +639,32 @@ export class DataService {
   public static async toggleUserStatus(
     userId: string,
     newStatus: 'active' | 'disabled',
-    actor: { id: string; name: string; role: UserRole }
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole }
   ): Promise<void> {
+    const [{ user: authActor, roles }, settings, allUsers] = await Promise.all([
+      PermissionService.resolveAuthoritativeActor(actor),
+      this.getSettings(),
+      this.getUsers(),
+    ]);
+    const resolvedTeams = resolveTeamsList(settings.teams, allUsers);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, allUsers);
+    const targetUser = allUsers.find((x) => x.uid === userId || x.userId === userId);
+
+    if (!targetUser) {
+      throw new Error('Target user not found.');
+    }
+    if (isUserSuperAdmin(targetUser) && !isUserSuperAdmin(authActor)) {
+      throw new Error('403 Forbidden: Cannot modify Super Admin account status.');
+    }
+    if (
+      !isUserSuperAdmin(authActor) &&
+      !PermissionService.canManageEmployeeInScope(authActor, targetUser, resolvedTeams, 'edit', roles, resolvedProfiles)
+    ) {
+      throw new Error('403 Forbidden: You cannot modify users outside your assigned scope.');
+    }
+
     try {
-      await updateDoc(doc(db, 'users', userId), {
+      await updateDoc(doc(db, 'users', targetUser.uid), {
         status: newStatus,
         updatedAt: new Date().toISOString(),
       });
@@ -458,35 +673,64 @@ export class DataService {
     }
 
     const users = getFromStorage<UserProfile[]>(LS_KEYS.USERS, INITIAL_USERS);
-    const u = users.find((x) => x.uid === userId || x.userId === userId);
+    const u = users.find((x) => x.uid === targetUser.uid || x.userId === targetUser.userId);
     if (u) {
       u.status = newStatus;
       u.updatedAt = new Date().toISOString();
       saveToStorage(LS_KEYS.USERS, users);
-
-      await this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
-        action: newStatus === 'active' ? 'User Enabled' : 'User Disabled',
-        entityType: 'user',
-        entityId: userId,
-        details: `Changed status of ${u.name} to ${newStatus}`,
-      });
     }
+
+    await this.logAudit({
+      userId: authActor.uid,
+      userName: authActor.name,
+      userRole: authActor.role,
+      action: newStatus === 'active' ? 'User Enabled' : 'User Disabled',
+      entityType: 'user',
+      entityId: targetUser.uid,
+      details: `Changed status of ${targetUser.name} to ${newStatus}`,
+    });
   }
 
   public static async deleteUser(
     userId: string,
-    actor: { id: string; name: string; role: UserRole }
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole }
   ): Promise<void> {
+    const [{ user: authActor, roles }, settings, allUsers] = await Promise.all([
+      PermissionService.resolveAuthoritativeActor(actor),
+      this.getSettings(),
+      this.getUsers(),
+    ]);
+    const resolvedTeams = resolveTeamsList(settings.teams, allUsers);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, allUsers);
+
     const rawUsers = getFromStorage<UserProfile[]>(LS_KEYS.USERS, []);
-    const targetUser = rawUsers.find(
-      (x) =>
-        x.uid === userId ||
-        (x.userId && x.userId.toLowerCase() === userId.toLowerCase()) ||
-        (x.email && x.email.toLowerCase() === userId.toLowerCase())
-    );
+    const targetUser =
+      allUsers.find(
+        (x) =>
+          x.uid === userId ||
+          (x.userId && x.userId.toLowerCase() === userId.toLowerCase()) ||
+          (x.email && x.email.toLowerCase() === userId.toLowerCase())
+      ) ||
+      rawUsers.find(
+        (x) =>
+          x.uid === userId ||
+          (x.userId && x.userId.toLowerCase() === userId.toLowerCase()) ||
+          (x.email && x.email.toLowerCase() === userId.toLowerCase())
+      );
+
+    if (targetUser) {
+      if (isUserSuperAdmin(targetUser)) {
+        throw new Error('403 Forbidden: Super Admin accounts cannot be deleted.');
+      }
+      if (
+        !isUserSuperAdmin(authActor) &&
+        !PermissionService.canManageEmployeeInScope(authActor, targetUser, resolvedTeams, 'delete', roles, resolvedProfiles)
+      ) {
+        throw new Error('403 Forbidden: You do not have permission to delete users outside your assigned scope.');
+      }
+    } else if (!isUserSuperAdmin(authActor)) {
+      throw new Error('403 Forbidden: User not found or outside your scope.');
+    }
 
     // 1. Record in persistent tombstone blacklist so they are never re-seeded
     const idsToTombstone: string[] = [userId];
@@ -517,7 +761,6 @@ export class DataService {
       }
       await deleteDoc(doc(db, 'users', userId)).catch(() => {});
 
-      // Query and purge all matching Firestore documents in 'users' collection
       const snap = await getDocs(collection(db, 'users'));
       for (const docSnap of snap.docs) {
         const d = docSnap.data() as Partial<UserProfile>;
@@ -551,9 +794,9 @@ export class DataService {
     if (targetUser) {
       try {
         await this.logAudit({
-          userId: actor.id,
-          userName: actor.name,
-          userRole: actor.role,
+          userId: authActor.uid,
+          userName: authActor.name,
+          userRole: authActor.role,
           action: 'User Deleted',
           entityType: 'user',
           entityId: targetUser.uid,
@@ -572,19 +815,21 @@ export class DataService {
     email: string;
     password?: string;
     department?: string;
-    team?: 'IT' | 'SMM' | 'Operations' | 'Leadership';
+    team?: string;
+    teamId?: string;
     profileCode?: ProfileCode;
+    assignedTeams?: string[];
+    assignedProfiles?: string[];
     avatarUrl?: string;
     notes?: string;
   }): Promise<{ success: boolean; user?: UserProfile; message?: string }> {
     const cleanUserId = registrationData.userId.trim().toLowerCase();
     const cleanEmail = registrationData.email.trim().toLowerCase();
 
-    // If re-registering, unmark from deleted
     this.unmarkDeletedUserId(cleanUserId);
     this.unmarkDeletedUserId(cleanEmail);
 
-    const users = await this.getUsers();
+    const [users, settings] = await Promise.all([this.getUsers(), this.getSettings()]);
     const existing = users.find(
       (u) => u.userId.toLowerCase() === cleanUserId || u.email.toLowerCase() === cleanEmail
     );
@@ -602,15 +847,76 @@ export class DataService {
       };
     }
 
-    const assignedTeam: 'IT' | 'SMM' =
-      registrationData.team === 'IT' || registrationData.team === 'SMM'
-        ? registrationData.team
-        : registrationData.department && registrationData.department.toLowerCase().includes('it')
-        ? 'IT'
-        : 'SMM';
+    const resolvedTeams = resolveTeamsList(settings.teams, users);
+    const activeTeams = resolvedTeams.filter((t) => t.isActive !== false);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, users);
+    const activeProfiles = resolvedProfiles.filter((p) => p.isActive !== false);
 
-    const assignedProfile: ProfileCode =
-      registrationData.profileCode || (assignedTeam === 'IT' ? 'PR' : 'RR');
+    const rawTeamLookup = (
+      registrationData.teamId ||
+      registrationData.team ||
+      registrationData.department ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
+    const matchedTeam = activeTeams.find(
+      (t) =>
+        t.id.toLowerCase() === rawTeamLookup ||
+        t.code.toLowerCase() === rawTeamLookup ||
+        t.name.toLowerCase() === rawTeamLookup
+    );
+
+    if (activeTeams.length > 0 && !matchedTeam) {
+      return {
+        success: false,
+        message: 'Selected team is not valid or is currently inactive. Please select an active team.',
+      };
+    }
+
+    const teamId = matchedTeam?.id || rawTeamLookup.replace(/[^a-z0-9_]+/g, '_');
+    const teamCode = matchedTeam?.code || (registrationData.team || '').trim();
+
+    const rawProfileCode = (registrationData.profileCode || '').trim().toUpperCase();
+    const teamActiveProfiles = activeProfiles.filter(
+      (p) => !matchedTeam || p.teamId.toLowerCase() === matchedTeam.id.toLowerCase()
+    );
+    const matchedProfile =
+      activeProfiles.find((p) => p.code.toUpperCase() === rawProfileCode) || teamActiveProfiles[0];
+
+    if (rawProfileCode && activeProfiles.length > 0 && !activeProfiles.some((p) => p.code.toUpperCase() === rawProfileCode)) {
+      return {
+        success: false,
+        message: 'Selected profile is not valid or is currently inactive. Please choose an active profile.',
+      };
+    }
+
+    const assignedProfileCode = matchedProfile?.code || rawProfileCode;
+    const assignedTeams = Array.from(
+      new Set(
+        (registrationData.assignedTeams && registrationData.assignedTeams.length > 0
+          ? registrationData.assignedTeams
+          : teamId
+          ? [teamId]
+          : []
+        )
+          .map((t) => PermissionService.normalizeTeamKey(t, resolvedTeams))
+          .filter(Boolean)
+      )
+    );
+    const assignedProfiles = Array.from(
+      new Set(
+        (registrationData.assignedProfiles && registrationData.assignedProfiles.length > 0
+          ? registrationData.assignedProfiles
+          : assignedProfileCode
+          ? [assignedProfileCode]
+          : []
+        )
+          .map((p) => p.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
 
     const newUser: UserProfile = {
       uid: `user_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
@@ -620,9 +926,12 @@ export class DataService {
       password: registrationData.password || 'tiger2026',
       role: 'team_member',
       status: 'pending_approval',
-      department: registrationData.department || (assignedTeam === 'IT' ? 'IT Team' : 'SMM Team'),
-      team: assignedTeam,
-      profileCode: assignedProfile,
+      department: registrationData.department || matchedTeam?.name || `${teamCode} Team`,
+      team: teamCode,
+      teamId,
+      profileCode: assignedProfileCode,
+      assignedTeams,
+      assignedProfiles,
       avatarUrl:
         registrationData.avatarUrl ||
         'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
@@ -648,7 +957,7 @@ export class DataService {
       action: 'Registration Request Submitted',
       entityType: 'user',
       entityId: newUser.uid,
-      details: `New registration submitted by ${newUser.name} (${newUser.userId}, ${newUser.email}, Team: ${newUser.team}, Profile: ${newUser.profileCode}). Pending Super Admin Prakash Choudhary approval.`,
+      details: `New registration submitted by ${newUser.name} (${newUser.userId}, ${newUser.email}, Team: ${newUser.team}, Profile: ${newUser.profileCode}). Pending approval.`,
       newValue: newUser,
     });
 
@@ -658,13 +967,28 @@ export class DataService {
   public static async approveRegistration(
     userId: string,
     assignedRole: UserRole,
-    actor: { id: string; name: string; role: UserRole },
-    assignedProfileCode?: ProfileCode
-  ): Promise<void> {
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole },
+    assignedProfileCode?: ProfileCode,
+    options?: {
+      moduleAssignment?: 'pm' | 'sales' | 'both';
+      teamId?: string;
+      team?: string;
+      department?: string;
+      assignedTeams?: string[];
+      assignedProfiles?: string[];
+    }
+  ): Promise<{ success: boolean; message?: string }> {
+    const [{ user: authActor, roles }, settings, users] = await Promise.all([
+      PermissionService.resolveAuthoritativeActor(actor),
+      this.getSettings(),
+      this.getUsers(),
+    ]);
+    const resolvedTeams = resolveTeamsList(settings.teams, users);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, users);
+
     const cleanUserId = (userId || '').trim().toLowerCase();
     this.unmarkDeletedUserId(cleanUserId);
 
-    const users = await this.getUsers();
     const target = users.find(
       (u) =>
         u.uid === userId ||
@@ -674,27 +998,89 @@ export class DataService {
     );
 
     if (!target) {
-      console.warn('approveRegistration: user not found for id:', userId);
-      return;
+      return { success: false, message: 'Pending registration user not found.' };
     }
 
-    // Strict Super Admin Access: Only Super Admin can assign a custom or elevated role on registration approval
-    const finalRole: UserRole = actor.role === 'super_admin' ? assignedRole : 'team_member';
+    const canApprove =
+      isUserSuperAdmin(authActor) ||
+      PermissionService.canManageEmployeeInScope(authActor, target, resolvedTeams, 'approve', roles, resolvedProfiles);
+    if (!canApprove) {
+      throw new Error('403 Forbidden: You do not have permission to approve this registration.');
+    }
+
+    const actorIsSuper = isUserSuperAdmin(authActor);
+    const requestedRole = roles.find((r) => r.id === assignedRole);
+    if (requestedRole && requestedRole.status === 'inactive') {
+      return { success: false, message: `Role "${requestedRole.name}" is inactive and cannot be assigned.` };
+    }
+
+    const finalRole: UserRole = actorIsSuper ? assignedRole : 'team_member';
+
+    const matchedTeam = resolvedTeams.find(
+      (t) =>
+        (options?.teamId && t.id.toLowerCase() === options.teamId.trim().toLowerCase()) ||
+        (options?.team && t.code.toLowerCase() === options.team.trim().toLowerCase()) ||
+        (target.teamId && t.id.toLowerCase() === target.teamId.toLowerCase()) ||
+        (target.team && t.code.toLowerCase() === target.team.toLowerCase())
+    );
+    const finalTeamId = matchedTeam?.id || options?.teamId || target.teamId || '';
+    const finalTeamCode = matchedTeam?.code || options?.team || target.team || '';
+    const finalDept = options?.department || matchedTeam?.name || target.department || '';
+
+    const finalProfileCode = (
+      assignedProfileCode ||
+      target.profileCode ||
+      resolvedProfiles.find((p) => p.teamId.toLowerCase() === finalTeamId.toLowerCase() && p.isActive !== false)?.code ||
+      ''
+    ).toUpperCase();
+
+    const finalAssignedTeams = Array.from(
+      new Set(
+        (options?.assignedTeams && options.assignedTeams.length > 0
+          ? options.assignedTeams
+          : target.assignedTeams && target.assignedTeams.length > 0
+          ? target.assignedTeams
+          : finalTeamId
+          ? [finalTeamId]
+          : []
+        )
+          .map((t) => PermissionService.normalizeTeamKey(t, resolvedTeams))
+          .filter(Boolean)
+      )
+    );
+    const finalAssignedProfiles = Array.from(
+      new Set(
+        (options?.assignedProfiles && options.assignedProfiles.length > 0
+          ? options.assignedProfiles
+          : target.assignedProfiles && target.assignedProfiles.length > 0
+          ? target.assignedProfiles
+          : finalProfileCode
+          ? [finalProfileCode]
+          : []
+        )
+          .map((p) => p.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
 
     const updatedUser: UserProfile = {
       ...target,
       status: 'active',
       role: finalRole,
-      profileCode:
-        assignedProfileCode ||
-        target.profileCode ||
-        (target.team === 'IT' ? 'PR' : 'RR'),
-      approvedBy: actor.name,
+      teamId: finalTeamId,
+      team: finalTeamCode,
+      department: finalDept,
+      profileCode: finalProfileCode,
+      assignedTeams: finalAssignedTeams,
+      assignedProfiles: finalAssignedProfiles,
+      moduleAssignment: options?.moduleAssignment || target.moduleAssignment || 'both',
+      salesDepartment: finalTeamCode || target.salesDepartment,
+      salesProfileCode: finalProfileCode || target.salesProfileCode,
+      approvedBy: authActor.name,
       approvedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
-    // 1. Immediately update Local Storage cache
     const rawList = [...users];
     const idx = rawList.findIndex((u) => u.uid === target.uid || u.userId.toLowerCase() === target.userId.toLowerCase());
     if (idx >= 0) {
@@ -705,7 +1091,6 @@ export class DataService {
     const consolidated = this.consolidateUsers(rawList);
     saveToStorage(LS_KEYS.USERS, consolidated);
 
-    // 2. Persist to Firestore across potential document keys
     try {
       if (updatedUser.uid) {
         await setDoc(doc(db, 'users', updatedUser.uid), updatedUser, { merge: true }).catch(() => {});
@@ -714,7 +1099,6 @@ export class DataService {
         await setDoc(doc(db, 'users', updatedUser.userId), updatedUser, { merge: true }).catch(() => {});
       }
 
-      // Query all matching docs in Firestore to ensure complete synchronization
       const snap = await getDocs(collection(db, 'users'));
       for (const docSnap of snap.docs) {
         const d = docSnap.data() as Partial<UserProfile>;
@@ -740,30 +1124,38 @@ export class DataService {
       console.warn('Firestore approveRegistration error:', e);
     }
 
-    // 3. Log Audit
     try {
       await this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: authActor.uid,
+        userName: authActor.name,
+        userRole: authActor.role,
         action: 'Registration Approved',
         entityType: 'user',
         entityId: updatedUser.uid,
-        details: `Super Admin ${actor.name} approved registration for ${updatedUser.name} (${updatedUser.userId}) with role ${assignedRole}`,
+        details: `${authActor.name} approved registration for ${updatedUser.name} (${updatedUser.userId}) with role ${finalRole}`,
         newValue: updatedUser,
       });
     } catch (err) {
       console.warn('Audit log error on approveRegistration:', err);
     }
+
+    return { success: true };
   }
 
   public static async rejectRegistration(
     userId: string,
     reason: string,
-    actor: { id: string; name: string; role: UserRole }
-  ): Promise<void> {
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole }
+  ): Promise<{ success: boolean; message?: string }> {
+    const [{ user: authActor, roles }, settings, users] = await Promise.all([
+      PermissionService.resolveAuthoritativeActor(actor),
+      this.getSettings(),
+      this.getUsers(),
+    ]);
+    const resolvedTeams = resolveTeamsList(settings.teams, users);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, users);
+
     const cleanUserId = (userId || '').trim().toLowerCase();
-    const users = await this.getUsers();
     const target = users.find(
       (u) =>
         u.uid === userId ||
@@ -773,18 +1165,23 @@ export class DataService {
     );
 
     if (!target) {
-      console.warn('rejectRegistration: user not found for id:', userId);
-      return;
+      return { success: false, message: 'Registration request not found.' };
+    }
+
+    const canReject =
+      isUserSuperAdmin(authActor) ||
+      PermissionService.canManageEmployeeInScope(authActor, target, resolvedTeams, 'approve', roles, resolvedProfiles);
+    if (!canReject) {
+      throw new Error('403 Forbidden: You do not have permission to reject this registration.');
     }
 
     const updatedUser: UserProfile = {
       ...target,
       status: 'rejected',
-      rejectionReason: reason || 'Application declined by Super Admin',
+      rejectionReason: reason || 'Application declined by administrator',
       updatedAt: new Date().toISOString(),
     };
 
-    // 1. Immediately update Local Storage cache
     const rawList = [...users];
     const idx = rawList.findIndex((u) => u.uid === target.uid || u.userId.toLowerCase() === target.userId.toLowerCase());
     if (idx >= 0) {
@@ -795,7 +1192,6 @@ export class DataService {
     const consolidated = this.consolidateUsers(rawList);
     saveToStorage(LS_KEYS.USERS, consolidated);
 
-    // 2. Persist to Firestore across potential document keys
     try {
       if (updatedUser.uid) {
         await setDoc(doc(db, 'users', updatedUser.uid), updatedUser, { merge: true }).catch(() => {});
@@ -829,12 +1225,11 @@ export class DataService {
       console.warn('Firestore rejectRegistration error:', e);
     }
 
-    // 3. Log Audit
     try {
       await this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: authActor.uid,
+        userName: authActor.name,
+        userRole: authActor.role,
         action: 'Registration Rejected',
         entityType: 'user',
         entityId: updatedUser.uid,
@@ -844,6 +1239,8 @@ export class DataService {
     } catch (err) {
       console.warn('Audit log error on rejectRegistration:', err);
     }
+
+    return { success: true };
   }
 
   // ================= KPIS =================
@@ -857,6 +1254,9 @@ export class DataService {
         return kpis;
       }
     } catch (e) {
+      if (isFirestorePermissionError(e)) {
+        handleFirestoreError(e, OperationType.LIST, 'kpiSettings');
+      }
       console.warn('Firestore getKPIs error:', e);
     }
     return getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS);
@@ -866,7 +1266,8 @@ export class DataService {
     kpis: KPIConfig[],
     actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
   ): Promise<void> {
-    if (!PermissionService.canManageKPIConfigs({ ...actor, uid: actor.uid || actor.id })) {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    if (!PermissionService.canManageKPIConfigs(authActor, roles)) {
       throw new Error('403 Forbidden: Only authorized administrators can modify KPI configurations.');
     }
 
@@ -892,9 +1293,9 @@ export class DataService {
     saveToStorage(LS_KEYS.KPIS, normalized);
 
     await this.logAudit({
-      userId: actor.id,
-      userName: actor.name,
-      userRole: actor.role,
+      userId: authActor.uid,
+      userName: authActor.name,
+      userRole: authActor.role,
       action: 'KPI Configuration Updated',
       entityType: 'kpi',
       entityId: 'kpi_all',
@@ -946,6 +1347,9 @@ export class DataService {
         return [];
       }
     } catch (e) {
+      if (isFirestorePermissionError(e)) {
+        handleFirestoreError(e, OperationType.LIST, 'performancePeriods');
+      }
       console.warn('Firestore getPeriods error, fallback to resilient local cache:', e);
       // Offline fallback: load cached real periods from local storage
       const localPeriods = getFromStorage<PerformancePeriod[]>(LS_KEYS.PERIODS, []);
@@ -962,15 +1366,23 @@ export class DataService {
 
   public static async savePeriod(
     period: PerformancePeriod,
-    actor: { id: string; name: string; role: UserRole }
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole }
   ): Promise<void> {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    if (
+      !isUserSuperAdmin(authActor) &&
+      !PermissionService.checkUserPermission(authActor, 'pm.week_lock', 'edit', roles) &&
+      !PermissionService.checkUserPermission(authActor, 'pm.week_lock', 'manage', roles)
+    ) {
+      throw new Error('403 Forbidden: You do not have permission to manage performance periods.');
+    }
+
     const isManuallyAdded = period.isManual ?? !INITIAL_PERIOD_IDS.has(period.id.toLowerCase());
     const cleanPeriod: PerformancePeriod = {
       ...period,
       isManual: isManuallyAdded,
     };
 
-    // If it was previously marked as deleted, unmark it
     const deleted = getFromStorage<string[]>(LS_KEYS.DELETED_PERIODS, []);
     const filteredDeleted = deleted.filter((id) => id.toLowerCase() !== cleanPeriod.id.toLowerCase());
     saveToStorage(LS_KEYS.DELETED_PERIODS, filteredDeleted);
@@ -991,9 +1403,9 @@ export class DataService {
     saveToStorage(LS_KEYS.PERIODS, periods);
 
     await this.logAudit({
-      userId: actor.id,
-      userName: actor.name,
-      userRole: actor.role,
+      userId: authActor.uid,
+      userName: authActor.name,
+      userRole: authActor.role,
       action: 'Performance Period Saved',
       entityType: 'period',
       entityId: cleanPeriod.id,
@@ -1004,33 +1416,37 @@ export class DataService {
 
   public static async deletePeriod(
     periodId: string,
-    actor: { id: string; name: string; role: UserRole }
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole }
   ): Promise<{ success: boolean; message?: string }> {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    if (
+      !isUserSuperAdmin(authActor) &&
+      !PermissionService.checkUserPermission(authActor, 'pm.week_lock', 'manage', roles)
+    ) {
+      throw new Error('403 Forbidden: You do not have permission to delete performance periods.');
+    }
+
     const cleanId = periodId.trim();
     const cleanIdLower = cleanId.toLowerCase();
 
-    // 1. Mark as deleted in tombstone cache
     this.addDeletedPeriodIds([cleanIdLower]);
 
-    // 2. Remove from local storage cache
     const periods = getFromStorage<PerformancePeriod[]>(LS_KEYS.PERIODS, INITIAL_PERIODS);
     const existing = periods.find((p) => p.id.toLowerCase() === cleanIdLower);
     const updatedPeriods = periods.filter((p) => p.id.toLowerCase() !== cleanIdLower);
     saveToStorage(LS_KEYS.PERIODS, updatedPeriods);
 
-    // 3. Delete from Firestore
     try {
       await deleteDoc(doc(db, 'performancePeriods', cleanId));
     } catch (e) {
       console.warn('Firestore deletePeriod error:', e);
     }
 
-    // 4. Audit Log
     try {
       await this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: authActor.uid,
+        userName: authActor.name,
+        userRole: authActor.role,
         action: 'Performance Period Deleted',
         entityType: 'period',
         entityId: cleanId,
@@ -1047,8 +1463,17 @@ export class DataService {
   public static async togglePeriodLock(
     periodId: string,
     newStatus: 'active' | 'locked',
-    actor: { id: string; name: string; role: UserRole }
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole }
   ): Promise<void> {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    if (
+      !isUserSuperAdmin(authActor) &&
+      !PermissionService.checkUserPermission(authActor, 'pm.week_lock', 'edit', roles) &&
+      !PermissionService.checkUserPermission(authActor, 'pm.week_lock', 'manage', roles)
+    ) {
+      throw new Error('403 Forbidden: You do not have permission to lock or unlock periods.');
+    }
+
     try {
       await updateDoc(doc(db, 'performancePeriods', periodId), {
         status: newStatus,
@@ -1064,9 +1489,9 @@ export class DataService {
       saveToStorage(LS_KEYS.PERIODS, periods);
 
       await this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: authActor.uid,
+        userName: authActor.name,
+        userRole: authActor.role,
         action: newStatus === 'locked' ? 'Period Locked' : 'Period Unlocked',
         entityType: 'period',
         entityId: periodId,
@@ -1194,6 +1619,9 @@ export class DataService {
         return [];
       }
     } catch (e) {
+      if (isFirestorePermissionError(e)) {
+        handleFirestoreError(e, OperationType.LIST, 'performanceRecords');
+      }
       console.warn('Firestore getRecords error, fallback to resilient local cache:', e);
       // Offline fallback: load cached real records from local storage
       const localRecords = getFromStorage<PerformanceRecord[] | null>(LS_KEYS.RECORDS, null);
@@ -1330,40 +1758,84 @@ export class DataService {
       permissionOverride?: any;
     }
   ): Promise<{ record: PerformanceRecord; isUpdate: boolean }> {
-    // 0a. Authorization Verification (Super Admin, Admin w/ permission, self-submission, or Team Manager for target employee)
-    if (actor.id !== 'csv_import' && actor.id !== 'system') {
-      const [settings, users] = await Promise.all([this.getSettings(), this.getUsers()]);
-      const resolvedTeams = resolveTeamsList(settings.teams, users);
-      const targetUser = users.find(
-        (u) =>
-          u.uid === record.userId ||
-          u.userId === record.userId ||
-          u.name.toLowerCase() === (record.userName || '').toLowerCase()
-      ) || {
-        uid: record.userId,
-        userId: record.userId,
-        teamId: record.teamId,
-        team: record.teamName,
-        department: record.department,
-      };
-      const actorUser = {
-        uid: actor.uid || actor.id,
-        userId: actor.userId,
-        email: actor.email,
-        name: actor.name,
-        role: actor.role,
-        permissionOverride: actor.permissionOverride,
-      } as UserProfile;
+    const [settings, users] = await Promise.all([this.getSettings(), this.getUsers()]);
+    const resolvedTeams = resolveTeamsList(settings.teams, users);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, users);
 
-      if (!PermissionService.canSubmitForEmployee(actorUser, targetUser, resolvedTeams)) {
+    const dbTargetUser = users.find(
+      (u) =>
+        u.uid === record.userId ||
+        u.userId === record.userId ||
+        u.name.toLowerCase() === (record.userName || '').toLowerCase()
+    );
+
+    const authoritativeTarget = dbTargetUser || {
+      uid: record.userId,
+      userId: record.userId,
+      teamId: record.teamId,
+      team: record.teamName,
+      department: record.department,
+      profileCode: record.profileCode,
+    };
+
+    let auditActorId = actor.id;
+    let auditActorName = actor.name;
+    let auditActorRole = actor.role;
+
+    // 0a. Authoritative Actor & Scope Verification
+    if (actor.id !== 'csv_import' && actor.id !== 'system') {
+      const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+      auditActorId = authActor.uid;
+      auditActorName = authActor.name;
+      auditActorRole = authActor.role;
+
+      if (
+        !PermissionService.canSubmitForEmployee(
+          authActor,
+          authoritativeTarget,
+          resolvedTeams,
+          roles,
+          resolvedProfiles
+        )
+      ) {
         throw new Error(
-          '403 Forbidden: You do not have permission to submit or edit performance for this employee.'
+          '403 Forbidden: You do not have permission to submit or edit performance outside your assigned team/profile scope.'
+        );
+      }
+
+      // Also verify client didn't tamper with record team/profile metadata to cross boundaries
+      if (
+        !isUserSuperAdmin(authActor) &&
+        !PermissionService.canAccessTargetEntity(
+          authActor,
+          {
+            teamId: dbTargetUser?.teamId || record.teamId,
+            team: dbTargetUser?.team || record.teamName,
+            teamName: record.teamName,
+            department: dbTargetUser?.department || record.department,
+            profileCode: dbTargetUser?.profileCode || record.profileCode,
+            assignedTeams: dbTargetUser?.assignedTeams,
+            assignedProfiles: dbTargetUser?.assignedProfiles,
+          },
+          roles,
+          resolvedTeams,
+          resolvedProfiles
+        )
+      ) {
+        throw new Error(
+          '403 Forbidden: Performance record team or profile is outside your authorized scope.'
         );
       }
     }
 
-    // 0b. Backend Week Lock Validation:
-    // Reject creation or update if the target period/week is locked in the existing week lock system
+    // Bind record's team/profile authoritatively to the DB employee if found
+    const canonicalTeamId = dbTargetUser
+      ? resolveUserTeamId(dbTargetUser, resolvedTeams)
+      : record.teamId;
+    const canonicalTeamObj = resolvedTeams.find((t) => t.id === canonicalTeamId);
+    const canonicalProfile = dbTargetUser?.profileCode || record.profileCode;
+
+    // 0b. Backend Week Lock Validation
     const periods = await this.getPeriods();
     const targetPeriod = periods.find(
       (p) =>
@@ -1377,16 +1849,14 @@ export class DataService {
       throw new Error('This week is locked and performance submission is no longer allowed.');
     }
 
-    // 1. Backend Duplicate Prevention Check:
-    // First check the database for an existing weekly performance record for the same:
-    // Authenticated User / Employee + Performance Week (and profile if present).
+    // 1. Backend Duplicate Prevention Check
     const candidateUserIds = [record.userId, actor.id].filter(Boolean);
     const existingMatch = await this.findExistingRecord(
       candidateUserIds,
       record.periodId,
       { month: record.month, year: record.year, weekName: record.weekName },
       record.userName,
-      record.profileCode
+      canonicalProfile
     );
 
     let targetId: string;
@@ -1394,14 +1864,10 @@ export class DataService {
     let originalCreatedAt: string;
 
     if (existingMatch) {
-      // Existing record found!
-      // Do NOT create a new record.
-      // Update existing database record and KEEP THE SAME RECORD ID.
       targetId = existingMatch.id;
       isUpdate = true;
       originalCreatedAt = existingMatch.createdAt || record.createdAt || new Date().toISOString();
     } else {
-      // No existing record found: CREATE new record
       targetId = String(record.id).trim();
       isUpdate = false;
       originalCreatedAt = record.createdAt || new Date().toISOString();
@@ -1409,7 +1875,6 @@ export class DataService {
 
     this.unmarkDeletedRecordId(targetId);
 
-    // Sanitize all numeric fields automatically to guarantee 0 for empty/NaN
     const sanitizedMetrics: Record<string, number> | undefined = record.metrics
       ? Object.fromEntries(
           Object.entries(record.metrics).map(([k, v]) => [k, sanitizeNumber(v)])
@@ -1419,6 +1884,12 @@ export class DataService {
     const cleanRecord: PerformanceRecord = {
       ...record,
       id: targetId,
+      userId: dbTargetUser?.uid || record.userId,
+      userName: dbTargetUser?.name || record.userName,
+      teamId: canonicalTeamId || record.teamId,
+      teamName: canonicalTeamObj?.name || record.teamName,
+      department: dbTargetUser?.department || record.department,
+      profileCode: canonicalProfile,
       projectClosed: sanitizeNumber(record.projectClosed),
       revenueGenerated: sanitizeNumber(record.revenueGenerated),
       upsells: sanitizeNumber(record.upsells),
@@ -1430,12 +1901,10 @@ export class DataService {
       createdAt: originalCreatedAt,
     };
 
-    // 2. Immediately update local storage
     const currentRecords = getFromStorage<PerformanceRecord[]>(LS_KEYS.RECORDS, []);
     const targetIdLower = targetId.toLowerCase();
     const passedIdLower = String(record.id || '').trim().toLowerCase();
 
-    // Filter out existing record by targetId and also by the passed id if it was a temporary new ID
     const rawList = [
       ...currentRecords.filter((r) => {
         const idLower = String(r.id).trim().toLowerCase();
@@ -1446,10 +1915,8 @@ export class DataService {
     const consolidated = this.consolidateRecords(rawList);
     saveToStorage(LS_KEYS.RECORDS, consolidated);
 
-    // 3. Persist to Firestore
     try {
       await setDoc(doc(db, 'performanceRecords', cleanRecord.id), cleanRecord);
-      // If a different temporary id was created in Firestore previously, remove it
       if (passedIdLower && passedIdLower !== targetIdLower) {
         await deleteDoc(doc(db, 'performanceRecords', record.id)).catch(() => {});
       }
@@ -1457,14 +1924,13 @@ export class DataService {
       console.warn('Firestore saveRecord error:', e);
     }
 
-    // 4. Log Audit
     const oldVal = existingMatch || currentRecords.find((r) => String(r.id).trim().toLowerCase() === targetIdLower);
 
     try {
       await this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: auditActorId,
+        userName: auditActorName,
+        userRole: auditActorRole,
         action: isUpdate ? 'Performance Record Updated' : 'Performance Record Created',
         entityType: 'performance',
         entityId: cleanRecord.id,
@@ -1481,22 +1947,63 @@ export class DataService {
 
   public static async deleteRecord(
     recordId: string,
-    actor: { id: string; name: string; role: UserRole }
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole }
   ): Promise<void> {
+    const [{ user: authActor, roles }, settings, users, allRecords] = await Promise.all([
+      PermissionService.resolveAuthoritativeActor(actor),
+      this.getSettings(),
+      this.getUsers(),
+      this.getRecords(),
+    ]);
+    const resolvedTeams = resolveTeamsList(settings.teams, users);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, users);
+
     const cleanId = String(recordId || '').trim();
     const cleanIdLower = cleanId.toLowerCase();
+    const existing = allRecords.find((r) => String(r.id).trim().toLowerCase() === cleanIdLower);
+
+    if (!isUserSuperAdmin(authActor)) {
+      const hasDeletePerm = PermissionService.checkUserPermission(
+        authActor,
+        'pm.submissions',
+        'delete',
+        roles
+      );
+      if (!hasDeletePerm) {
+        throw new Error('403 Forbidden: You do not have permission to delete performance records.');
+      }
+      if (existing) {
+        const owner = users.find((u) => u.uid === existing.userId || u.userId === existing.userId);
+        const inScope = PermissionService.canAccessTargetEntity(
+          authActor,
+          {
+            teamId: existing.teamId || owner?.teamId,
+            team: existing.teamName || owner?.team,
+            department: existing.department || owner?.department,
+            profileCode: existing.profileCode || owner?.profileCode,
+            assignedTeams: owner?.assignedTeams,
+            assignedProfiles: owner?.assignedProfiles,
+          },
+          roles,
+          resolvedTeams,
+          resolvedProfiles
+        );
+        if (!inScope) {
+          throw new Error('403 Forbidden: Cannot delete performance records outside your assigned scope.');
+        }
+      }
+    }
 
     // 1. Mark as deleted in tombstone storage
     this.addDeletedRecordIds([cleanId]);
 
     // 2. Immediately update local storage
     const currentRecords = getFromStorage<PerformanceRecord[]>(LS_KEYS.RECORDS, []);
-    const existing = currentRecords.find((r) => String(r.id).trim().toLowerCase() === cleanIdLower);
     const filtered = currentRecords.filter((r) => String(r.id).trim().toLowerCase() !== cleanIdLower);
     const consolidated = this.consolidateRecords(filtered);
     saveToStorage(LS_KEYS.RECORDS, consolidated);
 
-    // 3. Multi-doc Firestore deletion to eliminate any matching doc IDs or data IDs
+    // 3. Multi-doc Firestore deletion
     try {
       if (cleanId) {
         await deleteDoc(doc(db, 'performanceRecords', cleanId)).catch(() => {});
@@ -1517,9 +2024,9 @@ export class DataService {
     if (existing) {
       try {
         await this.logAudit({
-          userId: actor.id,
-          userName: actor.name,
-          userRole: actor.role,
+          userId: authActor.uid,
+          userName: authActor.name,
+          userRole: authActor.role,
           action: 'Performance Record Deleted',
           entityType: 'performance',
           entityId: cleanId,
@@ -1533,13 +2040,20 @@ export class DataService {
   }
 
   public static async purgeAllPerformanceRecords(
-    actor: { id: string; name: string; role: UserRole }
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole }
   ): Promise<void> {
-    // 1. Wipe local storage records and deleted records list
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    const scope = PermissionService.resolveUserDataScope(authActor, roles);
+    if (
+      !isUserSuperAdmin(authActor) &&
+      (!scope.isUnrestricted || !PermissionService.checkUserPermission(authActor, 'pm.submissions', 'delete', roles))
+    ) {
+      throw new Error('403 Forbidden: Only unrestricted Super Admin or Global Admin can purge all performance records.');
+    }
+
     saveToStorage(LS_KEYS.RECORDS, []);
     saveToStorage(LS_KEYS.DELETED_RECORDS, []);
 
-    // 2. Delete all docs in Firestore performanceRecords
     try {
       const snap = await getDocs(collection(db, 'performanceRecords'));
       for (const d of snap.docs) {
@@ -1549,12 +2063,11 @@ export class DataService {
       console.warn('Firestore purgeAllPerformanceRecords error:', e);
     }
 
-    // 3. Log Audit
     try {
       await this.logAudit({
-        userId: actor.id,
-        userName: actor.name,
-        userRole: actor.role,
+        userId: authActor.uid,
+        userName: authActor.name,
+        userRole: authActor.role,
         action: 'All Performance Records Cleared',
         entityType: 'performance',
         entityId: 'all',
@@ -1576,6 +2089,9 @@ export class DataService {
         return settings;
       }
     } catch (e) {
+      if (isFirestorePermissionError(e)) {
+        handleFirestoreError(e, OperationType.GET, 'settings/global');
+      }
       console.warn('Firestore getSettings error:', e);
     }
     return getFromStorage<AppSettings>(LS_KEYS.SETTINGS, DEFAULT_SETTINGS);
@@ -1585,9 +2101,10 @@ export class DataService {
     settings: AppSettings,
     actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
   ): Promise<void> {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
     if (
-      !isUserSuperAdmin({ ...actor, uid: actor.uid || actor.id }) &&
-      !PermissionService.checkUserPermission({ ...actor, uid: actor.uid || actor.id } as unknown as UserProfile, 'admin.settings', 'edit')
+      !isUserSuperAdmin(authActor) &&
+      !PermissionService.checkUserPermission(authActor, 'admin.settings', 'edit', roles)
     ) {
       throw new Error('403 Forbidden: You do not have permission to modify global application settings.');
     }
@@ -1601,9 +2118,9 @@ export class DataService {
     saveToStorage(LS_KEYS.SETTINGS, settings);
 
     await this.logAudit({
-      userId: actor.id,
-      userName: actor.name,
-      userRole: actor.role,
+      userId: authActor.uid,
+      userName: authActor.name,
+      userRole: authActor.role,
       action: 'Application Settings Updated',
       entityType: 'settings',
       entityId: 'global',
@@ -1616,7 +2133,8 @@ export class DataService {
     teams: TeamDefinition[],
     actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
   ): Promise<AppSettings> {
-    if (!PermissionService.canManageTeamsAndProfiles({ ...actor, uid: actor.uid || actor.id })) {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    if (!PermissionService.canManageTeamsAndProfiles(authActor, roles)) {
       throw new Error('403 Forbidden: Only Super Admin or authorized administrators can manage Teams.');
     }
     const current = await this.getSettings();
@@ -1628,9 +2146,9 @@ export class DataService {
     }
     saveToStorage(LS_KEYS.SETTINGS, updated);
     await this.logAudit({
-      userId: actor.id,
-      userName: actor.name,
-      userRole: actor.role,
+      userId: authActor.uid,
+      userName: authActor.name,
+      userRole: authActor.role,
       action: 'Teams Configuration Updated',
       entityType: 'settings',
       entityId: 'teams',
@@ -1644,7 +2162,8 @@ export class DataService {
     profiles: ProfileDefinitionConfig[],
     actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
   ): Promise<AppSettings> {
-    if (!PermissionService.canManageTeamsAndProfiles({ ...actor, uid: actor.uid || actor.id })) {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    if (!PermissionService.canManageTeamsAndProfiles(authActor, roles)) {
       throw new Error('403 Forbidden: Only Super Admin or authorized administrators can manage Profiles.');
     }
     const current = await this.getSettings();
@@ -1656,9 +2175,9 @@ export class DataService {
     }
     saveToStorage(LS_KEYS.SETTINGS, updated);
     await this.logAudit({
-      userId: actor.id,
-      userName: actor.name,
-      userRole: actor.role,
+      userId: authActor.uid,
+      userName: authActor.name,
+      userRole: authActor.role,
       action: 'Profiles Configuration Updated',
       entityType: 'settings',
       entityId: 'profiles',
@@ -1711,8 +2230,25 @@ export class DataService {
   public static generateCSV(
     records: PerformanceRecord[],
     users: UserProfile[],
-    kpis: KPIConfig[]
+    kpis: KPIConfig[],
+    actorContext?: {
+      user: UserProfile | null | undefined;
+      roles?: AppRole[];
+      teams?: TeamDefinition[];
+      profiles?: ProfileDefinitionConfig[];
+    }
   ): string {
+    const scopedRecords = actorContext?.user
+      ? PermissionService.filterPMRecordsByScope(
+          actorContext.user,
+          records,
+          users,
+          actorContext.roles,
+          actorContext.teams || [],
+          actorContext.profiles || []
+        )
+      : records;
+
     const standardKeys = new Set([
       'projectClosed',
       'revenueGenerated',
@@ -1745,7 +2281,7 @@ export class DataService {
       'Submitted At',
     ];
 
-    const rows = records.map((rec) => {
+    const rows = scopedRecords.map((rec) => {
       const matchedUser = users.find((u) => u.uid === rec.userId || u.userId === rec.userId);
       const teamLabel = rec.teamName || matchedUser?.team || '';
       const profileLabel = rec.profileCode || matchedUser?.profileCode || '';
@@ -1782,7 +2318,12 @@ export class DataService {
     users: UserProfile[],
     periods: PerformancePeriod[],
     kpis: KPIConfig[] = [],
-    teams: TeamDefinition[] = []
+    teams: TeamDefinition[] = [],
+    actorContext?: {
+      user: UserProfile | null | undefined;
+      roles?: AppRole[];
+      profiles?: ProfileDefinitionConfig[];
+    }
   ): {
     validRecords: PerformanceRecord[];
     invalidRows: { rowNumber: number; reason: string; raw: string }[];
@@ -1834,7 +2375,6 @@ export class DataService {
       return result;
     };
 
-    // Parse header to support both legacy 13-col exports and extended Team/Profile/Custom KPI exports
     const rawHeaders = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
     const headerLine = lines[0].toLowerCase();
     const isStandardHeader =
@@ -1925,7 +2465,6 @@ export class DataService {
       const repeatRaw = getCol(colMap.repeat);
       const notes = getCol(colMap.notes);
 
-      // Find user
       const matchedUser = users.find(
         (u) =>
           u.uid === userId ||
@@ -1942,7 +2481,24 @@ export class DataService {
         continue;
       }
 
-      // Find period
+      if (actorContext?.user) {
+        const canSubmit = PermissionService.canSubmitForEmployee(
+          actorContext.user,
+          matchedUser,
+          resolvedTeams,
+          actorContext.roles,
+          actorContext.profiles || []
+        );
+        if (!canSubmit) {
+          invalidRows.push({
+            rowNumber: i + 1,
+            reason: `403 Forbidden: Member "${matchedUser.name}" is outside your assigned team/profile scope.`,
+            raw: line,
+          });
+          continue;
+        }
+      }
+
       const matchedPeriod = periods.find(
         (p) =>
           p.month.toLowerCase() === month.toLowerCase() &&
@@ -2078,6 +2634,9 @@ export class DataService {
           callback(consolidated);
         },
         (error) => {
+          if (isFirestorePermissionError(error)) {
+            handleFirestoreError(error, OperationType.LIST, 'performanceRecords');
+          }
           console.warn('Real-time records subscription warning:', error);
           const cached = getFromStorage<PerformanceRecord[]>(LS_KEYS.RECORDS, []);
           const consolidated = this.consolidateRecords(cached);
@@ -2113,6 +2672,9 @@ export class DataService {
           }
         },
         (error) => {
+          if (isFirestorePermissionError(error)) {
+            handleFirestoreError(error, OperationType.LIST, 'performancePeriods');
+          }
           console.warn('Real-time periods subscription warning:', error);
           const deletedSet = this.getDeletedPeriodIds();
           const cached = getFromStorage<PerformancePeriod[]>(LS_KEYS.PERIODS, [])
@@ -2147,6 +2709,9 @@ export class DataService {
           }
         },
         (error) => {
+          if (isFirestorePermissionError(error)) {
+            handleFirestoreError(error, OperationType.LIST, 'kpiSettings');
+          }
           console.warn('Real-time KPIs subscription warning:', error);
           const cached = getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS);
           callback(cached);
@@ -2173,6 +2738,9 @@ export class DataService {
           }
         },
         (error) => {
+          if (isFirestorePermissionError(error)) {
+            handleFirestoreError(error, OperationType.GET, 'settings/global');
+          }
           console.warn('Real-time settings subscription warning:', error);
           const cached = getFromStorage<AppSettings>(LS_KEYS.SETTINGS, DEFAULT_SETTINGS);
           callback(cached);
@@ -2196,6 +2764,9 @@ export class DataService {
           }
         },
         (error) => {
+          if (isFirestorePermissionError(error)) {
+            handleFirestoreError(error, OperationType.LIST, 'auditLogs');
+          }
           console.warn('Real-time audit log subscription warning:', error);
         }
       );
@@ -2229,6 +2800,9 @@ export class DataService {
           }
         },
         (error) => {
+          if (isFirestorePermissionError(error)) {
+            handleFirestoreError(error, OperationType.LIST, 'users');
+          }
           console.warn('Real-time users subscription warning:', error);
           const cached = getFromStorage<UserProfile[]>(LS_KEYS.USERS, []);
           const consolidated = this.consolidateUsers(cached);
@@ -2239,5 +2813,209 @@ export class DataService {
       console.warn('Failed to attach users listener:', e);
       return () => {};
     }
+  }
+
+  /**
+   * Super Admin only: Update an individual user's team leaderboard & achievement visibility.
+   */
+  public static async updateUserLeaderboardVisibility(
+    targetUserId: string,
+    mode: TeamVisibilityMode,
+    visibleTeams: string[],
+    actor: { uid?: string; userId?: string; email?: string; name?: string; role?: string }
+  ): Promise<UserProfile> {
+    const { user: authActor } = await PermissionService.resolveAuthoritativeActor(actor);
+    if (!isUserSuperAdmin(authActor)) {
+      throw new Error('403 Forbidden: Only Super Admin can configure team leaderboard visibility.');
+    }
+
+    const [users, settings] = await Promise.all([this.getUsers(), this.getSettings()]);
+    const resolvedTeams = resolveTeamsList(settings.teams, users);
+
+    const target = users.find(
+      (u) => u.uid === targetUserId || u.userId === targetUserId
+    );
+    if (!target) {
+      throw new Error('Target user not found.');
+    }
+
+    const normalizedTeams =
+      mode === 'custom'
+        ? Array.from(
+            new Set(
+              (visibleTeams || [])
+                .map((t) => PermissionService.normalizeTeamKey(t, resolvedTeams))
+                .filter(Boolean)
+            )
+          )
+        : [];
+
+    const oldSnapshot = {
+      leaderboardVisibilityMode: target.leaderboardVisibilityMode || 'own_only',
+      visibleLeaderboardTeams: target.visibleLeaderboardTeams || [],
+    };
+
+    const updatedUser: UserProfile = {
+      ...target,
+      leaderboardVisibilityMode: mode,
+      visibleLeaderboardTeams: normalizedTeams,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const cachedUsers = getFromStorage<UserProfile[]>(LS_KEYS.USERS, INITIAL_USERS);
+    const nextCache = cachedUsers.map((u) =>
+      u.uid === updatedUser.uid ? updatedUser : u
+    );
+    if (!nextCache.some((u) => u.uid === updatedUser.uid)) {
+      nextCache.push(updatedUser);
+    }
+    saveToStorage(LS_KEYS.USERS, nextCache);
+
+    try {
+      await setDoc(
+        doc(db, 'users', updatedUser.uid),
+        {
+          leaderboardVisibilityMode: mode,
+          visibleLeaderboardTeams: normalizedTeams,
+          updatedAt: updatedUser.updatedAt,
+        },
+        { merge: true }
+      );
+    } catch (e) {
+      console.warn('Firestore updateUserLeaderboardVisibility error, stored locally:', e);
+    }
+
+    try {
+      await this.logAudit({
+        userId: authActor.uid,
+        userName: authActor.name,
+        userRole: authActor.role,
+        action: 'USER_TEAM_VISIBILITY_UPDATED',
+        entityType: 'user',
+        entityId: updatedUser.uid,
+        details: `${authActor.name} updated leaderboard visibility for ${updatedUser.name} (${updatedUser.userId}) to "${mode}"${normalizedTeams.length > 0 ? ` [${normalizedTeams.join(', ')}]` : ''}.`,
+        oldValue: oldSnapshot,
+        newValue: {
+          leaderboardVisibilityMode: mode,
+          visibleLeaderboardTeams: normalizedTeams,
+        },
+      });
+    } catch (auditErr) {
+      console.warn('Audit log save error:', auditErr);
+    }
+
+    return updatedUser;
+  }
+
+  /**
+   * Authoritative, team-scoped PM leaderboard query. Rejects unauthorized team requests with 403.
+   */
+  public static async getAuthorizedTeamLeaderboard(
+    actor: { uid?: string; userId?: string; email?: string; name?: string; role?: string },
+    requestedTeamId: string,
+    options: { month?: string; year?: number; periodId?: string } = {}
+  ) {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    const [settings, users, records, kpis] = await Promise.all([
+      this.getSettings(),
+      this.getUsers(),
+      this.getRecords(),
+      this.getKPIs(),
+    ]);
+
+    const teams = resolveTeamsList(settings.teams, users);
+    const profiles = resolveProfilesList(settings.profiles, teams, users);
+
+    PermissionService.assertCanViewTeamLeaderboard(
+      authActor,
+      requestedTeamId,
+      roles,
+      teams,
+      profiles
+    );
+
+    const visibleUsers = PermissionService.filterUsersForLeaderboard(
+      authActor,
+      users,
+      roles,
+      teams,
+      profiles
+    );
+    const visibleRecords = PermissionService.filterPMRecordsForLeaderboard(
+      authActor,
+      records,
+      users,
+      roles,
+      teams,
+      profiles
+    );
+
+    const now = new Date();
+    const month =
+      options.month ||
+      now.toLocaleString('en-US', { month: 'long' });
+    const year = options.year || now.getFullYear();
+
+    return calculateLeaderboard(
+      visibleUsers,
+      visibleRecords,
+      kpis,
+      settings,
+      month,
+      year,
+      options.periodId || 'all',
+      requestedTeamId,
+      teams,
+      profiles
+    );
+  }
+
+  /**
+   * Authoritative, team-scoped member lookup. Rejects cross-team lookups with 403.
+   */
+  public static async getAuthorizedMemberDetails(
+    actor: { uid?: string; userId?: string; email?: string; name?: string; role?: string },
+    targetUserId: string
+  ): Promise<{ user: UserProfile; records: PerformanceRecord[] }> {
+    const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+    const [settings, users, records] = await Promise.all([
+      this.getSettings(),
+      this.getUsers(),
+      this.getRecords(),
+    ]);
+    const teams = resolveTeamsList(settings.teams, users);
+    const profiles = resolveProfilesList(settings.profiles, teams, users);
+
+    const target = users.find(
+      (u) => u.uid === targetUserId || u.userId === targetUserId
+    );
+    if (!target) {
+      throw new Error('Member not found.');
+    }
+
+    const canView = PermissionService.canViewTargetInLeaderboard(
+      authActor,
+      {
+        teamId: target.teamId,
+        team: target.team,
+        department: target.department,
+        profileCode: target.profileCode,
+        assignedProfiles: target.assignedProfiles,
+        salesAssignedProfiles: target.salesAssignedProfiles,
+        assignedTeams: target.assignedTeams,
+      },
+      roles,
+      teams,
+      profiles
+    );
+
+    if (!canView) {
+      throw new Error('403 Forbidden: You do not have permission to view this member.');
+    }
+
+    const targetRecords = records.filter(
+      (r) => r.userId === target.uid || r.userId === target.userId
+    );
+    return { user: target, records: targetRecords };
   }
 }

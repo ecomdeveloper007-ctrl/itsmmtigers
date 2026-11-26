@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
+import { usePermissions } from '../../context/PermissionContext';
 import {
   Search,
   ArrowUpDown,
@@ -30,7 +31,8 @@ const LEGACY_IDS = new Set([
 ]);
 
 export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMember }) => {
-  const { leaderboardData, settings, searchQuery, setSearchQuery, teams, profiles } = useApp();
+  const { leaderboardData, settings, searchQuery, setSearchQuery, teams, profiles, selectedTeam } = useApp();
+  const { filterLeaderboardTeams } = usePermissions();
   const { rankings } = leaderboardData;
 
   const [sortBy, setSortBy] = useState<'score' | 'revenue' | 'projects' | 'upsells' | 'rank'>('rank');
@@ -39,8 +41,24 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
   const [profileFilter, setProfileFilter] = useState<string>('all');
 
   const sym = settings.currencySymbol || '$';
-  const activeTeams = teams.filter((t) => t.isActive !== false);
-  const activeProfiles = profiles.filter((p) => p.isActive !== false);
+  const visibleTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
+  const activeTeams =
+    selectedTeam !== 'all'
+      ? visibleTeams.filter(
+          (t) =>
+            t.id.toLowerCase() === selectedTeam.toLowerCase() ||
+            t.code.toLowerCase() === selectedTeam.toLowerCase()
+        )
+      : visibleTeams;
+  const activeProfiles = profiles.filter(
+    (p) =>
+      p.isActive !== false &&
+      activeTeams.some(
+        (t) =>
+          t.id.toLowerCase() === p.teamId.toLowerCase() ||
+          t.code.toLowerCase() === p.teamId.toLowerCase()
+      )
+  );
 
   const filteredRankings = useMemo(() => {
     return rankings
@@ -49,7 +67,7 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
           m.userName.toLowerCase().includes(searchQuery.toLowerCase()) ||
           m.userId.toLowerCase().includes(searchQuery.toLowerCase());
         const matchesBand = bandFilter === 'all' || m.performanceBand === bandFilter;
-        const memberProf = (m.profileCode || (m.team === 'IT' ? 'PR' : 'RR')).toUpperCase();
+        const memberProf = (m.profileCode || '').toUpperCase();
         const matchesProfile = profileFilter === 'all' || memberProf === profileFilter.toUpperCase();
         return matchesSearch && matchesBand && matchesProfile;
       })
@@ -178,10 +196,10 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
     return 'bg-emerald-50 text-emerald-700 border border-emerald-200';
   };
 
-  const getProfilePillClass = (code?: string) => {
-    const upper = (code || '').toUpperCase();
-    if (['PR', 'WR', 'HW'].includes(upper)) return 'bg-blue-100 text-blue-900 border border-blue-300';
-    if (['RR', 'DR'].includes(upper)) return 'bg-purple-100 text-purple-900 border border-purple-300';
+  const getProfilePillClass = (teamCode?: string) => {
+    const upper = (teamCode || '').toUpperCase();
+    if (upper === 'IT') return 'bg-blue-100 text-blue-900 border border-blue-300';
+    if (upper === 'SMM') return 'bg-purple-100 text-purple-900 border border-purple-300';
     return 'bg-emerald-100 text-emerald-900 border border-emerald-300';
   };
 
@@ -386,13 +404,15 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
                             >
                               {member.team || 'Team'}
                             </span>
-                            <span
-                              className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase tracking-wider ${getProfilePillClass(
-                                member.profileCode
-                              )}`}
-                            >
-                              {member.profileCode || 'PR'}
-                            </span>
+                            {member.profileCode && (
+                              <span
+                                className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase tracking-wider ${getProfilePillClass(
+                                  member.team
+                                )}`}
+                              >
+                                {member.profileCode}
+                              </span>
+                            )}
                           </div>
                           <p className="text-[11px] text-[#666666]">
                             {member.teamName || member.department || member.team} · {member.weeksSubmitted} wk(s)
@@ -501,13 +521,15 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
                       >
                         {member.team || 'Team'}
                       </span>
-                      <span
-                        className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase ${getProfilePillClass(
-                          member.profileCode
-                        )}`}
-                      >
-                        {member.profileCode || 'PR'}
-                      </span>
+                      {member.profileCode && (
+                        <span
+                          className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase ${getProfilePillClass(
+                            member.team
+                          )}`}
+                        >
+                          {member.profileCode}
+                        </span>
+                      )}
                     </div>
                     <p className="text-[10px] text-[#666666]">
                       {member.teamName || member.department || member.team} · {member.weeksSubmitted} wk(s)
