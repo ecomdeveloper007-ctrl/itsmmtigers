@@ -1,4 +1,4 @@
-import { ProfileCode } from './index';
+import { ProfileCode, NegativeKPISnapshotEntry, NegativeKPIScoreBreakdown } from './index';
 
 export type SalesDepartment = string;
 
@@ -196,7 +196,16 @@ export interface SalesPerformanceRecord {
   conversionScore: number; // MIN(conversionRate / conversionTarget, 1) * conversionWeight
   followupScore: number; // MIN(followups / followupTarget, 1) * followupWeight
   orderValueScore: number; // MIN(orderValue / orderValueTarget, 1) * orderValueWeight
-  totalPerformanceScore: number; // conversionScore + followupScore + orderValueScore (Max 100)
+  positivePerformanceScore?: number; // conversionScore + followupScore + orderValueScore (before penalties)
+  totalPerformanceScore: number; // Final Score = Math.max(0, positivePerformanceScore - totalPenalty)
+
+  // Negative KPI tracking & frozen snapshot
+  negativeMetrics?: Record<string, number>;
+  negativeKpiSnapshot?: NegativeKPISnapshotEntry[];
+  cancellationPenalty?: number;
+  reviewPenalty?: number;
+  otherPenalty?: number;
+  totalPenalty?: number;
 
   // Backward-compatibility score fields
   reachoutScore?: number; // 0
@@ -220,6 +229,7 @@ export interface SalesLeaderboardItem extends SalesPerformanceRecord {
   avatarUrl?: string;
   assignedProfiles?: SalesProfileCode[];
   joiningDate?: string;
+  negativeBreakdown?: NegativeKPIScoreBreakdown[];
   // Progress indicators
   conversionAchievementPct: number;
   followupAchievementPct: number;
@@ -277,6 +287,11 @@ export interface SalesDashboardSummary {
   totalFollowups: number;
   totalOrderValue: number;
   avgScore: number;
+  avgPositiveScore?: number;
+  totalCancellationPenalty?: number;
+  totalReviewPenalty?: number;
+  totalOtherPenalty?: number;
+  totalPenalty?: number;
   totalRewards: number;
   eligibleCount: number;
 
@@ -349,6 +364,11 @@ export interface SalesMonthlyAggregation {
   totalFollowups: number;
   totalOrderValue: number;
   avgWeeklyScore: number;
+  positiveMonthlyPerformanceScore?: number;
+  cancellationPenalty?: number;
+  reviewPenalty?: number;
+  otherPenalty?: number;
+  totalPenalty?: number;
   monthlyPerformanceScore: number;
   rewardLevel: string;
   rewardAmount: number;

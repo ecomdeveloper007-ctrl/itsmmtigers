@@ -224,3 +224,118 @@ export function getAvailableMonthsAndYears(
     availableYears,
   };
 }
+
+/**
+ * Normalizes a PM entry/period type, defaulting legacy undefined records to 'weekly'.
+ */
+export function normalizePMEntryType(entryType?: string | null): 'daily' | 'weekly' | 'monthly' {
+  const normalized = (entryType || '').trim().toLowerCase();
+  if (normalized === 'daily') return 'daily';
+  if (normalized === 'monthly') return 'monthly';
+  return 'weekly';
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function formatLocalISODate(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+export function getTodayISODate(): string {
+  return formatLocalISODate(new Date());
+}
+
+export function parseLocalISODate(dateStr: string): Date | null {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const clean = dateStr.trim().split('T')[0];
+  const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = parseInt(match[1], 10);
+  const monthIdx = parseInt(match[2], 10) - 1;
+  const day = parseInt(match[3], 10);
+  const dt = new Date(year, monthIdx, day);
+  if (
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== monthIdx ||
+    dt.getDate() !== day
+  ) {
+    return null;
+  }
+  return dt;
+}
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function formatISODateShort(dateStr?: string): string {
+  if (!dateStr) return '—';
+  const dt = parseLocalISODate(dateStr);
+  if (!dt) return dateStr;
+  return `${pad2(dt.getDate())} ${SHORT_MONTHS[dt.getMonth()]} ${dt.getFullYear()}`;
+}
+
+/**
+ * Returns exact calendar 1st and last day boundaries (YYYY-MM-DD) for a month and year.
+ */
+export function getMonthDateRange(
+  monthName: string,
+  year: number
+): { startDate: string; endDate: string; daysInMonth: number; label: string; monthIndex: number } {
+  const cleanMonth = String(monthName || '').trim().toLowerCase();
+  const idx = MONTH_INDEX_MAP[cleanMonth] ?? 0;
+  const safeYear = Number(year) || new Date().getFullYear();
+  const daysInMonth = new Date(safeYear, idx + 1, 0).getDate();
+  const startDate = `${safeYear}-${pad2(idx + 1)}-01`;
+  const endDate = `${safeYear}-${pad2(idx + 1)}-${pad2(daysInMonth)}`;
+  return {
+    startDate,
+    endDate,
+    daysInMonth,
+    monthIndex: idx,
+    label: `01 ${SHORT_MONTHS[idx]} – ${pad2(daysInMonth)} ${SHORT_MONTHS[idx]} ${safeYear}`,
+  };
+}
+
+/**
+ * Calculates the Monday-Sunday week boundaries containing a YYYY-MM-DD date string.
+ */
+export function getMondayToSundayWeekRange(dateStr: string): {
+  startDate: string;
+  endDate: string;
+  month: string;
+  year: number;
+  weekNumber: number;
+  weekName: string;
+  dateRangeLabel: string;
+} {
+  const dt = parseLocalISODate(dateStr) || new Date();
+  const dayOfWeek = dt.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+  const offsetToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+
+  const monday = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + offsetToMonday);
+  const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+
+  const month = MONTH_NAMES[dt.getMonth()];
+  const year = dt.getFullYear();
+  const weekNumber = Math.min(Math.floor((dt.getDate() - 1) / 7) + 1, 5);
+  const weekName = `Week ${weekNumber}`;
+  const startDate = formatLocalISODate(monday);
+  const endDate = formatLocalISODate(sunday);
+
+  const sameMonth = monday.getMonth() === sunday.getMonth();
+  const dateRangeLabel = sameMonth
+    ? `${SHORT_MONTHS[monday.getMonth()]} ${monday.getDate()}–${sunday.getDate()}, ${sunday.getFullYear()}`
+    : `${SHORT_MONTHS[monday.getMonth()]} ${monday.getDate()} – ${SHORT_MONTHS[sunday.getMonth()]} ${sunday.getDate()}, ${sunday.getFullYear()}`;
+
+  return {
+    startDate,
+    endDate,
+    month,
+    year,
+    weekNumber,
+    weekName,
+    dateRangeLabel,
+  };
+}
+

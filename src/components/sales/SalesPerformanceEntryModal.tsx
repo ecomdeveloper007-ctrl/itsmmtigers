@@ -35,7 +35,15 @@ import {
   RotateCcw,
   AlertTriangle,
   Trash2,
+  ShieldAlert,
 } from 'lucide-react';
+import { KPIConfig } from '../../types';
+import {
+  getNegativeKPIsForUser,
+  buildNegativeKpiSnapshot,
+  inferNegativeCategory,
+  sanitizeNumber,
+} from '../../services/calculationService';
 
 const WEEKS_OPTIONS = ['Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5'];
 
@@ -54,7 +62,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     deleteSalesPerformanceRecord,
   } = useSales();
 
-  const { selectedMonth, selectedYear, availableMonths, availableYears, teams, profiles } = useApp();
+  const { selectedMonth, selectedYear, availableMonths, availableYears, teams, profiles, kpis } = useApp();
   const { currentUser } = useAuth();
   const currSymbol = salesSettings.currencySymbol || '₹';
 
@@ -73,6 +81,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
   const [conversions, setConversions] = useState<number | ''>('');
   const [followups, setFollowups] = useState<number | ''>('');
   const [orderValue, setOrderValue] = useState<number | ''>('');
+  const [negativeValues, setNegativeValues] = useState<Record<string, string>>({});
   const [managerRemarks, setManagerRemarks] = useState<string>('');
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -177,6 +186,18 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     (['DR', 'RR'].includes(profileCode) ? 'SMM' : 'IT');
   const profileConfig = getProfileSettings(salesSettings, profileCode);
 
+  const applicableNegativeKPIs = useMemo(() => {
+    return getNegativeKPIsForUser(
+      kpis,
+      {
+        team: department,
+        department,
+        profileCode,
+      },
+      teams
+    );
+  }, [kpis, department, profileCode, teams]);
+
   // Check for duplicate record
   const existingDuplicateRecord = useMemo(() => {
     if (!selectedEmp) return null;
@@ -235,6 +256,19 @@ export const SalesPerformanceEntryModal: React.FC = () => {
       setConversions(editingSalesRecord.conversions ?? '');
       setFollowups(editingSalesRecord.followups ?? '');
       setOrderValue(editingSalesRecord.orderValue ?? '');
+      const nextNeg: Record<string, string> = {};
+      if (editingSalesRecord.negativeMetrics) {
+        Object.entries(editingSalesRecord.negativeMetrics).forEach(([k, v]) => {
+          if (v !== undefined && v !== null) nextNeg[k] = String(v);
+        });
+      }
+      if (editingSalesRecord.negativeKpiSnapshot) {
+        editingSalesRecord.negativeKpiSnapshot.forEach((s) => {
+          if (s.key && nextNeg[s.key] === undefined && s.count !== undefined) nextNeg[s.key] = String(s.count);
+          if (s.kpiId && nextNeg[s.kpiId] === undefined && s.count !== undefined) nextNeg[s.kpiId] = String(s.count);
+        });
+      }
+      setNegativeValues(nextNeg);
       setManagerRemarks(editingSalesRecord.managerRemarks || '');
     } else {
       const initialEmpId = (!isPrivileged && matchedUserEmp)
@@ -265,6 +299,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
       setConversions('');
       setFollowups('');
       setOrderValue('');
+      setNegativeValues({});
       setManagerRemarks('');
       setFormError('');
     }
@@ -297,6 +332,19 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     setConversions(existingDuplicateRecord.conversions ?? '');
     setFollowups(existingDuplicateRecord.followups ?? '');
     setOrderValue(existingDuplicateRecord.orderValue ?? '');
+    const nextNeg: Record<string, string> = {};
+    if (existingDuplicateRecord.negativeMetrics) {
+      Object.entries(existingDuplicateRecord.negativeMetrics).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) nextNeg[k] = String(v);
+      });
+    }
+    if (existingDuplicateRecord.negativeKpiSnapshot) {
+      existingDuplicateRecord.negativeKpiSnapshot.forEach((s) => {
+        if (s.key && nextNeg[s.key] === undefined && s.count !== undefined) nextNeg[s.key] = String(s.count);
+        if (s.kpiId && nextNeg[s.kpiId] === undefined && s.count !== undefined) nextNeg[s.kpiId] = String(s.count);
+      });
+    }
+    setNegativeValues(nextNeg);
     setManagerRemarks(existingDuplicateRecord.managerRemarks || '');
     setFormError('');
   };
@@ -334,7 +382,25 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     profileConfig
   );
 
-  const liveReward = calculateReward(liveScores.totalPerformanceScore, profileConfig);
+  const liveNegMetrics: Record<string, number> = {};
+  applicableNegativeKPIs.forEach((nkpi: KPIConfig) => {
+    const raw = negativeValues[nkpi.key] ?? negativeValues[nkpi.id] ?? '';
+    liveNegMetrics[nkpi.key] = sanitizeNumber(raw);
+  });
+  const liveNegative = buildNegativeKpiSnapshot(
+    liveNegMetrics,
+    applicableNegativeKPIs,
+    liveScores.totalPerformanceScore
+  );
+  const liveFinalScore = Math.max(
+    0,
+    Math.min(
+      liveScores.totalPerformanceScore,
+      Number((liveScores.totalPerformanceScore - liveNegative.totalPenalty).toFixed(2))
+    )
+  );
+
+  const liveReward = calculateReward(liveFinalScore, profileConfig);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -406,7 +472,14 @@ export const SalesPerformanceEntryModal: React.FC = () => {
         conversionScore: liveScores.conversionScore,
         followupScore: liveScores.followupScore,
         orderValueScore: liveScores.orderValueScore,
-        totalPerformanceScore: liveScores.totalPerformanceScore,
+        positivePerformanceScore: liveScores.totalPerformanceScore,
+        negativeMetrics: liveNegMetrics,
+        negativeKpiSnapshot: liveNegative.snapshot,
+        cancellationPenalty: liveNegative.cancellationPenalty,
+        reviewPenalty: liveNegative.reviewPenalty,
+        otherPenalty: liveNegative.otherPenalty,
+        totalPenalty: liveNegative.totalPenalty,
+        totalPerformanceScore: liveFinalScore,
         rewardEligibility: liveReward.rewardEligibility,
         ineligibilityReason: liveReward.ineligibilityReason || '',
         rewardLevel: liveReward.rewardLevel || 'None',
@@ -765,19 +838,105 @@ export const SalesPerformanceEntryModal: React.FC = () => {
             </div>
           </div>
 
+          {/* Negative KPI Inputs (Penalty Deductions) */}
+          {applicableNegativeKPIs.length > 0 && (
+            <div className="p-4 rounded-2xl bg-rose-50/60 border border-rose-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-black text-rose-950 flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 text-rose-600" />
+                  Negative KPIs (Penalty Deductions)
+                </span>
+                <span className="text-[11px] font-black text-rose-700 tabular-nums">
+                  Total Penalty: -{liveNegative.totalPenalty.toFixed(2)} pts
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {applicableNegativeKPIs.map((nkpi) => {
+                  const rawVal = negativeValues[nkpi.key] ?? negativeValues[nkpi.id] ?? '';
+                  const calcType = nkpi.calculationType || 'per_occurrence';
+                  const pts = sanitizeNumber(nkpi.penaltyPoints);
+                  const cap = sanitizeNumber(nkpi.maxPenalty);
+                  const cat = inferNegativeCategory(nkpi);
+                  const snap = liveNegative.snapshot.find((s) => s.kpiId === nkpi.id);
+                  const deducted = snap?.penaltyDeducted ?? 0;
+
+                  return (
+                    <div key={nkpi.id} className="p-3 rounded-xl bg-white border border-rose-200/80 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-rose-950 truncate">{nkpi.name}</label>
+                        <span className="text-[10px] font-mono font-bold text-rose-700 shrink-0 tabular-nums">
+                          {calcType === 'fixed_deduction'
+                            ? `-${pts} fixed`
+                            : calcType === 'percentage'
+                            ? `-${pts}%`
+                            : `-${pts} pts/${cat === 'cancellation' ? 'cancel' : 'each'}`}
+                          {cap > 0 ? ` (cap ${cap})` : ''}
+                        </span>
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder={`Count (${nkpi.unit || '0'})`}
+                        value={rawVal}
+                        onChange={(e) =>
+                          setNegativeValues((prev) => ({
+                            ...prev,
+                            [nkpi.key]: e.target.value,
+                            [nkpi.id]: e.target.value,
+                          }))
+                        }
+                        className="w-full bg-[#fdfafb] border border-rose-200 rounded-lg px-3 py-1.5 text-xs font-bold text-rose-950 focus:ring-2 focus:ring-rose-300 focus:outline-none tabular-nums"
+                      />
+                      <div className="flex items-center justify-between text-[10px] tabular-nums">
+                        <span className="text-[#666666]">{nkpi.unit || 'occurrences'}</span>
+                        <span className={deducted > 0 ? 'font-bold text-rose-600' : 'text-[#888888]'}>
+                          {deducted > 0 ? `-${deducted.toFixed(2)} pts deducted` : '0 pts deducted'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-[#666666]">
+                4-Star &amp; 5-Star reviews carry 0 penalty points. Final Score is strictly bounded between 0 and Positive Score.
+              </p>
+            </div>
+          )}
+
           {/* Live Score Evaluation Card */}
           <div className="p-4 rounded-2xl bg-[#f8faf6] border border-[#8cc540]/50 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-black text-[#101010] flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-[#436320]" />
-                Live Performance Score Calculation
+                Final Performance Score Calculation
               </span>
-              <span className="text-base font-black text-[#436320]">
-                {liveScores.totalPerformanceScore} / 100
+              <span className="text-base font-black text-[#436320] tabular-nums">
+                {liveFinalScore} / 100
               </span>
             </div>
 
-            <div className="grid grid-cols-4 gap-2 text-center text-[10px]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-[10px] tabular-nums">
+              <div className="bg-white p-2 rounded-xl border border-emerald-200">
+                <span className="text-emerald-700 block">Positive Score</span>
+                <span className="font-bold text-emerald-900">{liveScores.totalPerformanceScore}/100</span>
+              </div>
+              <div className="bg-white p-2 rounded-xl border border-rose-200">
+                <span className="text-rose-700 block">Cancel Penalty</span>
+                <span className="font-bold text-rose-800">-{liveNegative.cancellationPenalty.toFixed(2)}</span>
+              </div>
+              <div className="bg-white p-2 rounded-xl border border-rose-200">
+                <span className="text-rose-700 block">Review Penalty</span>
+                <span className="font-bold text-rose-800">-{liveNegative.reviewPenalty.toFixed(2)}</span>
+              </div>
+              <div className="bg-white p-2 rounded-xl border border-rose-300">
+                <span className="text-rose-800 block">Total Penalty</span>
+                <span className="font-black text-rose-700">-{liveNegative.totalPenalty.toFixed(2)}</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2 text-center text-[10px] tabular-nums">
               <div className="bg-white p-2 rounded-xl border border-[#e2ebd9]">
                 <span className="text-[#666666] block">Reachouts</span>
                 <span className="font-bold text-slate-700">{numReachouts} (0%)</span>

@@ -113,10 +113,14 @@ export const SalesImportExportModal: React.FC = () => {
       return;
     }
     const items = salesLeaderboardData.items;
-    let csv = `Rank,Employee,Department,Profile,Reachout,Order Convert,Repeat Orders,Follow-up Sent,Conversion Rate %,Score,Reward Level,Reward Amount,Eligibility,Remarks\n`;
+    let csv = `Rank,Employee,Department,Profile,Reachout,Order Convert,Repeat Orders,Follow-up Sent,Conversion Rate %,Positive Score,Cancellation Penalty,Negative Review Penalty,Total Penalty,Final Score,Reward Level,Reward Amount,Eligibility,Remarks\n`;
 
     items.forEach((item) => {
-      csv += `${item.rank},"${item.employeeName}","${item.department}","${item.profileCode}",${item.totalReachout},${item.orderConvert},${item.repeatOrders},${item.followupSent},${item.conversionRate}%,${item.totalPerformanceScore},"${item.rewardLevel}",${item.rewardAmount},"${item.rewardEligibility}","${item.managerRemarks || ''}"\n`;
+      const posScore = item.positivePerformanceScore ?? item.totalPerformanceScore;
+      const cancelPen = item.cancellationPenalty ?? 0;
+      const revPen = item.reviewPenalty ?? 0;
+      const totPen = item.totalPenalty ?? 0;
+      csv += `${item.rank},"${item.employeeName}","${item.department}","${item.profileCode}",${item.totalReachout},${item.orderConvert},${item.repeatOrders},${item.followupSent},${item.conversionRate}%,${posScore},${cancelPen},${revPen},${totPen},${item.totalPerformanceScore},"${item.rewardLevel}",${item.rewardAmount},"${item.rewardEligibility}","${item.managerRemarks || ''}"\n`;
     });
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });

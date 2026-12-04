@@ -245,7 +245,9 @@ export const SalesPerformanceView: React.FC = () => {
                 <th className="p-4 text-right">Conv. Rate (50%)</th>
                 <th className="p-4 text-right">Follow-ups (20%)</th>
                 <th className="p-4 text-right">Order Value (30%)</th>
-                <th className="p-4 text-right">Total Score</th>
+                <th className="p-4 text-right">Pos. Score</th>
+                <th className="p-4 text-right">Penalties</th>
+                <th className="p-4 text-right">Final Score</th>
                 <th className="p-4 text-right">Reward</th>
                 <th className="p-4 text-center">Benchmark</th>
                 <th className="p-4 text-center">Actions</th>
@@ -272,6 +274,21 @@ export const SalesPerformanceView: React.FC = () => {
                           "{rec.managerRemarks}"
                         </div>
                       )}
+                      {rec.negativeKpiSnapshot &&
+                        rec.negativeKpiSnapshot.some((s) => (s.count ?? 0) > 0) && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {rec.negativeKpiSnapshot
+                              .filter((s) => (s.count ?? 0) > 0)
+                              .map((s) => (
+                                <span
+                                  key={s.kpiId || s.key}
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-bold border border-rose-200 tabular-nums"
+                                >
+                                  {s.name}: {s.count} (-{s.penaltyDeducted.toFixed(2)})
+                                </span>
+                              ))}
+                          </div>
+                        )}
                     </td>
 
                     <td className="p-4">
@@ -323,7 +340,27 @@ export const SalesPerformanceView: React.FC = () => {
                       </div>
                     </td>
 
-                    <td className="p-4 text-right">
+                    <td className="p-4 text-right font-bold text-[#436320] tabular-nums">
+                      {(rec.positivePerformanceScore ?? rec.totalPerformanceScore).toFixed(2)}
+                    </td>
+
+                    <td className="p-4 text-right tabular-nums">
+                      {(rec.totalPenalty ?? 0) > 0 ? (
+                        <div>
+                          <div className="font-black text-rose-600">
+                            -{(rec.totalPenalty ?? 0).toFixed(2)}
+                          </div>
+                          <div className="text-[10px] text-[#666666]">
+                            C:-{(rec.cancellationPenalty ?? 0).toFixed(2)} · R:-
+                            {(rec.reviewPenalty ?? 0).toFixed(2)}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-[#888888] font-medium">0.00</span>
+                      )}
+                    </td>
+
+                    <td className="p-4 text-right tabular-nums">
                       <span className="font-black text-base text-[#101010]">
                         {rec.totalPerformanceScore}
                       </span>
@@ -397,7 +434,7 @@ export const SalesPerformanceView: React.FC = () => {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={11} className="p-8 text-center text-[#777777]">
+                  <td colSpan={13} className="p-8 text-center text-[#777777]">
                     No performance records found for {selectedMonth} {selectedYear} ({selectedWeek}).
                   </td>
                 </tr>

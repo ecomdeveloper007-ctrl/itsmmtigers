@@ -10,7 +10,17 @@ import {
 import { getEffectiveKPITarget } from '../../services/calculationService';
 
 export const PerformanceCharts: React.FC = () => {
-  const { leaderboardData, settings, kpis, selectedTeam, selectedMonth, selectedYear, selectedPeriodId } = useApp();
+  const {
+    leaderboardData,
+    settings,
+    kpis,
+    selectedTeam,
+    selectedMonth,
+    selectedYear,
+    selectedPeriodId,
+    selectedPeriodType,
+    selectedDate,
+  } = useApp();
   const { rankings } = leaderboardData;
 
   const [activeChart, setActiveChart] = useState<'revenue' | 'score' | 'projects' | 'achievement'>('revenue');
@@ -18,7 +28,7 @@ export const PerformanceCharts: React.FC = () => {
   const sym = settings.currencySymbol || '$';
 
   const activeRankings = rankings.filter(
-    (r) => (r.weeksSubmitted ?? 0) > 0 || (r.revenueGenerated ?? 0) > 0 || (r.projectClosed ?? 0) > 0
+    (r) => (r.entriesSubmitted ?? r.weeksSubmitted ?? 0) > 0 || (r.revenueGenerated ?? 0) > 0 || (r.projectClosed ?? 0) > 0
   );
 
   const hasSubmissions = activeRankings.length > 0;
@@ -41,7 +51,19 @@ export const PerformanceCharts: React.FC = () => {
   const targetContext = {
     month: selectedMonth,
     year: selectedYear,
-    periodId: selectedPeriodId !== 'all' ? selectedPeriodId : undefined,
+    periodId: selectedPeriodType === 'weekly' && selectedPeriodId !== 'all' ? selectedPeriodId : 'all',
+    periodType: (
+      selectedPeriodType === 'daily'
+        ? selectedDate && selectedDate !== 'all'
+          ? 'daily'
+          : 'monthly'
+        : selectedPeriodType === 'monthly'
+        ? 'monthly'
+        : selectedPeriodId !== 'all'
+        ? 'weekly'
+        : 'monthly'
+    ) as 'daily' | 'weekly' | 'monthly',
+    entryDate: selectedPeriodType === 'daily' && selectedDate !== 'all' ? selectedDate : undefined,
     team: selectedTeam !== 'all' ? selectedTeam : undefined,
     teamId: selectedTeam !== 'all' ? selectedTeam : undefined,
   };
@@ -64,8 +86,8 @@ export const PerformanceCharts: React.FC = () => {
           </div>
           <div>
             <h3 className="text-base font-black text-[#101010]">Performance Analytics &amp; Insights</h3>
-            <p className="text-xs text-[#666666] font-medium">
-              Comparative visualization across team members
+            <p className="text-xs text-[#666666] font-medium capitalize">
+              Comparative {selectedPeriodType} visualization across team members
             </p>
           </div>
         </div>

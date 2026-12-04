@@ -126,7 +126,7 @@ interface SalesContextType {
 const SalesContext = createContext<SalesContextType | undefined>(undefined);
 
 export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { selectedMonth, selectedYear, addToast, teams, profiles } = useApp();
+  const { selectedMonth, selectedYear, addToast, teams, profiles, kpis } = useApp();
   const { currentUser } = useAuth();
   const {
     roles,
@@ -695,7 +695,8 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           ...record,
           submittedBy: currentUser?.name || 'Team Member',
         },
-        salesSettings
+        salesSettings,
+        kpis
       );
 
       // Optimistically update local state so team member sees their record instantly
@@ -765,9 +766,11 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       await SalesDataService.saveSettings(settings, actor);
       setSalesSettings(settings);
 
-      // Recalibrate all records
+      // Recalibrate all records (preserving frozen negative KPI snapshots)
       const existing = await SalesDataService.getRecords();
-      const recomputed = existing.map((r) => computeCompleteSalesRecord(r, settings));
+      const recomputed = existing.map((r) =>
+        computeCompleteSalesRecord(r, settings, kpis, { preserveNegativeSnapshot: true })
+      );
       for (const rec of recomputed) {
         await SalesDataService.saveRecord(rec, actor);
       }

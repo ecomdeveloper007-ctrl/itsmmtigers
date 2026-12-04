@@ -254,11 +254,25 @@ export const SalesLeaderboardView: React.FC = () => {
                   {salesLeaderboardData.winner.department} Sales • Profile{' '}
                   <strong className="text-[#101010]">{salesLeaderboardData.winner.profileCode}</strong>
                 </p>
-                <div className="flex items-baseline gap-1 mt-1.5">
+                <div className="flex items-baseline gap-1 mt-1.5 tabular-nums">
                   <span className="text-2xl sm:text-3xl font-black text-[#101010]">
                     {salesLeaderboardData.winner.totalPerformanceScore}%
                   </span>
-                  <span className="text-xs text-[#888888] font-bold">/ 100 Sales Score</span>
+                  <span className="text-xs text-[#888888] font-bold">/ 100 Final Score</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-bold tabular-nums">
+                  <span className="text-[#436320]">
+                    Pos: {(salesLeaderboardData.winner.positivePerformanceScore ?? salesLeaderboardData.winner.totalPerformanceScore).toFixed(2)}
+                  </span>
+                  <span className="text-rose-700">
+                    Cancel: -{(salesLeaderboardData.winner.cancellationPenalty ?? 0).toFixed(2)}
+                  </span>
+                  <span className="text-rose-700">
+                    Review: -{(salesLeaderboardData.winner.reviewPenalty ?? 0).toFixed(2)}
+                  </span>
+                  <span className="text-rose-800 font-black">
+                    Total Pen: -{(salesLeaderboardData.winner.totalPenalty ?? 0).toFixed(2)}
+                  </span>
                 </div>
               </div>
             </div>
@@ -308,7 +322,9 @@ export const SalesLeaderboardView: React.FC = () => {
                 <th className="p-4 text-right">Conv. Rate (50%)</th>
                 <th className="p-4 text-right">Follow-ups (20%)</th>
                 <th className="p-4 text-right">Order Value (30%)</th>
-                <th className="p-4 text-right">Score</th>
+                <th className="p-4 text-right">Pos. Score</th>
+                <th className="p-4 text-right">Penalties</th>
+                <th className="p-4 text-right">Final Score</th>
                 <th className="p-4 text-right">Reward</th>
                 <th className="p-4 text-center">Benchmark</th>
               </tr>
@@ -410,8 +426,30 @@ export const SalesLeaderboardView: React.FC = () => {
                       </div>
                     </td>
 
-                    {/* Total Performance Score */}
-                    <td className="p-4 text-right">
+                    {/* Positive Score */}
+                    <td className="p-4 text-right font-bold text-[#436320] tabular-nums">
+                      {(item.positivePerformanceScore ?? item.totalPerformanceScore).toFixed(2)}
+                    </td>
+
+                    {/* Negative Penalties */}
+                    <td className="p-4 text-right tabular-nums">
+                      {(item.totalPenalty ?? 0) > 0 ? (
+                        <div>
+                          <div className="font-black text-rose-600">
+                            -{(item.totalPenalty ?? 0).toFixed(2)}
+                          </div>
+                          <div className="text-[10px] text-[#666666]">
+                            C: -{(item.cancellationPenalty ?? 0).toFixed(2)} · R: -
+                            {(item.reviewPenalty ?? 0).toFixed(2)}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-[#888888] font-medium">0.00</span>
+                      )}
+                    </td>
+
+                    {/* Total Performance Score (Final Score) */}
+                    <td className="p-4 text-right tabular-nums">
                       <span className="font-black text-base text-[#101010]">
                         {item.totalPerformanceScore}
                       </span>
@@ -452,7 +490,7 @@ export const SalesLeaderboardView: React.FC = () => {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={10} className="p-8 text-center text-[#777777]">
+                  <td colSpan={12} className="p-8 text-center text-[#777777]">
                     No sales rankings available for the selected filters.
                   </td>
                 </tr>

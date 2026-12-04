@@ -340,15 +340,29 @@ export const SalesMyPerformanceView: React.FC = () => {
               {monthlyRollup?.rewardLevel || 'Developing'}
             </span>
           </div>
-          <div className="text-2xl font-black text-[#598327]">
+          <div className="text-2xl font-black text-[#598327] tabular-nums">
             {monthlyRollup?.monthlyPerformanceScore || 0}
             <span className="text-xs text-[#888888] font-normal"> / 100</span>
           </div>
-          <div className="text-xs text-[#666666] mt-1 flex items-center justify-between">
-            <span>Estimated Reward:</span>
-            <strong className="text-[#101010] font-black">
-              {currSymbol}{(monthlyRollup?.rewardAmount || 0).toLocaleString('en-IN')}
-            </strong>
+          <div className="text-[11px] text-[#555555] font-semibold mt-1 space-y-0.5 tabular-nums">
+            <div className="flex items-center justify-between">
+              <span>Positive / Pen:</span>
+              <span>
+                <strong className="text-[#436320]">
+                  {(monthlyRollup?.positiveMonthlyPerformanceScore ?? monthlyRollup?.monthlyPerformanceScore ?? 0).toFixed(2)}
+                </strong>
+                {' · '}
+                <strong className={(monthlyRollup?.totalPenalty ?? 0) > 0 ? 'text-rose-600' : 'text-[#888888]'}>
+                  -{(monthlyRollup?.totalPenalty ?? 0).toFixed(2)}
+                </strong>
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>Estimated Reward:</span>
+              <strong className="text-[#101010] font-black">
+                {currSymbol}{(monthlyRollup?.rewardAmount || 0).toLocaleString('en-IN')}
+              </strong>
+            </div>
           </div>
         </div>
       </div>
@@ -398,7 +412,9 @@ export const SalesMyPerformanceView: React.FC = () => {
                 <th className="py-3 px-4 text-center">Conv. Rate (%)</th>
                 <th className="py-3 px-4 text-center">Follow-ups</th>
                 <th className="py-3 px-4 text-center">Order Value ({currSymbol})</th>
-                <th className="py-3 px-4 text-center">Performance Score</th>
+                <th className="py-3 px-4 text-center">Pos. Score</th>
+                <th className="py-3 px-4 text-center">Penalties</th>
+                <th className="py-3 px-4 text-center">Final Score</th>
                 <th className="py-3 px-4 text-center">Reward Slab</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
@@ -406,7 +422,7 @@ export const SalesMyPerformanceView: React.FC = () => {
             <tbody className="divide-y divide-[#f0f4ec]">
               {(viewMode === 'daily' ? dailyRecords : weeklyRecords).length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-[#888888]">
+                  <td colSpan={12} className="py-12 text-center text-[#888888]">
                     No {viewMode} performance records recorded for {selectedProfile || 'selected profile'} in {selectedMonth} {selectedYear}.
                     {canCreateEntry && selectedProfile && (
                       <div className="mt-3">
@@ -455,6 +471,20 @@ export const SalesMyPerformanceView: React.FC = () => {
                             <span className="block text-[10px] text-[#888888]">{rec.month} {rec.year}</span>
                           </div>
                         )}
+                        {rec.negativeKpiSnapshot && rec.negativeKpiSnapshot.some((s) => (s.count ?? 0) > 0) && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {rec.negativeKpiSnapshot
+                              .filter((s) => (s.count ?? 0) > 0)
+                              .map((s) => (
+                                <span
+                                  key={s.kpiId || s.key}
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-bold border border-rose-200 tabular-nums"
+                                >
+                                  {s.name}: {s.count} (-{s.penaltyDeducted.toFixed(2)})
+                                </span>
+                              ))}
+                          </div>
+                        )}
                       </td>
 
                       {/* Profile */}
@@ -498,8 +528,30 @@ export const SalesMyPerformanceView: React.FC = () => {
                         {currSymbol}{(rec.orderValue ?? 0).toLocaleString('en-IN')}
                       </td>
 
+                      {/* Positive Score */}
+                      <td className="py-3 px-4 text-center font-bold text-[#436320] tabular-nums">
+                        {(rec.positivePerformanceScore ?? rec.totalPerformanceScore).toFixed(2)}
+                      </td>
+
+                      {/* Negative Penalties */}
+                      <td className="py-3 px-4 text-center tabular-nums">
+                        {(rec.totalPenalty ?? 0) > 0 ? (
+                          <div>
+                            <div className="font-black text-rose-600">
+                              -{(rec.totalPenalty ?? 0).toFixed(2)}
+                            </div>
+                            <div className="text-[10px] text-[#666666]">
+                              C:-{(rec.cancellationPenalty ?? 0).toFixed(2)} · R:-
+                              {(rec.reviewPenalty ?? 0).toFixed(2)}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[#888888] font-medium">0.00</span>
+                        )}
+                      </td>
+
                       {/* Total Score */}
-                      <td className="py-3 px-4 text-center whitespace-nowrap">
+                      <td className="py-3 px-4 text-center whitespace-nowrap tabular-nums">
                         <span className="px-2.5 py-1 rounded-lg text-xs font-black bg-[#8cc540]/20 text-[#598327] border border-[#8cc540]/40">
                           {rec.totalPerformanceScore}/100
                         </span>

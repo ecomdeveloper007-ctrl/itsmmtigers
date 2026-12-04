@@ -31,9 +31,15 @@ const LEGACY_IDS = new Set([
 ]);
 
 export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMember }) => {
-  const { leaderboardData, settings, searchQuery, setSearchQuery, teams, profiles, selectedTeam } = useApp();
+  const { leaderboardData, settings, searchQuery, setSearchQuery, teams, profiles, selectedTeam, selectedPeriodType } = useApp();
   const { filterLeaderboardTeams } = usePermissions();
   const { rankings } = leaderboardData;
+  const entryUnitLabel =
+    selectedPeriodType === 'daily'
+      ? 'day(s)'
+      : selectedPeriodType === 'monthly'
+      ? 'month(s)'
+      : 'wk(s)';
 
   const [sortBy, setSortBy] = useState<'score' | 'revenue' | 'projects' | 'upsells' | 'rank'>('rank');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
@@ -326,6 +332,8 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
                   </div>
                 </th>
                 <th className="py-3.5 px-4">Team Member</th>
+                <th className="py-3.5 px-4 text-right">Positive Score</th>
+                <th className="py-3.5 px-4 text-right">Penalties</th>
                 <th
                   onClick={() => toggleSort('score')}
                   className="py-3.5 px-4 cursor-pointer hover:text-[#101010]"
@@ -415,7 +423,7 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
                             )}
                           </div>
                           <p className="text-[11px] text-[#666666]">
-                            {member.teamName || member.department || member.team} · {member.weeksSubmitted} wk(s)
+                            {member.teamName || member.department || member.team} · {member.entriesSubmitted ?? member.weeksSubmitted} {entryUnitLabel}
                           </p>
                           {customMetrics.length > 0 && (
                             <p className="text-[10px] text-[#436320] font-semibold mt-0.5 tabular-nums">
@@ -427,6 +435,29 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
                           )}
                         </div>
                       </div>
+                    </td>
+                    <td className="py-4 px-4 whitespace-nowrap text-right tabular-nums">
+                      <span className="font-bold text-[#436320]">
+                        {member.positiveScoreDisplay ?? member.finalScoreDisplay}
+                      </span>
+                    </td>
+                    <td className="py-4 px-4 whitespace-nowrap text-right tabular-nums">
+                      {(member.totalPenalty ?? 0) > 0 ? (
+                        <div>
+                          <div className="font-black text-rose-600">
+                            -{(member.totalPenalty ?? 0).toFixed(2)}
+                          </div>
+                          <div className="text-[10px] text-[#666666]">
+                            Cancel: -{(member.cancellationPenalty ?? 0).toFixed(2)} · Rev: -
+                            {(member.reviewPenalty ?? 0).toFixed(2)}
+                            {(member.otherPenalty ?? 0) > 0
+                              ? ` · Other: -${(member.otherPenalty ?? 0).toFixed(2)}`
+                              : ''}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-[#888888] font-medium">0.00</span>
+                      )}
                     </td>
                     <td className="py-4 px-4 whitespace-nowrap tabular-nums">
                       <div className="flex items-baseline gap-1">
@@ -532,7 +563,7 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
                       )}
                     </div>
                     <p className="text-[10px] text-[#666666]">
-                      {member.teamName || member.department || member.team} · {member.weeksSubmitted} wk(s)
+                      {member.teamName || member.department || member.team} · {member.entriesSubmitted ?? member.weeksSubmitted} {entryUnitLabel}
                     </p>
                   </div>
                 </div>
@@ -556,6 +587,34 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
                     className="h-full bg-[#8cc540] rounded-full"
                     style={{ width: `${Math.min(member.achievementPercentage ?? 0, 100)}%` }}
                   />
+                </div>
+              </div>
+
+              {/* Score & Penalty Breakdown Strip */}
+              <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-[#e2ebd9] text-center text-[11px] tabular-nums">
+                <div className="p-1.5 rounded-lg bg-[#f3f8ef]">
+                  <span className="text-[9px] text-[#598327] block font-bold uppercase">Positive</span>
+                  <span className="font-black text-[#436320]">
+                    {member.positiveScoreDisplay ?? member.finalScoreDisplay}
+                  </span>
+                </div>
+                <div className="p-1.5 rounded-lg bg-rose-50/70">
+                  <span className="text-[9px] text-rose-700 block font-bold uppercase">Cancel Pen</span>
+                  <span className="font-bold text-rose-700">
+                    -{(member.cancellationPenalty ?? 0).toFixed(2)}
+                  </span>
+                </div>
+                <div className="p-1.5 rounded-lg bg-rose-50/70">
+                  <span className="text-[9px] text-rose-700 block font-bold uppercase">Review Pen</span>
+                  <span className="font-bold text-rose-700">
+                    -{(member.reviewPenalty ?? 0).toFixed(2)}
+                  </span>
+                </div>
+                <div className="p-1.5 rounded-lg bg-rose-100/70">
+                  <span className="text-[9px] text-rose-800 block font-bold uppercase">Total Pen</span>
+                  <span className="font-black text-rose-800">
+                    -{(member.totalPenalty ?? 0).toFixed(2)}
+                  </span>
                 </div>
               </div>
 
@@ -600,7 +659,7 @@ export const LeaderboardTable: React.FC<LeaderboardTableProps> = ({ onSelectMemb
       {filteredRankings.length === 0 && (
         <div className="text-center py-12 bg-white rounded-2xl border border-[#e2ebd9] shadow-xs">
           <p className="text-sm font-semibold text-[#666666]">
-            No performance data matches the selected filters.
+            No {selectedPeriodType} performance data matches the selected filters.
           </p>
         </div>
       )}

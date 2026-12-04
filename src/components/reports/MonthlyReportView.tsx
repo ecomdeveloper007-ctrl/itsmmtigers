@@ -10,7 +10,12 @@ import {
   Layers,
 } from 'lucide-react';
 import { DataService } from '../../services/dataService';
-import { ALL_PROFILES, KPIScoreBreakdown } from '../../types';
+import { ALL_PROFILES, KPIScoreBreakdown, PMPeriodType } from '../../types';
+import {
+  formatISODateShort,
+  getMonthDateRange,
+  normalizePMEntryType,
+} from '../../utils/monthUtils';
 
 const LEGACY_KEYS = new Set([
   'projectClosed',
@@ -36,6 +41,11 @@ export const MonthlyReportView: React.FC = () => {
     leaderboardData,
     selectedMonth,
     selectedYear,
+    selectedPeriodType,
+    setSelectedPeriodType,
+    selectedDate,
+    selectedPeriodId,
+    periods,
     settings,
     records,
     kpis,
@@ -48,6 +58,36 @@ export const MonthlyReportView: React.FC = () => {
   const sym = settings.currencySymbol || '$';
   const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
   const scopedUsers = filterScopedUsers(allUsers);
+  const monthRange = getMonthDateRange(selectedMonth, selectedYear);
+  const activeWeekObj =
+    selectedPeriodId && selectedPeriodId !== 'all'
+      ? periods.find((p) => p.id === selectedPeriodId && normalizePMEntryType(p.periodType) === 'weekly')
+      : undefined;
+
+  const periodModeTitle =
+    selectedPeriodType === 'daily'
+      ? 'Daily'
+      : selectedPeriodType === 'monthly'
+      ? 'Monthly'
+      : 'Weekly';
+
+  const periodDisplayWindow =
+    selectedPeriodType === 'daily'
+      ? selectedDate && selectedDate !== 'all'
+        ? formatISODateShort(selectedDate)
+        : `All Days · ${selectedMonth} ${selectedYear}`
+      : selectedPeriodType === 'monthly'
+      ? `${selectedMonth} ${selectedYear} (${monthRange.label})`
+      : activeWeekObj
+      ? `${activeWeekObj.weekName} · ${selectedMonth} ${selectedYear}`
+      : `All Weeks · ${selectedMonth} ${selectedYear}`;
+
+  const entryUnitLabel =
+    selectedPeriodType === 'daily'
+      ? 'day(s)'
+      : selectedPeriodType === 'monthly'
+      ? 'month(s)'
+      : 'week(s)';
 
   const handlePrint = () => {
     window.print();
@@ -59,7 +99,24 @@ export const MonthlyReportView: React.FC = () => {
       return;
     }
     try {
-      const csv = DataService.generateCSV(records, scopedUsers, kpis, {
+      const periodRecords = records.filter((r) => {
+        if (normalizePMEntryType(r.entryType) !== selectedPeriodType) return false;
+        if (selectedPeriodType === 'daily') {
+          if (selectedDate && selectedDate !== 'all') {
+            return (r.entryDate || r.startDate || '').trim() === selectedDate.trim();
+          }
+          return r.month.toLowerCase() === selectedMonth.toLowerCase() && r.year === selectedYear;
+        }
+        if (selectedPeriodType === 'monthly') {
+          return r.month.toLowerCase() === selectedMonth.toLowerCase() && r.year === selectedYear;
+        }
+        if (r.month.toLowerCase() !== selectedMonth.toLowerCase() || r.year !== selectedYear) return false;
+        if (selectedPeriodId && selectedPeriodId !== 'all') {
+          return r.periodId === selectedPeriodId;
+        }
+        return true;
+      });
+      const csv = DataService.generateCSV(periodRecords, scopedUsers, kpis, {
         user: currentUser,
         roles,
         teams,
@@ -71,12 +128,12 @@ export const MonthlyReportView: React.FC = () => {
       link.setAttribute('href', url);
       link.setAttribute(
         'download',
-        `IT_SMM_Tigers_RR_Report_${selectedMonth}_${selectedYear}.csv`
+        `IT_SMM_Tigers_${periodModeTitle}_RR_Report_${selectedMonth}_${selectedYear}.csv`
       );
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      addToast('success', 'Report Export Complete');
+      addToast('success', 'Report Export Complete', `Exported ${periodRecords.length} ${selectedPeriodType} record(s).`);
     } catch (e) {
       console.error(e);
       addToast('error', 'Export Failed');
@@ -116,23 +173,38 @@ export const MonthlyReportView: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Action Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-[#e2ebd9] shadow-sm print:hidden">
+      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-[#e2ebd9] shadow-sm print:hidden">
         <div>
           <div className="flex items-center gap-2">
             <span className="p-2 rounded-xl bg-[#8cc540]/20 text-[#436320] border border-[#8cc540]/40">
               <FileText className="w-5 h-5" />
             </span>
-            <h2 className="text-lg font-black text-[#101010]">Monthly Rewards &amp; Recognition Report</h2>
+            <h2 className="text-lg font-black text-[#101010]">{periodModeTitle} Rewards &amp; Recognition Report</h2>
           </div>
           <p className="text-xs text-[#666666] mt-1 font-medium">
-            Official Performance &amp; Winner Audit Document for{' '}
-            <strong className="text-[#101010]">
-              {selectedMonth} {selectedYear}
-            </strong>
+            Official {periodModeTitle} Performance &amp; Winner Audit Document for{' '}
+            <strong className="text-[#101010]">{periodDisplayWindow}</strong>
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center p-1 rounded-xl bg-[#f0f4ec] border border-[#e2ebd9] gap-1">
+            {(['daily', 'weekly', 'monthly'] as PMPeriodType[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setSelectedPeriodType(mode)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-black capitalize transition-all cursor-pointer ${
+                  selectedPeriodType === mode
+                    ? 'bg-[#101010] text-[#8cc540] shadow-xs'
+                    : 'text-[#666666] hover:text-[#101010]'
+                }`}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+
           {hasPermission('pm.reports', 'export') && (
             <button
               type="button"
@@ -169,14 +241,14 @@ export const MonthlyReportView: React.FC = () => {
                 {settings.applicationName || 'IT SMM TIGERS'}
               </h1>
               <p className="text-xs font-black text-[#436320] uppercase tracking-widest print:text-black">
-                Monthly Performance, Rewards &amp; Recognition Report
+                {periodModeTitle} Performance, Rewards &amp; Recognition Report
               </p>
             </div>
           </div>
 
           <div className="text-left sm:text-right text-xs">
             <p className="text-[#666666] print:text-gray-600">
-              Period: <strong className="text-[#101010] print:text-black">{selectedMonth} {selectedYear}</strong>
+              Period: <strong className="text-[#101010] print:text-black">{periodDisplayWindow}</strong>
             </p>
             <p className="text-[#666666] print:text-gray-600">
               Generated: <strong className="text-[#101010] print:text-black">{new Date().toLocaleDateString()}</strong>
@@ -205,27 +277,57 @@ export const MonthlyReportView: React.FC = () => {
 
               <div>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-[#8cc540] text-[#101010] uppercase tracking-wider">
-                  🥇 WINNER OF THE MONTH
+                  🥇{' '}
+                  {selectedPeriodType === 'daily'
+                    ? 'WINNER OF THE DAY'
+                    : selectedPeriodType === 'weekly' && activeWeekObj
+                    ? 'WINNER OF THE WEEK'
+                    : 'WINNER OF THE MONTH'}
                 </span>
                 <h2 className="text-2xl sm:text-3xl font-black text-[#101010] mt-1">
                   {winner.userName}
                 </h2>
                 <p className="text-xs text-[#666666] print:text-gray-600 font-medium tabular-nums">
-                  {winner.teamName || winner.team} · {winner.profileCode || 'PR'} Profile · {winner.weeksSubmitted} week(s) evaluated · Overall Achievement:{' '}
+                  {winner.teamName || winner.team} · {winner.profileCode || 'PR'} Profile ·{' '}
+                  {winner.entriesSubmitted ?? winner.weeksSubmitted} {entryUnitLabel} evaluated · Overall Achievement:{' '}
                   {winner.achievementPercentage.toFixed(1)}%
                 </p>
               </div>
             </div>
 
-            <div className="text-center sm:text-right px-6 py-3 rounded-xl bg-white print:bg-gray-100 border border-[#e2ebd9] print:border-gray-300 shadow-sm tabular-nums">
-              <span className="text-[11px] font-black text-[#555555] uppercase tracking-wider block">
-                Final Score
-              </span>
-              <div className="flex items-baseline justify-center sm:justify-end gap-1">
-                <span className="text-3xl font-black text-[#101010] print:text-black">
-                  {winner.finalScoreDisplay}
+            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-3 tabular-nums">
+              <div className="text-center sm:text-right px-4 py-2.5 rounded-xl bg-[#f3f8ef] print:bg-gray-100 border border-[#8cc540]/40 print:border-gray-300">
+                <span className="text-[10px] font-black text-[#436320] uppercase tracking-wider block">
+                  Positive Score
                 </span>
-                <span className="text-sm font-bold text-[#888888]">/ 100</span>
+                <span className="text-2xl font-black text-[#436320] print:text-black">
+                  {winner.positiveScoreDisplay ?? winner.finalScoreDisplay}
+                </span>
+              </div>
+
+              <div className="text-center sm:text-right px-4 py-2.5 rounded-xl bg-rose-50 print:bg-gray-100 border border-rose-200 print:border-gray-300">
+                <span className="text-[10px] font-black text-rose-800 uppercase tracking-wider block">
+                  Total Penalty
+                </span>
+                <span className="text-xl font-black text-rose-700 print:text-black">
+                  -{(winner.totalPenalty ?? 0).toFixed(2)}
+                </span>
+                <span className="text-[9px] font-bold text-rose-700 block">
+                  Cancel: -{(winner.cancellationPenalty ?? 0).toFixed(2)} · Rev: -
+                  {(winner.reviewPenalty ?? 0).toFixed(2)}
+                </span>
+              </div>
+
+              <div className="text-center sm:text-right px-6 py-3 rounded-xl bg-white print:bg-gray-100 border border-[#e2ebd9] print:border-gray-300 shadow-sm">
+                <span className="text-[11px] font-black text-[#555555] uppercase tracking-wider block">
+                  Final Score
+                </span>
+                <div className="flex items-baseline justify-center sm:justify-end gap-1">
+                  <span className="text-3xl font-black text-[#101010] print:text-black">
+                    {winner.finalScoreDisplay}
+                  </span>
+                  <span className="text-sm font-bold text-[#888888]">/ 100</span>
+                </div>
               </div>
             </div>
           </div>
@@ -434,7 +536,11 @@ export const MonthlyReportView: React.FC = () => {
                   <th className="py-3 px-3">Rank</th>
                   <th className="py-3 px-3">Team Member</th>
                   <th className="py-3 px-2">Profile</th>
-                  <th className="py-3 px-3">Final Score</th>
+                  <th className="py-3 px-2 text-right">Pos. Score</th>
+                  <th className="py-3 px-2 text-right">Cancel Pen.</th>
+                  <th className="py-3 px-2 text-right">Review Pen.</th>
+                  <th className="py-3 px-2 text-right">Total Pen.</th>
+                  <th className="py-3 px-3 text-right">Final Score</th>
                   <th className="py-3 px-3">Achievement %</th>
                   <th className="py-3 px-3 text-right">Gross Rev ({sym})</th>
                   <th className="py-3 px-3 text-right">Net Rev (-20%)</th>
@@ -486,7 +592,19 @@ export const MonthlyReportView: React.FC = () => {
                           {m.profileCode || '—'}
                         </span>
                       </td>
-                      <td className="py-3 px-3 font-black text-[#101010]">{m.finalScoreDisplay}</td>
+                      <td className="py-3 px-2 text-right font-bold text-[#436320]">
+                        {m.positiveScoreDisplay ?? m.finalScoreDisplay}
+                      </td>
+                      <td className="py-3 px-2 text-right font-semibold text-rose-600">
+                        {(m.cancellationPenalty ?? 0) > 0 ? `-${(m.cancellationPenalty ?? 0).toFixed(2)}` : '0.00'}
+                      </td>
+                      <td className="py-3 px-2 text-right font-semibold text-rose-600">
+                        {(m.reviewPenalty ?? 0) > 0 ? `-${(m.reviewPenalty ?? 0).toFixed(2)}` : '0.00'}
+                      </td>
+                      <td className="py-3 px-2 text-right font-bold text-rose-700">
+                        {(m.totalPenalty ?? 0) > 0 ? `-${(m.totalPenalty ?? 0).toFixed(2)}` : '0.00'}
+                      </td>
+                      <td className="py-3 px-3 text-right font-black text-[#101010]">{m.finalScoreDisplay}</td>
                       <td className="py-3 px-3 font-bold text-[#436320]">{m.achievementPercentage.toFixed(1)}%</td>
                       <td className="py-3 px-3 text-right text-[#101010] font-semibold">
                         {sym}

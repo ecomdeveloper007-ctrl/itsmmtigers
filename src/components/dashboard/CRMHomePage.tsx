@@ -3,7 +3,13 @@ import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { usePermissions } from '../../context/PermissionContext';
 import { useSales } from '../../context/SalesContext';
-import { getLatestMonthAndYear, MONTH_INDEX_MAP } from '../../utils/monthUtils';
+import {
+  getLatestMonthAndYear,
+  MONTH_INDEX_MAP,
+  formatISODateShort,
+  getMonthDateRange,
+  normalizePMEntryType,
+} from '../../utils/monthUtils';
 import { TeamDashboardSwitcher } from './TeamDashboardSwitcher';
 import { TeamComparisonCard } from './TeamComparisonCard';
 import { KPISummaryCards } from './KPISummaryCards';
@@ -45,6 +51,9 @@ export const CRMHomePage: React.FC = () => {
     settings,
     selectedMonth,
     selectedYear,
+    selectedPeriodType,
+    selectedDate,
+    selectedPeriodId,
   } = useApp();
 
   const {
@@ -75,6 +84,29 @@ export const CRMHomePage: React.FC = () => {
 
     return { month: selectedMonth || 'September', year: selectedYear || 2026 };
   }, [records, periods, salesRecords, selectedMonth, selectedYear]);
+
+  const activePeriodLabel = useMemo(() => {
+    if (selectedPeriodType === 'daily') {
+      return selectedDate && selectedDate !== 'all'
+        ? `Daily · ${formatISODateShort(selectedDate)}`
+        : `Daily · All Days (${latestPeriodInfo.month} ${latestPeriodInfo.year})`;
+    }
+    if (selectedPeriodType === 'monthly') {
+      const range = getMonthDateRange(latestPeriodInfo.month, latestPeriodInfo.year);
+      return `Monthly · ${latestPeriodInfo.month} ${latestPeriodInfo.year} (${range.daysInMonth}d)`;
+    }
+    const wk =
+      selectedPeriodId && selectedPeriodId !== 'all'
+        ? periods.find(
+            (p) =>
+              p.id === selectedPeriodId &&
+              normalizePMEntryType(p.periodType) === 'weekly'
+          )
+        : undefined;
+    return wk
+      ? `Weekly · ${wk.weekName} (${latestPeriodInfo.month} ${latestPeriodInfo.year})`
+      : `Weekly · ${latestPeriodInfo.month} ${latestPeriodInfo.year}`;
+  }, [selectedPeriodType, selectedDate, selectedPeriodId, periods, latestPeriodInfo]);
 
   const { winner, top3, rankings, averageScore: rawAverageScore, teamStats, revenueSummary } = leaderboardData;
   const currentChampion =
@@ -191,7 +223,7 @@ export const CRMHomePage: React.FC = () => {
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 font-bold">
                 <Calendar className="w-3.5 h-3.5 text-[#598327]" />
-                {latestPeriodInfo.month} {latestPeriodInfo.year}
+                {activePeriodLabel}
               </span>
               {currentUser?.role && (
                 <>
@@ -276,7 +308,7 @@ export const CRMHomePage: React.FC = () => {
                   <div>
                     <h3 className="text-xs font-black text-[#101010]">Active Cycle</h3>
                     <p className="text-[11px] text-[#666666]">
-                      {latestPeriodInfo.month} {latestPeriodInfo.year}
+                      {activePeriodLabel}
                     </p>
                   </div>
                 </div>
@@ -309,6 +341,12 @@ export const CRMHomePage: React.FC = () => {
                     </div>
                     <div className="text-[11px] text-[#666666] font-medium tabular-nums">
                       {currentChampion.finalScoreDisplay} / 100
+                      {(currentChampion.totalPenalty ?? 0) > 0 && (
+                        <span className="ml-1.5 text-[10px] text-rose-600 font-bold">
+                          (Pos {currentChampion.positiveScoreDisplay} · -
+                          {(currentChampion.totalPenalty ?? 0).toFixed(2)} pen)
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -350,7 +388,7 @@ export const CRMHomePage: React.FC = () => {
           </div>
           <div className="flex items-center gap-2 text-xs font-bold text-[#555555]">
             <span className="px-2.5 py-1 rounded-lg bg-white border border-[#e2ebd9]">
-              Period: {latestPeriodInfo.month} {latestPeriodInfo.year}
+              {activePeriodLabel}
             </span>
           </div>
         </div>
@@ -362,11 +400,13 @@ export const CRMHomePage: React.FC = () => {
               <Calendar className="w-4 h-4 text-[#598327]" />
             </div>
             <div className="text-xl font-black text-[#101010] mt-2">
-              {latestPeriodInfo.month} {latestPeriodInfo.year}
+              {selectedPeriodType === 'daily' && selectedDate !== 'all'
+                ? formatISODateShort(selectedDate)
+                : `${latestPeriodInfo.month} ${latestPeriodInfo.year}`}
             </div>
             <div className="flex items-center gap-1.5 mt-2 text-xs text-[#436320] font-bold">
               <CheckCircle2 className="w-3.5 h-3.5 text-[#74a831]" />
-              <span>Active Performance Cycle</span>
+              <span className="capitalize">{selectedPeriodType} Performance Cycle</span>
             </div>
           </div>
 
@@ -627,8 +667,7 @@ export const CRMHomePage: React.FC = () => {
                     {currentChampion.userName}
                   </h3>
                   <p className="text-xs text-[#666666] font-medium">
-                    {currentChampion.teamName || currentChampion.department || 'Performer'} · {latestPeriodInfo.month}{' '}
-                    {latestPeriodInfo.year}
+                    {currentChampion.teamName || currentChampion.department || 'Performer'} · {activePeriodLabel}
                   </p>
                   <div className="pt-1 text-xs font-black text-[#3a5818]">
                     {currentChampion.performanceBand || 'High Performance Leader'}
@@ -636,7 +675,23 @@ export const CRMHomePage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3 p-3.5 rounded-2xl bg-[#f5f5f5] border border-[#e4ece0] text-center tabular-nums">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-[#f5f5f5] border border-[#e4ece0] text-center tabular-nums">
+                <div>
+                  <div className="text-[10px] font-bold text-[#777777] uppercase">Positive Score</div>
+                  <div className="text-base sm:text-lg font-black text-[#436320] mt-0.5">
+                    {currentChampion.positiveScoreDisplay ?? currentChampion.finalScoreDisplay}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-rose-700 uppercase">Total Penalty</div>
+                  <div className="text-base sm:text-lg font-black text-rose-600 mt-0.5">
+                    -{(currentChampion.totalPenalty ?? 0).toFixed(2)}
+                  </div>
+                  <div className="text-[9px] text-[#666666] font-semibold">
+                    C:-{(currentChampion.cancellationPenalty ?? 0).toFixed(1)} · R:-
+                    {(currentChampion.reviewPenalty ?? 0).toFixed(1)}
+                  </div>
+                </div>
                 <div>
                   <div className="text-[10px] font-bold text-[#777777] uppercase">Final Score</div>
                   <div className="text-base sm:text-lg font-black text-[#101010] mt-0.5">
@@ -649,12 +704,6 @@ export const CRMHomePage: React.FC = () => {
                   <div className="text-base sm:text-lg font-black text-[#436320] mt-0.5">
                     {settings.currencySymbol || '$'}
                     {(currentChampion.revenueGenerated ?? 0).toLocaleString()}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] font-bold text-[#777777] uppercase">Projects</div>
-                  <div className="text-base sm:text-lg font-black text-[#101010] mt-0.5">
-                    {currentChampion.projectClosed ?? 0}
                   </div>
                 </div>
               </div>
@@ -679,7 +728,7 @@ export const CRMHomePage: React.FC = () => {
               <Trophy className="w-12 h-12 text-[#8cc540]/40 mx-auto" />
               <h3 className="font-bold text-sm text-[#101010]">No Champion Selected Yet</h3>
               <p className="text-xs text-[#666666] max-w-sm mx-auto">
-                Once weekly or monthly performance records are submitted, the weighted ranking algorithm will highlight the top performer here.
+                Once daily, weekly, or monthly performance records are submitted, the weighted ranking algorithm will highlight the top performer here.
               </p>
             </div>
           )}
@@ -757,6 +806,11 @@ export const CRMHomePage: React.FC = () => {
                         <div className="text-sm font-black text-[#101010]">
                           {member.finalScoreDisplay}
                         </div>
+                        {(member.totalPenalty ?? 0) > 0 && (
+                          <div className="text-[10px] text-rose-600 font-bold">
+                            Pos {member.positiveScoreDisplay} · -{(member.totalPenalty ?? 0).toFixed(2)} pen
+                          </div>
+                        )}
                         <div className="text-[10px] text-[#555555] font-medium">
                           {settings.currencySymbol || '$'}
                           {(member.revenueGenerated ?? 0).toLocaleString()}

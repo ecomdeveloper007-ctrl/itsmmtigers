@@ -15,7 +15,13 @@ import {
   MonthEndRevenueSummary,
   TeamDefinition,
   ProfileDefinitionConfig,
+  NegativeKPICategory,
+  NegativeKPICalculationType,
+  NegativeKPISnapshotEntry,
+  NegativeKPIScoreBreakdown,
+  PMPeriodType,
 } from '../types';
+import { normalizePMEntryType, getMonthDateRange } from '../utils/monthUtils';
 
 /**
  * Built-in system Teams (derived in memory when settings.teams is not yet customized)
@@ -219,6 +225,84 @@ export const DEFAULT_KPIS: KPIConfig[] = [
   },
 ];
 
+/**
+ * Default Negative KPIs (penalty-based deductions; never included in 100% positive weightage)
+ */
+export const DEFAULT_NEGATIVE_KPIS: KPIConfig[] = [
+  {
+    id: 'neg_order_cancellation',
+    name: 'Order Cancellation',
+    key: 'orderCancellation',
+    kpiType: 'negative',
+    negativeCategory: 'cancellation',
+    calculationType: 'per_occurrence',
+    penaltyPoints: 2,
+    maxPenalty: 0,
+    weight: 0,
+    defaultTarget: 0,
+    unit: 'orders',
+    min: 0,
+    active: true,
+    status: 'active',
+    description: 'Penalty deduction for cancelled client orders (default: 2 points per cancellation).',
+    order: 101,
+  },
+  {
+    id: 'neg_1star_review',
+    name: '1-Star Review',
+    key: 'oneStarReview',
+    kpiType: 'negative',
+    negativeCategory: 'review',
+    calculationType: 'per_occurrence',
+    penaltyPoints: 5,
+    maxPenalty: 0,
+    weight: 0,
+    defaultTarget: 0,
+    unit: 'reviews',
+    min: 0,
+    active: true,
+    status: 'active',
+    description: 'Penalty deduction for 1-Star client reviews (default: 5 points per review).',
+    order: 102,
+  },
+  {
+    id: 'neg_2star_review',
+    name: '2-Star Review',
+    key: 'twoStarReview',
+    kpiType: 'negative',
+    negativeCategory: 'review',
+    calculationType: 'per_occurrence',
+    penaltyPoints: 3,
+    maxPenalty: 0,
+    weight: 0,
+    defaultTarget: 0,
+    unit: 'reviews',
+    min: 0,
+    active: true,
+    status: 'active',
+    description: 'Penalty deduction for 2-Star client reviews (default: 3 points per review).',
+    order: 103,
+  },
+  {
+    id: 'neg_3star_review',
+    name: '3-Star Review',
+    key: 'threeStarReview',
+    kpiType: 'negative',
+    negativeCategory: 'review',
+    calculationType: 'per_occurrence',
+    penaltyPoints: 1,
+    maxPenalty: 0,
+    weight: 0,
+    defaultTarget: 0,
+    unit: 'reviews',
+    min: 0,
+    active: true,
+    status: 'active',
+    description: 'Penalty deduction for 3-Star client reviews (default: 1 point per review).',
+    order: 104,
+  },
+];
+
 export const DEFAULT_SETTINGS: AppSettings = {
   applicationName: 'IT SMM Tigers',
   currency: 'USD',
@@ -377,10 +461,46 @@ export function isKPIArchived(kpi: KPIConfig): boolean {
   return kpi.status === 'archived';
 }
 
+export function isNegativeKPI(kpi: Pick<KPIConfig, 'kpiType'>): boolean {
+  return kpi.kpiType === 'negative';
+}
+
+export function isPositiveKPI(kpi: Pick<KPIConfig, 'kpiType'>): boolean {
+  return kpi.kpiType !== 'negative';
+}
+
+export function inferNegativeCategory(
+  kpi: Pick<KPIConfig, 'key' | 'name' | 'negativeCategory'>
+): NegativeKPICategory {
+  if (kpi.negativeCategory) return kpi.negativeCategory;
+  const sig = `${kpi.key || ''} ${kpi.name || ''}`.toLowerCase();
+  if (sig.includes('cancel')) return 'cancellation';
+  if (sig.includes('review') || sig.includes('star') || sig.includes('rating')) return 'review';
+  return 'other';
+}
+
+/**
+ * Non-destructively merges default Negative KPIs in memory when a stored KPI list
+ * only has positive KPIs so far. Once negative KPIs exist in the stored list
+ * (even if toggled inactive/archived), respects the stored negative KPI rules as-is.
+ */
+export function mergeDefaultNegativeKPIs(kpis: KPIConfig[] = []): KPIConfig[] {
+  if (!kpis || kpis.length === 0) {
+    return [...DEFAULT_KPIS, ...DEFAULT_NEGATIVE_KPIS];
+  }
+  const hasAnyNegative = kpis.some((k) => k.kpiType === 'negative');
+  if (hasAnyNegative) {
+    return [...kpis].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  }
+  return [...kpis, ...DEFAULT_NEGATIVE_KPIS].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+}
+
 export interface KPITargetContext {
   month?: string;
   year?: number;
   periodId?: string; // If 'all' or undefined, this is a monthly evaluation; if specific, this is a weekly evaluation
+  periodType?: PMPeriodType;
+  entryDate?: string; // YYYY-MM-DD when periodType === 'daily'
   weekName?: string;
   team?: string;
   teamId?: string;
@@ -426,7 +546,7 @@ export function doesKPIApplyToUser(
 }
 
 /**
- * Return active non-archived KPIs applicable to a given employee/team/profile, sorted by order.
+ * Return active non-archived POSITIVE KPIs applicable to a given employee/team/profile, sorted by order.
  */
 export function getKPIsForUser(
   kpis: KPIConfig[] = DEFAULT_KPIS,
@@ -434,8 +554,242 @@ export function getKPIsForUser(
   teams: TeamDefinition[] = DEFAULT_TEAMS
 ): KPIConfig[] {
   return [...kpis]
-    .filter((k) => doesKPIApplyToUser(k, user, teams))
+    .filter((k) => isPositiveKPI(k) && doesKPIApplyToUser(k, user, teams))
     .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+}
+
+/**
+ * Return active non-archived NEGATIVE KPIs applicable to a given employee/team/profile, sorted by order.
+ */
+export function getNegativeKPIsForUser(
+  kpis: KPIConfig[] = DEFAULT_KPIS,
+  user?: { team?: string; teamId?: string; department?: string; profileCode?: string },
+  teams: TeamDefinition[] = DEFAULT_TEAMS
+): KPIConfig[] {
+  const merged = mergeDefaultNegativeKPIs(kpis);
+  return merged
+    .filter((k) => isNegativeKPI(k) && doesKPIApplyToUser(k, user, teams))
+    .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+}
+
+/**
+ * Calculate penalty deduction for a single Negative KPI.
+ * Supports 'per_occurrence', 'fixed_deduction', and 'percentage' (relative to positiveScore),
+ * with optional maxPenalty cap.
+ */
+export function calculateNegativeKPIPenalty(
+  count: number,
+  kpi: Pick<KPIConfig, 'calculationType' | 'penaltyPoints' | 'maxPenalty'>,
+  positiveScore: number = 100
+): number {
+  const cleanCount = sanitizeNumber(count);
+  if (cleanCount <= 0) return 0;
+
+  const pts = sanitizeNumber(kpi.penaltyPoints);
+  if (pts <= 0) return 0;
+
+  const calcType: NegativeKPICalculationType = kpi.calculationType || 'per_occurrence';
+  let raw = 0;
+
+  if (calcType === 'fixed_deduction') {
+    raw = pts;
+  } else if (calcType === 'percentage') {
+    raw = ((cleanCount * pts) / 100) * Math.max(0, positiveScore);
+  } else {
+    raw = cleanCount * pts;
+  }
+
+  const maxCap = sanitizeNumber(kpi.maxPenalty);
+  if (maxCap > 0) {
+    raw = Math.min(raw, maxCap);
+  }
+
+  return Math.max(0, Math.round(raw * 100) / 100);
+}
+
+/**
+ * Compute negative KPI snapshot and categorized penalties at submission/edit time.
+ */
+export function buildNegativeKpiSnapshot(
+  negativeMetrics: Record<string, number>,
+  negativeKPIs: KPIConfig[],
+  positiveScore: number = 100
+): {
+  snapshot: NegativeKPISnapshotEntry[];
+  cancellationPenalty: number;
+  reviewPenalty: number;
+  otherPenalty: number;
+  totalPenalty: number;
+  breakdown: NegativeKPIScoreBreakdown[];
+} {
+  const snapshot: NegativeKPISnapshotEntry[] = [];
+  const breakdown: NegativeKPIScoreBreakdown[] = [];
+  let cancellationPenalty = 0;
+  let reviewPenalty = 0;
+  let otherPenalty = 0;
+
+  for (const kpi of negativeKPIs) {
+    const rawCount =
+      negativeMetrics[kpi.key] !== undefined
+        ? negativeMetrics[kpi.key]
+        : negativeMetrics[kpi.id] ?? 0;
+    const count = sanitizeNumber(rawCount);
+    const category = inferNegativeCategory(kpi);
+    const calculationType: NegativeKPICalculationType = kpi.calculationType || 'per_occurrence';
+    const penaltyPoints = sanitizeNumber(kpi.penaltyPoints);
+    const maxPenalty = sanitizeNumber(kpi.maxPenalty);
+    const penaltyDeducted = calculateNegativeKPIPenalty(count, kpi, positiveScore);
+
+    if (category === 'cancellation') {
+      cancellationPenalty += penaltyDeducted;
+    } else if (category === 'review') {
+      reviewPenalty += penaltyDeducted;
+    } else {
+      otherPenalty += penaltyDeducted;
+    }
+
+    const snapEntry: NegativeKPISnapshotEntry = {
+      kpiId: kpi.id,
+      key: kpi.key,
+      name: kpi.name,
+      category,
+      calculationType,
+      count,
+      penaltyPoints,
+      ...(maxPenalty > 0 ? { maxPenalty } : {}),
+      penaltyDeducted,
+    };
+    snapshot.push(snapEntry);
+
+    breakdown.push({
+      kpiId: kpi.id,
+      kpiKey: kpi.key,
+      kpiName: kpi.name,
+      category,
+      calculationType,
+      count,
+      penaltyPoints,
+      ...(maxPenalty > 0 ? { maxPenalty } : {}),
+      penaltyDeducted,
+      unit: kpi.unit,
+    });
+  }
+
+  cancellationPenalty = Math.round(cancellationPenalty * 100) / 100;
+  reviewPenalty = Math.round(reviewPenalty * 100) / 100;
+  otherPenalty = Math.round(otherPenalty * 100) / 100;
+  const totalPenalty = Math.round((cancellationPenalty + reviewPenalty + otherPenalty) * 100) / 100;
+
+  return {
+    snapshot,
+    cancellationPenalty,
+    reviewPenalty,
+    otherPenalty,
+    totalPenalty,
+    breakdown,
+  };
+}
+
+/**
+ * Extract penalties from a stored record while strictly preserving historical snapshots.
+ * Pre-negative-KPI records (without negativeMetrics / negativeKpiSnapshot) cleanly yield 0 penalties.
+ */
+export function extractRecordNegativePenalties(
+  record: {
+    negativeMetrics?: Record<string, number>;
+    negativeKpiSnapshot?: NegativeKPISnapshotEntry[];
+    positiveScore?: number;
+    positivePerformanceScore?: number;
+    cancellationPenalty?: number;
+    reviewPenalty?: number;
+    otherPenalty?: number;
+    totalPenalty?: number;
+  },
+  fallbackNegativeKPIs: KPIConfig[] = DEFAULT_NEGATIVE_KPIS,
+  positiveScoreFallback: number = 100
+): {
+  snapshot: NegativeKPISnapshotEntry[];
+  cancellationPenalty: number;
+  reviewPenalty: number;
+  otherPenalty: number;
+  totalPenalty: number;
+  metrics: Record<string, number>;
+} {
+  // 1. Frozen snapshot always takes precedence (prevents retroactive score mutations)
+  if (Array.isArray(record.negativeKpiSnapshot)) {
+    let cancellationPenalty = 0;
+    let reviewPenalty = 0;
+    let otherPenalty = 0;
+    const metrics: Record<string, number> = { ...(record.negativeMetrics || {}) };
+
+    for (const s of record.negativeKpiSnapshot) {
+      const ded = sanitizeNumber(s.penaltyDeducted);
+      const cnt = sanitizeNumber(s.count);
+      if (s.key) metrics[s.key] = cnt;
+      if (s.kpiId) metrics[s.kpiId] = cnt;
+      const cat = s.category || inferNegativeCategory({ key: s.key, name: s.name });
+      if (cat === 'cancellation') cancellationPenalty += ded;
+      else if (cat === 'review') reviewPenalty += ded;
+      else otherPenalty += ded;
+    }
+
+    cancellationPenalty = Math.round(cancellationPenalty * 100) / 100;
+    reviewPenalty = Math.round(reviewPenalty * 100) / 100;
+    otherPenalty = Math.round(otherPenalty * 100) / 100;
+    const totalPenalty = Math.round((cancellationPenalty + reviewPenalty + otherPenalty) * 100) / 100;
+
+    return {
+      snapshot: record.negativeKpiSnapshot,
+      cancellationPenalty,
+      reviewPenalty,
+      otherPenalty,
+      totalPenalty,
+      metrics,
+    };
+  }
+
+  // 2. Explicit stored numeric penalty fields without snapshot array
+  if (record.totalPenalty !== undefined && record.totalPenalty !== null) {
+    const cancellationPenalty = Math.round(sanitizeNumber(record.cancellationPenalty) * 100) / 100;
+    const reviewPenalty = Math.round(sanitizeNumber(record.reviewPenalty) * 100) / 100;
+    const otherPenalty = Math.round(sanitizeNumber(record.otherPenalty) * 100) / 100;
+    const sum = cancellationPenalty + reviewPenalty + otherPenalty;
+    const totalPenalty = Math.round((sum > 0 ? sum : sanitizeNumber(record.totalPenalty)) * 100) / 100;
+    return {
+      snapshot: [],
+      cancellationPenalty,
+      reviewPenalty,
+      otherPenalty,
+      totalPenalty,
+      metrics: { ...(record.negativeMetrics || {}) },
+    };
+  }
+
+  // 3. Raw negativeMetrics present without snapshot (e.g., CSV import)
+  if (record.negativeMetrics && Object.values(record.negativeMetrics).some((v) => sanitizeNumber(v) > 0)) {
+    const negKpis = fallbackNegativeKPIs.filter((k) => isNegativeKPI(k));
+    const effectiveNegKpis = negKpis.length > 0 ? negKpis : DEFAULT_NEGATIVE_KPIS;
+    const posScore = record.positiveScore ?? record.positivePerformanceScore ?? positiveScoreFallback;
+    const built = buildNegativeKpiSnapshot(record.negativeMetrics, effectiveNegKpis, posScore);
+    return {
+      snapshot: built.snapshot,
+      cancellationPenalty: built.cancellationPenalty,
+      reviewPenalty: built.reviewPenalty,
+      otherPenalty: built.otherPenalty,
+      totalPenalty: built.totalPenalty,
+      metrics: { ...record.negativeMetrics },
+    };
+  }
+
+  // 4. Historical pre-negative-KPI record
+  return {
+    snapshot: [],
+    cancellationPenalty: 0,
+    reviewPenalty: 0,
+    otherPenalty: 0,
+    totalPenalty: 0,
+    metrics: {},
+  };
 }
 
 /**
@@ -450,7 +804,11 @@ export function getEffectiveKPITarget(
   kpi: KPIConfig,
   context?: KPITargetContext
 ): number {
-  const isWeekly = (context?.periodId && context?.periodId !== 'all') || context?.isWeekly;
+  const periodMode: PMPeriodType =
+    context?.periodType ||
+    ((context?.periodId && context.periodId !== 'all') || context?.isWeekly ? 'weekly' : 'monthly');
+  const isDaily = periodMode === 'daily';
+  const isWeekly = periodMode === 'weekly';
   const team = context?.team;
   const teamKey = (context?.teamId || context?.team || '').trim().toLowerCase();
   const profileCode = (context?.profileCode || '').trim().toUpperCase();
@@ -458,110 +816,164 @@ export function getEffectiveKPITarget(
   const year = context?.year;
   const weekName = context?.weekName;
   const periodId = context?.periodId;
+  const entryDate = context?.entryDate;
   const pt = kpi.periodTargets || {};
+  const isRatingMetric = Boolean(kpi.isRating || kpi.scoringMethod === 'rating_scale');
 
-  // 1. Direct Period ID Override (e.g. period_2026-08-w1)
-  if (periodId && periodId !== 'all') {
-    if (profileCode && pt[`period_${periodId}_${profileCode}`] !== undefined && pt[`period_${periodId}_${profileCode}`] !== null) {
-      return sanitizeNumber(pt[`period_${periodId}_${profileCode}`]);
-    }
-    if (pt[`period_${periodId}`] !== undefined && pt[`period_${periodId}`] !== null) {
-      return sanitizeNumber(pt[`period_${periodId}`]);
-    }
-  }
-
-  // 2. Weekly evaluation context
-  if (isWeekly) {
-    // Week + Month + Year + Profile override
+  // Helper to resolve weekly target baseline (reused by both Weekly & Daily fallback calculation)
+  const resolveWeeklyTarget = (): number => {
     if (weekName && month && year && profileCode) {
       const profWeekKey = `week_${month}_${year}_${weekName}_${profileCode.toLowerCase()}`;
       if (pt[profWeekKey] !== undefined && pt[profWeekKey] !== null) {
-        return sanitizeNumber(pt[profWeekKey]);
+        return sanitizeNumber(pt[profWeekKey], isRatingMetric);
       }
     }
-    // Week + Month + Year + Team override
     if (weekName && month && year && teamKey) {
       const wkTeamKey = `week_${month}_${year}_${weekName}_${teamKey}`;
       if (pt[wkTeamKey] !== undefined && pt[wkTeamKey] !== null) {
-        return sanitizeNumber(pt[wkTeamKey]);
+        return sanitizeNumber(pt[wkTeamKey], isRatingMetric);
       }
     }
-    // Week + Month + Year override
     if (weekName && month && year) {
       const weekKey = `week_${month}_${year}_${weekName}`;
       if (pt[weekKey] !== undefined && pt[weekKey] !== null) {
-        return sanitizeNumber(pt[weekKey]);
+        return sanitizeNumber(pt[weekKey], isRatingMetric);
       }
     }
-    // Profile weekly target override
     if (profileCode && kpi.profileWeeklyTargets?.[profileCode] !== undefined && kpi.profileWeeklyTargets[profileCode] > 0) {
-      return sanitizeNumber(kpi.profileWeeklyTargets[profileCode]);
+      return sanitizeNumber(kpi.profileWeeklyTargets[profileCode], isRatingMetric);
     }
     if (profileCode && kpi.profileTargets?.[profileCode] !== undefined && kpi.profileTargets[profileCode] > 0) {
-      return kpi.isRating
+      return isRatingMetric
         ? sanitizeNumber(kpi.profileTargets[profileCode], true)
         : Math.round((sanitizeNumber(kpi.profileTargets[profileCode]) / 4) * 100) / 100;
     }
-    // Team weekly target (dynamic + legacy IT/SMM)
     if (teamKey && kpi.teamWeeklyTargets?.[teamKey] !== undefined && kpi.teamWeeklyTargets[teamKey] > 0) {
-      return sanitizeNumber(kpi.teamWeeklyTargets[teamKey]);
+      return sanitizeNumber(kpi.teamWeeklyTargets[teamKey], isRatingMetric);
     }
     if ((team === 'IT' || teamKey === 'it') && kpi.itWeeklyTarget !== undefined && kpi.itWeeklyTarget > 0) {
-      return sanitizeNumber(kpi.itWeeklyTarget);
+      return sanitizeNumber(kpi.itWeeklyTarget, isRatingMetric);
     }
     if ((team === 'SMM' || teamKey === 'smm') && kpi.smmWeeklyTarget !== undefined && kpi.smmWeeklyTarget > 0) {
-      return sanitizeNumber(kpi.smmWeeklyTarget);
+      return sanitizeNumber(kpi.smmWeeklyTarget, isRatingMetric);
     }
     if (teamKey && kpi.teamTargets?.[teamKey] !== undefined && kpi.teamTargets[teamKey] > 0) {
-      return kpi.isRating
+      return isRatingMetric
         ? sanitizeNumber(kpi.teamTargets[teamKey], true)
         : Math.round((sanitizeNumber(kpi.teamTargets[teamKey]) / 4) * 100) / 100;
     }
-    // General weekly target
     if (kpi.weeklyTarget !== undefined && kpi.weeklyTarget > 0) {
-      return sanitizeNumber(kpi.weeklyTarget);
+      return sanitizeNumber(kpi.weeklyTarget, isRatingMetric);
     }
-    // Fallback: Monthly default / 4 (except rating which is constant)
-    if (kpi.isRating || kpi.scoringMethod === 'rating_scale') {
-      return sanitizeNumber(kpi.defaultTarget, kpi.isRating) || 5;
+    if (isRatingMetric) {
+      return sanitizeNumber(kpi.defaultTarget, true) || 5;
     }
     return Math.round((sanitizeNumber(kpi.defaultTarget) / 4) * 100) / 100;
+  };
+
+  // 1. Direct Period ID Override (e.g. period_2026-08-w1 or daily_2026-12-04)
+  if (periodId && periodId !== 'all') {
+    if (profileCode && pt[`period_${periodId}_${profileCode}`] !== undefined && pt[`period_${periodId}_${profileCode}`] !== null) {
+      return sanitizeNumber(pt[`period_${periodId}_${profileCode}`], isRatingMetric);
+    }
+    if (pt[`period_${periodId}`] !== undefined && pt[`period_${periodId}`] !== null) {
+      return sanitizeNumber(pt[`period_${periodId}`], isRatingMetric);
+    }
   }
 
-  // 3. Monthly evaluation context
+  // 2. Daily evaluation context
+  if (isDaily) {
+    if (entryDate && profileCode) {
+      const dailyProfKey = `daily_${entryDate}_${profileCode.toLowerCase()}`;
+      if (pt[dailyProfKey] !== undefined && pt[dailyProfKey] !== null) {
+        return sanitizeNumber(pt[dailyProfKey], isRatingMetric);
+      }
+    }
+    if (entryDate && teamKey) {
+      const dailyTeamKey = `daily_${entryDate}_${teamKey}`;
+      if (pt[dailyTeamKey] !== undefined && pt[dailyTeamKey] !== null) {
+        return sanitizeNumber(pt[dailyTeamKey], isRatingMetric);
+      }
+    }
+    if (entryDate) {
+      const dailyKey = `daily_${entryDate}`;
+      if (pt[dailyKey] !== undefined && pt[dailyKey] !== null) {
+        return sanitizeNumber(pt[dailyKey], isRatingMetric);
+      }
+    }
+
+    // Explicit daily targets by profile, team, or KPI baseline
+    if (profileCode && kpi.profileDailyTargets?.[profileCode] !== undefined && kpi.profileDailyTargets[profileCode] > 0) {
+      return sanitizeNumber(kpi.profileDailyTargets[profileCode], isRatingMetric);
+    }
+    if (teamKey && kpi.teamDailyTargets?.[teamKey] !== undefined && kpi.teamDailyTargets[teamKey] > 0) {
+      return sanitizeNumber(kpi.teamDailyTargets[teamKey], isRatingMetric);
+    }
+    if (kpi.dailyTarget !== undefined && kpi.dailyTarget > 0) {
+      return sanitizeNumber(kpi.dailyTarget, isRatingMetric);
+    }
+
+    // Rating / quality scale metrics retain their benchmark on daily entries
+    if (isRatingMetric) {
+      if (profileCode && kpi.profileTargets?.[profileCode] && kpi.profileTargets[profileCode] > 0) {
+        return sanitizeNumber(kpi.profileTargets[profileCode], true);
+      }
+      if (teamKey && kpi.teamTargets?.[teamKey] && kpi.teamTargets[teamKey] > 0) {
+        return sanitizeNumber(kpi.teamTargets[teamKey], true);
+      }
+      return sanitizeNumber(kpi.defaultTarget, true) || 5;
+    }
+
+    // Derive cleanly from Monday-Sunday weekly baseline (weekly / 7), or monthly / daysInMonth fallback
+    const weeklyBase = resolveWeeklyTarget();
+    if (weeklyBase > 0) {
+      return Math.max(0.01, Math.round((weeklyBase / 7) * 100) / 100);
+    }
+    const { daysInMonth } = getMonthDateRange(month || 'January', year || new Date().getFullYear());
+    const monthlyBase = sanitizeNumber(kpi.defaultTarget);
+    if (monthlyBase <= 0) return 0;
+    return Math.max(0.01, Math.round((monthlyBase / daysInMonth) * 100) / 100);
+  }
+
+  // 3. Weekly evaluation context
+  if (isWeekly) {
+    return resolveWeeklyTarget();
+  }
+
+  // 4. Monthly evaluation context
   if (month && year && profileCode) {
     const monthProfKey = `month_${month}_${year}_${profileCode.toLowerCase()}`;
     if (pt[monthProfKey] !== undefined && pt[monthProfKey] !== null) {
-      return sanitizeNumber(pt[monthProfKey]);
+      return sanitizeNumber(pt[monthProfKey], isRatingMetric);
     }
   }
   if (month && year && teamKey) {
     const monthTeamKey = `month_${month}_${year}_${teamKey}`;
     if (pt[monthTeamKey] !== undefined && pt[monthTeamKey] !== null) {
-      return sanitizeNumber(pt[monthTeamKey]);
+      return sanitizeNumber(pt[monthTeamKey], isRatingMetric);
     }
   }
   if (month && year) {
     const monthKey = `month_${month}_${year}`;
     if (pt[monthKey] !== undefined && pt[monthKey] !== null) {
-      return sanitizeNumber(pt[monthKey]);
+      return sanitizeNumber(pt[monthKey], isRatingMetric);
     }
   }
   // Profile monthly target override
   if (profileCode && kpi.profileTargets?.[profileCode] !== undefined && kpi.profileTargets[profileCode] > 0) {
-    return sanitizeNumber(kpi.profileTargets[profileCode]);
+    return sanitizeNumber(kpi.profileTargets[profileCode], isRatingMetric);
   }
   // Team monthly target (dynamic + legacy IT/SMM)
   if (teamKey && kpi.teamTargets?.[teamKey] !== undefined && kpi.teamTargets[teamKey] > 0) {
-    return sanitizeNumber(kpi.teamTargets[teamKey]);
+    return sanitizeNumber(kpi.teamTargets[teamKey], isRatingMetric);
   }
   if ((team === 'IT' || teamKey === 'it') && kpi.itMonthlyTarget !== undefined && kpi.itMonthlyTarget > 0) {
-    return sanitizeNumber(kpi.itMonthlyTarget);
+    return sanitizeNumber(kpi.itMonthlyTarget, isRatingMetric);
   }
   if ((team === 'SMM' || teamKey === 'smm') && kpi.smmMonthlyTarget !== undefined && kpi.smmMonthlyTarget > 0) {
-    return sanitizeNumber(kpi.smmMonthlyTarget);
+    return sanitizeNumber(kpi.smmMonthlyTarget, isRatingMetric);
   }
-  return sanitizeNumber(kpi.defaultTarget);
+  return sanitizeNumber(kpi.defaultTarget, isRatingMetric);
 }
 
 /**
@@ -697,6 +1109,14 @@ export function aggregateMemberRecords(
   applicableKpiIds: string[];
   weeksSubmitted: number;
   breakdown: Record<string, KPIScoreBreakdown>;
+  positiveScore: number;
+  positiveScoreDisplay: string;
+  cancellationPenalty: number;
+  reviewPenalty: number;
+  otherPenalty: number;
+  totalPenalty: number;
+  negativeMetricsTotals: Record<string, number>;
+  negativeBreakdown: NegativeKPIScoreBreakdown[];
   finalScore: number;
   finalScoreDisplay: string;
   overallAchievement: number;
@@ -742,7 +1162,7 @@ export function aggregateMemberRecords(
 
   const applicableKPIs = memberScope
     ? getKPIsForUser(kpis, memberScope, teams)
-    : [...kpis].filter(isKPIActive).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+    : [...kpis].filter((k) => isKPIActive(k) && isPositiveKPI(k)).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
 
   const dynamicMetricTotals: Record<string, number> = {
     projectClosed,
@@ -827,8 +1247,63 @@ export function aggregateMemberRecords(
     };
   });
 
+  // Aggregate negative KPI deductions across submitted records using frozen snapshots
+  const fallbackNegativeKpis = memberScope
+    ? getNegativeKPIsForUser(kpis, memberScope, teams)
+    : mergeDefaultNegativeKPIs(kpis).filter((k) => isKPIActive(k) && isNegativeKPI(k));
+
+  let cancellationPenalty = 0;
+  let reviewPenalty = 0;
+  let otherPenalty = 0;
+  const negativeMetricsTotals: Record<string, number> = {};
+  const negBreakdownMap = new Map<string, NegativeKPIScoreBreakdown>();
+
+  records.forEach((rec) => {
+    const extracted = extractRecordNegativePenalties(rec, fallbackNegativeKpis, totalScore);
+    cancellationPenalty += extracted.cancellationPenalty;
+    reviewPenalty += extracted.reviewPenalty;
+    otherPenalty += extracted.otherPenalty;
+
+    Object.entries(extracted.metrics).forEach(([k, v]) => {
+      negativeMetricsTotals[k] = (negativeMetricsTotals[k] || 0) + sanitizeNumber(v);
+    });
+
+    extracted.snapshot.forEach((snap) => {
+      const key = snap.kpiId || snap.key;
+      const existing = negBreakdownMap.get(key);
+      if (existing) {
+        existing.count += sanitizeNumber(snap.count);
+        existing.penaltyDeducted = Math.round((existing.penaltyDeducted + sanitizeNumber(snap.penaltyDeducted)) * 100) / 100;
+      } else {
+        negBreakdownMap.set(key, {
+          kpiId: snap.kpiId,
+          kpiKey: snap.key,
+          kpiName: snap.name,
+          category: snap.category || inferNegativeCategory({ key: snap.key, name: snap.name }),
+          calculationType: snap.calculationType || 'per_occurrence',
+          count: sanitizeNumber(snap.count),
+          penaltyPoints: sanitizeNumber(snap.penaltyPoints),
+          ...(snap.maxPenalty ? { maxPenalty: snap.maxPenalty } : {}),
+          penaltyDeducted: Math.round(sanitizeNumber(snap.penaltyDeducted) * 100) / 100,
+        });
+      }
+    });
+  });
+
+  cancellationPenalty = Math.round(cancellationPenalty * 100) / 100;
+  reviewPenalty = Math.round(reviewPenalty * 100) / 100;
+  otherPenalty = Math.round(otherPenalty * 100) / 100;
+  const totalPenalty = Math.round((cancellationPenalty + reviewPenalty + otherPenalty) * 100) / 100;
+
+  const positiveScore = totalScore;
+  const finalScore =
+    records.length > 0
+      ? Math.max(0, Math.min(positiveScore, positiveScore - totalPenalty))
+      : 0;
+
   const decimals = settings.scoreDecimalPlaces ?? 2;
-  const finalScoreDisplay = totalScore.toFixed(decimals);
+  const positiveScoreDisplay = positiveScore.toFixed(decimals);
+  const finalScoreDisplay = finalScore.toFixed(decimals);
   const overallAchievement =
     activeKpiCount > 0 ? totalAch / activeKpiCount : 0;
 
@@ -838,7 +1313,15 @@ export function aggregateMemberRecords(
     applicableKpiIds: applicableKPIs.map((k) => k.id),
     weeksSubmitted: records.length,
     breakdown,
-    finalScore: totalScore,
+    positiveScore,
+    positiveScoreDisplay,
+    cancellationPenalty,
+    reviewPenalty,
+    otherPenalty,
+    totalPenalty,
+    negativeMetricsTotals,
+    negativeBreakdown: Array.from(negBreakdownMap.values()),
+    finalScore,
     finalScoreDisplay,
     overallAchievement,
   };
@@ -858,7 +1341,8 @@ export function getPerformanceBand(
 }
 
 /**
- * Validate KPI weights equal exactly 100% (legacy global or per-scope when team/profile scoped KPIs exist)
+ * Validate POSITIVE KPI weights equal exactly 100% (legacy global or per-scope when team/profile scoped KPIs exist).
+ * Negative KPIs operate as penalty deductions and are strictly excluded from weightage validation.
  */
 export function validateKPIWeights(kpis: KPIConfig[]): {
   isValid: boolean;
@@ -866,7 +1350,7 @@ export function validateKPIWeights(kpis: KPIConfig[]): {
   message?: string;
   invalidScopes?: { scope: string; total: number }[];
 } {
-  const activeKPIs = kpis.filter(isKPIActive);
+  const activeKPIs = kpis.filter((k) => isKPIActive(k) && isPositiveKPI(k));
   const hasScopedKPIs = activeKPIs.some(
     (k) =>
       (k.assignedTeams && k.assignedTeams.length > 0 && !k.assignedTeams.includes('all')) ||
@@ -1363,10 +1847,13 @@ export function calculateLeaderboard(
   filterPeriodId?: string,
   filterTeam: TeamType = 'all',
   teams?: TeamDefinition[],
-  profiles?: ProfileDefinitionConfig[]
+  profiles?: ProfileDefinitionConfig[],
+  filterPeriodType: PMPeriodType = 'weekly',
+  filterDate?: string
 ): LeaderboardData {
   const resolvedTeams = resolveTeamsList(teams || settings.teams, users);
   const resolvedProfiles = resolveProfilesList(profiles || settings.profiles, resolvedTeams, users);
+  const activePeriodType: PMPeriodType = normalizePMEntryType(filterPeriodType);
 
   // Include active team members + active non-admin PM/hybrid custom role employees
   const eligibleUsers = users.filter((u) => {
@@ -1379,17 +1866,43 @@ export function calculateLeaderboard(
   });
 
   const allSummaries: MemberPerformanceSummary[] = eligibleUsers.map((user) => {
-    // Filter records for this user
-    let userRecords = records.filter((r) => r.userId === user.uid || r.userId === user.userId);
+    // Strictly isolate records to the selected entryType (defaulting legacy records to 'weekly')
+    let userRecords = records.filter(
+      (r) =>
+        (r.userId === user.uid || r.userId === user.userId) &&
+        normalizePMEntryType(r.entryType) === activePeriodType
+    );
 
-    if (filterMonth) {
-      userRecords = userRecords.filter((r) => r.month.toLowerCase() === filterMonth.toLowerCase());
-    }
-    if (filterYear) {
-      userRecords = userRecords.filter((r) => r.year === filterYear);
-    }
-    if (filterPeriodId && filterPeriodId !== 'all') {
-      userRecords = userRecords.filter((r) => r.periodId === filterPeriodId);
+    if (activePeriodType === 'daily') {
+      if (filterDate && filterDate !== 'all') {
+        const cleanDate = filterDate.trim();
+        userRecords = userRecords.filter((r) => (r.entryDate || r.startDate || '').trim() === cleanDate);
+      } else {
+        if (filterMonth) {
+          userRecords = userRecords.filter((r) => r.month.toLowerCase() === filterMonth.toLowerCase());
+        }
+        if (filterYear) {
+          userRecords = userRecords.filter((r) => r.year === filterYear);
+        }
+      }
+    } else if (activePeriodType === 'monthly') {
+      if (filterMonth) {
+        userRecords = userRecords.filter((r) => r.month.toLowerCase() === filterMonth.toLowerCase());
+      }
+      if (filterYear) {
+        userRecords = userRecords.filter((r) => r.year === filterYear);
+      }
+    } else {
+      // Weekly mode
+      if (filterMonth) {
+        userRecords = userRecords.filter((r) => r.month.toLowerCase() === filterMonth.toLowerCase());
+      }
+      if (filterYear) {
+        userRecords = userRecords.filter((r) => r.year === filterYear);
+      }
+      if (filterPeriodId && filterPeriodId !== 'all') {
+        userRecords = userRecords.filter((r) => r.periodId === filterPeriodId);
+      }
     }
 
     const userTeam = resolveUserTeam(user, resolvedTeams);
@@ -1406,12 +1919,31 @@ export function calculateLeaderboard(
       resolvedProfiles
     );
 
+    const targetPeriodMode: PMPeriodType =
+      activePeriodType === 'daily'
+        ? filterDate && filterDate !== 'all'
+          ? 'daily'
+          : 'monthly'
+        : activePeriodType === 'monthly'
+        ? 'monthly'
+        : filterPeriodId !== undefined && filterPeriodId !== 'all'
+        ? 'weekly'
+        : 'monthly';
+
     const {
       totals,
       dynamicMetricTotals,
       applicableKpiIds,
       weeksSubmitted,
       breakdown,
+      positiveScore,
+      positiveScoreDisplay,
+      cancellationPenalty,
+      reviewPenalty,
+      otherPenalty,
+      totalPenalty,
+      negativeMetricsTotals,
+      negativeBreakdown,
       finalScore,
       finalScoreDisplay,
       overallAchievement,
@@ -1422,11 +1954,13 @@ export function calculateLeaderboard(
       {
         month: filterMonth || 'August',
         year: filterYear || 2026,
-        periodId: filterPeriodId,
+        periodId: activePeriodType === 'weekly' ? filterPeriodId : 'all',
+        periodType: targetPeriodMode,
+        entryDate: activePeriodType === 'daily' && filterDate !== 'all' ? filterDate : undefined,
         team: userTeam,
         teamId: userTeamId,
         profileCode: userProfileCode,
-        isWeekly: filterPeriodId !== undefined && filterPeriodId !== 'all',
+        isWeekly: targetPeriodMode === 'weekly',
       },
       {
         team: userTeam,
@@ -1450,7 +1984,9 @@ export function calculateLeaderboard(
       profileCode: userProfileCode,
       month: filterMonth || 'August',
       year: filterYear || 2026,
-      periodId: filterPeriodId,
+      periodId: activePeriodType === 'weekly' ? filterPeriodId : undefined,
+      periodType: activePeriodType,
+      entryDate: activePeriodType === 'daily' ? filterDate : undefined,
       projectClosed: totals.projectClosed,
       revenueGenerated: totals.revenueGenerated,
       upsells: totals.upsells,
@@ -1460,7 +1996,16 @@ export function calculateLeaderboard(
       dynamicMetricTotals,
       applicableKpiIds,
       weeksSubmitted,
+      entriesSubmitted: weeksSubmitted,
       breakdown,
+      positiveScore,
+      positiveScoreDisplay,
+      cancellationPenalty,
+      reviewPenalty,
+      otherPenalty,
+      totalPenalty,
+      negativeMetricsTotals,
+      negativeBreakdown,
       finalScore,
       finalScoreDisplay,
       achievementPercentage: overallAchievement,
@@ -1484,7 +2029,8 @@ export function calculateLeaderboard(
   const smmTeamStats = computeTeamStats(smmSummaries);
   const overallTeamStats = computeTeamStats(sortedAll);
 
-  const hasSubmissions = (m?: MemberPerformanceSummary) => Boolean(m && m.weeksSubmitted > 0 && m.finalScore > 0);
+  const hasSubmissions = (m?: MemberPerformanceSummary) =>
+    Boolean(m && (m.entriesSubmitted ?? m.weeksSubmitted) > 0 && m.finalScore > 0);
   const itWinner = hasSubmissions(itSummaries[0]) ? itSummaries[0] : undefined;
   const smmWinner = hasSubmissions(smmSummaries[0]) ? smmSummaries[0] : undefined;
 
@@ -1566,7 +2112,9 @@ export function calculateLeaderboard(
   return {
     month: filterMonth || 'August',
     year: filterYear || 2026,
-    periodFilter: filterPeriodId || 'all',
+    periodFilter: activePeriodType === 'weekly' ? (filterPeriodId || 'all') : 'all',
+    periodType: activePeriodType,
+    dateFilter: activePeriodType === 'daily' ? (filterDate || 'all') : undefined,
     teamFilter: filterTeam,
     rankings: activeRankings,
     winner: activeWinner,

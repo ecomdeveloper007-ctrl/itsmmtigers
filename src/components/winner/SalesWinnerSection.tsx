@@ -300,10 +300,10 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
                 </p>
 
                 {/* Score & Reward Tier Display */}
-                <div className="pt-3 flex flex-wrap items-center justify-center sm:justify-start gap-3 sm:gap-4">
+                <div className="pt-3 flex flex-wrap items-center justify-center sm:justify-start gap-3 sm:gap-4 tabular-nums">
                   <div className="px-4 py-2 rounded-xl bg-white border border-[#e2ebd9] shadow-sm">
                     <span className="text-[11px] font-black text-[#666666] uppercase tracking-wider block">
-                      Sales Score
+                      Final Sales Score
                     </span>
                     <div className="flex items-baseline gap-1">
                       <span className="text-3xl sm:text-4xl font-black text-[#101010]">
@@ -311,6 +311,28 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
                       </span>
                       <span className="text-sm font-bold text-[#888888]">/ 100</span>
                     </div>
+                  </div>
+
+                  <div className="px-4 py-2 rounded-xl bg-[#f3f8ef] border border-[#8cc540]/40 shadow-sm">
+                    <span className="text-[11px] font-black text-[#436320] uppercase tracking-wider block">
+                      Positive Score
+                    </span>
+                    <span className="text-2xl sm:text-3xl font-black text-[#436320]">
+                      {(winner.positivePerformanceScore ?? winner.totalPerformanceScore).toFixed(2)}
+                    </span>
+                  </div>
+
+                  <div className="px-4 py-2 rounded-xl bg-rose-50 border border-rose-200 shadow-sm">
+                    <span className="text-[11px] font-black text-rose-800 uppercase tracking-wider block">
+                      Penalties
+                    </span>
+                    <span className="text-xl sm:text-2xl font-black text-rose-700 block">
+                      -{(winner.totalPenalty ?? 0).toFixed(2)}
+                    </span>
+                    <span className="text-[10px] font-bold text-rose-700 block">
+                      Cancel: -{(winner.cancellationPenalty ?? 0).toFixed(2)} · Review: -
+                      {(winner.reviewPenalty ?? 0).toFixed(2)}
+                    </span>
                   </div>
 
                   <div className="px-4 py-2 rounded-xl bg-[#f3f8ef] border border-[#8cc540]/40 shadow-sm">
@@ -415,7 +437,7 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
                     <h3 className="text-lg font-black text-[#101010] truncate">
                       {top3[1].employeeName}
                     </h3>
-                    <div className="flex items-baseline gap-2 mt-1">
+                    <div className="flex items-baseline gap-2 mt-1 tabular-nums">
                       <span className="text-2xl font-black text-[#101010]">
                         {top3[1].totalPerformanceScore}%
                       </span>
@@ -424,6 +446,14 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
                         {top3[1].performanceBand}
                       </span>
                     </div>
+                    <p className="text-[10px] font-semibold text-[#555555] tabular-nums mt-0.5">
+                      Pos: {(top3[1].positivePerformanceScore ?? top3[1].totalPerformanceScore).toFixed(2)} ·{' '}
+                      <span className="text-rose-700 font-bold">
+                        Pen: -{(top3[1].totalPenalty ?? 0).toFixed(2)} (C:-
+                        {(top3[1].cancellationPenalty ?? 0).toFixed(2)} R:-
+                        {(top3[1].reviewPenalty ?? 0).toFixed(2)})
+                      </span>
+                    </p>
                   </div>
                 </div>
 
@@ -472,7 +502,7 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
                     <h3 className="text-lg font-black text-[#101010] truncate">
                       {top3[2].employeeName}
                     </h3>
-                    <div className="flex items-baseline gap-2 mt-1">
+                    <div className="flex items-baseline gap-2 mt-1 tabular-nums">
                       <span className="text-2xl font-black text-[#101010]">
                         {top3[2].totalPerformanceScore}%
                       </span>
@@ -481,6 +511,14 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
                         {top3[2].performanceBand}
                       </span>
                     </div>
+                    <p className="text-[10px] font-semibold text-[#555555] tabular-nums mt-0.5">
+                      Pos: {(top3[2].positivePerformanceScore ?? top3[2].totalPerformanceScore).toFixed(2)} ·{' '}
+                      <span className="text-rose-700 font-bold">
+                        Pen: -{(top3[2].totalPenalty ?? 0).toFixed(2)} (C:-
+                        {(top3[2].cancellationPenalty ?? 0).toFixed(2)} R:-
+                        {(top3[2].reviewPenalty ?? 0).toFixed(2)})
+                      </span>
+                    </p>
                   </div>
                 </div>
 
@@ -534,7 +572,15 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
                         </span>
                       </div>
                     </div>
-                    <div className="flex items-center gap-4 shrink-0">
+                    <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                      <span className="text-[#436320] font-bold hidden sm:inline">
+                        Pos: {(item.positivePerformanceScore ?? item.totalPerformanceScore).toFixed(2)}
+                      </span>
+                      {(item.totalPenalty ?? 0) > 0 && (
+                        <span className="text-rose-600 font-bold">
+                          -{(item.totalPenalty ?? 0).toFixed(2)} pen
+                        </span>
+                      )}
                       <span className="text-[#666666] font-medium hidden sm:inline">
                         Conv: {item.conversionRate}%
                       </span>

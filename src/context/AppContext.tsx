@@ -13,6 +13,8 @@ import {
   TeamDefinition,
   ProfileDefinitionConfig,
   UserProfile,
+  PMPeriodType,
+  RecordApprovalStatus,
 } from '../types';
 import { DataService } from '../services/dataService';
 import { PermissionService } from '../services/permissionService';
@@ -25,9 +27,15 @@ import {
   resolveTeamsList,
   resolveProfilesList,
   getKPIsForUser,
+  getNegativeKPIsForUser,
+  mergeDefaultNegativeKPIs,
 } from '../services/calculationService';
 import { useAuth } from './AuthContext';
-import { getAvailableMonthsAndYears } from '../utils/monthUtils';
+import {
+  getAvailableMonthsAndYears,
+  getTodayISODate,
+  normalizePMEntryType,
+} from '../utils/monthUtils';
 
 interface AppContextType {
   // Data
@@ -45,6 +53,10 @@ interface AppContextType {
   isLoading: boolean;
 
   // Selected filters
+  selectedPeriodType: PMPeriodType;
+  setSelectedPeriodType: (type: PMPeriodType) => void;
+  selectedDate: string; // YYYY-MM-DD or 'all' (when daily mode)
+  setSelectedDate: (date: string) => void;
   selectedMonth: string;
   setSelectedMonth: (month: string) => void;
   selectedYear: number;
@@ -79,6 +91,7 @@ interface AppContextType {
   // Actions
   savePerformanceRecord: (record: PerformanceRecord) => Promise<boolean>;
   deletePerformanceRecord: (recordId: string) => Promise<boolean>;
+  updateRecordStatus: (recordId: string, updates: { approvalStatus?: RecordApprovalStatus; isLocked?: boolean }) => Promise<boolean>;
   purgeAllPerformanceRecords: () => Promise<boolean>;
   saveKPIConfig: (kpis: KPIConfig[]) => Promise<{ success: boolean; message?: string }>;
   saveAppSettings: (settings: AppSettings) => Promise<boolean>;
@@ -97,7 +110,16 @@ interface AppContextType {
   // Helpers
   getMemberSummary: (userId: string) => MemberPerformanceSummary | undefined;
   getKPIsForMember: (member?: Partial<UserProfile>) => KPIConfig[];
+  getNegativeKPIsForMember: (member?: Partial<UserProfile>) => KPIConfig[];
   isPeriodLocked: (periodId: string, month?: string, year?: number, weekName?: string) => boolean;
+  isEntryLocked: (params: {
+    entryType?: PMPeriodType;
+    periodId?: string;
+    month?: string;
+    year?: number;
+    weekName?: string;
+    entryDate?: string;
+  }) => boolean;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -106,7 +128,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const { currentUser, allUsers } = useAuth();
 
   // State
-  const [kpis, setKpis] = useState<KPIConfig[]>(DEFAULT_KPIS);
+  const [kpis, setKpis] = useState<KPIConfig[]>(() => mergeDefaultNegativeKPIs(DEFAULT_KPIS));
   const [periods, setPeriods] = useState<PerformancePeriod[]>([]);
   const [records, setRecords] = useState<PerformanceRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -114,7 +136,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [roles, setRoles] = useState<AppRole[]>(() => PermissionService.getCachedRolesSync());
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  // Filters - Default to current operational month September 2026
+  // Filters - Default to weekly view with current operational month
+  const [selectedPeriodType, setSelectedPeriodType] = useState<PMPeriodType>('weekly');
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISODate());
   const [selectedMonth, setSelectedMonth] = useState<string>('September');
   const [selectedYear, setSelectedYear] = useState<number>(2026);
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('all');
@@ -360,9 +384,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       selectedPeriodId,
       emptyCheck ? 'all' : selectedTeam,
       teams,
-      profiles
+      profiles,
+      selectedPeriodType,
+      selectedDate
     );
-  }, [leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, selectedTeam, teams, profiles]);
+  }, [leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, selectedTeam, teams, profiles, selectedPeriodType, selectedDate]);
 
   // Compute dedicated IT Team Leaderboard (gated by leaderboard visibility)
   const itLeaderboardData = useMemo(() => {
@@ -378,9 +404,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       selectedPeriodId,
       'it',
       teams,
-      profiles
+      profiles,
+      selectedPeriodType,
+      selectedDate
     );
-  }, [currentUser, leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, roles, teams, profiles]);
+  }, [currentUser, leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, roles, teams, profiles, selectedPeriodType, selectedDate]);
 
   // Compute dedicated SMM Team Leaderboard (gated by leaderboard visibility)
   const smmLeaderboardData = useMemo(() => {
@@ -396,9 +424,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       selectedPeriodId,
       'smm',
       teams,
-      profiles
+      profiles,
+      selectedPeriodType,
+      selectedDate
     );
-  }, [currentUser, leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, roles, teams, profiles]);
+  }, [currentUser, leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, roles, teams, profiles, selectedPeriodType, selectedDate]);
 
   // Compute dedicated leaderboard slices ONLY for teams visible in user's leaderboard scope
   const teamLeaderboards = useMemo(() => {
@@ -423,12 +453,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           selectedPeriodId,
           t.id,
           teams,
-          profiles
+          profiles,
+          selectedPeriodType,
+          selectedDate
         );
       }
     }
     return map;
-  }, [currentUser, teams, roles, profiles, itLeaderboardData, smmLeaderboardData, leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId]);
+  }, [currentUser, teams, roles, profiles, itLeaderboardData, smmLeaderboardData, leaderboardUsers, leaderboardRecords, kpis, settings, selectedMonth, selectedYear, selectedPeriodId, selectedPeriodType, selectedDate]);
 
   // Helpers
   const getMemberSummary = (userId: string): MemberPerformanceSummary | undefined => {
@@ -441,18 +473,81 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return getKPIsForUser(kpis, member, teams);
   };
 
+  const getNegativeKPIsForMember = (member?: Partial<UserProfile>): KPIConfig[] => {
+    return getNegativeKPIsForUser(kpis, member, teams);
+  };
+
   const isPeriodLocked = (periodId: string, month?: string, year?: number, weekName?: string): boolean => {
     const period = periods.find(
       (p) =>
-        (periodId && p.id.toLowerCase() === periodId.toLowerCase()) ||
-        (month &&
-          year &&
-          weekName &&
-          p.month.toLowerCase() === month.toLowerCase() &&
-          Number(p.year) === Number(year) &&
-          p.weekName.toLowerCase() === weekName.toLowerCase())
+        normalizePMEntryType(p.periodType) === 'weekly' &&
+        ((periodId && p.id.toLowerCase() === periodId.toLowerCase()) ||
+          (month &&
+            year &&
+            weekName &&
+            p.month.toLowerCase() === month.toLowerCase() &&
+            Number(p.year) === Number(year) &&
+            p.weekName.toLowerCase() === weekName.toLowerCase()))
     );
     return period?.status === 'locked';
+  };
+
+  const isEntryLocked = (params: {
+    entryType?: PMPeriodType;
+    periodId?: string;
+    month?: string;
+    year?: number;
+    weekName?: string;
+    entryDate?: string;
+  }): boolean => {
+    const mode = normalizePMEntryType(params.entryType);
+    if (mode === 'daily') {
+      const dStr = String(params.entryDate || '').trim();
+      const explicitDaily = periods.find(
+        (p) =>
+          normalizePMEntryType(p.periodType) === 'daily' &&
+          ((dStr && (p.entryDate === dStr || p.startDate === dStr)) ||
+            (params.periodId && p.id.toLowerCase() === params.periodId.toLowerCase()))
+      );
+      if (explicitDaily?.status === 'locked') return true;
+      const lockedWeek = periods.find(
+        (p) =>
+          normalizePMEntryType(p.periodType) === 'weekly' &&
+          p.status === 'locked' &&
+          dStr &&
+          p.startDate &&
+          p.endDate &&
+          dStr >= p.startDate &&
+          dStr <= p.endDate
+      );
+      if (lockedWeek) return true;
+      const lockedMonth = periods.find(
+        (p) =>
+          normalizePMEntryType(p.periodType) === 'monthly' &&
+          p.status === 'locked' &&
+          params.month &&
+          params.year &&
+          p.month.toLowerCase() === params.month.toLowerCase() &&
+          Number(p.year) === Number(params.year)
+      );
+      return Boolean(lockedMonth);
+    }
+
+    if (mode === 'monthly') {
+      const lockedMonth = periods.find(
+        (p) =>
+          normalizePMEntryType(p.periodType) === 'monthly' &&
+          p.status === 'locked' &&
+          ((params.periodId && p.id.toLowerCase() === params.periodId.toLowerCase()) ||
+            (params.month &&
+              params.year &&
+              p.month.toLowerCase() === params.month.toLowerCase() &&
+              Number(p.year) === Number(params.year)))
+      );
+      return Boolean(lockedMonth);
+    }
+
+    return isPeriodLocked(params.periodId || '', params.month, params.year, params.weekName);
   };
 
   const actorPayload = useMemo(() => {
@@ -499,8 +594,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addToast('error', '403 Forbidden', 'You cannot open or modify performance records outside your assigned team/profile scope.');
       return;
     }
-    const targetPeriodId = periodId || record?.periodId;
-    if (targetPeriodId && isPeriodLocked(targetPeriodId, record?.month, record?.year, record?.weekName)) {
+    if (
+      record &&
+      isEntryLocked({
+        entryType: record.entryType,
+        periodId: periodId || record.periodId,
+        month: record.month,
+        year: record.year,
+        weekName: record.weekName,
+        entryDate: record.entryDate,
+      })
+    ) {
+      addToast('warning', 'Period Locked', 'This period is locked and performance submission is no longer allowed.');
+      return;
+    }
+    if (!record && periodId && isPeriodLocked(periodId)) {
       addToast('warning', 'Period Locked', 'This week is locked and performance submission is no longer allowed.');
       return;
     }
@@ -517,8 +625,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const savePerformanceRecord = async (record: PerformanceRecord): Promise<boolean> => {
     if (!actorPayload || !currentUser) return false;
-    if (isPeriodLocked(record.periodId, record.month, record.year, record.weekName)) {
-      addToast('error', 'Submission Rejected', 'This week is locked and performance submission is no longer allowed.');
+    if (
+      isEntryLocked({
+        entryType: record.entryType,
+        periodId: record.periodId,
+        month: record.month,
+        year: record.year,
+        weekName: record.weekName,
+        entryDate: record.entryDate,
+      })
+    ) {
+      addToast('error', 'Submission Rejected', 'This date/period is locked and performance submission is no longer allowed.');
       return false;
     }
     const targetOwner = allUsers.find((u) => u.uid === record.userId || u.userId === record.userId);
@@ -546,7 +663,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addToast(
         'success',
         result?.isUpdate ? 'Performance Updated Successfully' : 'Performance Saved Successfully',
-        `${result?.isUpdate ? 'Updated record' : 'Recorded'} for ${record.userName} (${record.weekName})`
+        `${result?.isUpdate ? 'Updated record' : 'Recorded'} for ${record.userName} (${record.entryDate || record.weekName})`
       );
       return true;
     } catch (e: any) {
@@ -573,6 +690,37 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {
       console.error(e);
       addToast('error', 'Error deleting record');
+      return false;
+    }
+  };
+
+  const updateRecordStatus = async (
+    recordId: string,
+    updates: { approvalStatus?: RecordApprovalStatus; isLocked?: boolean }
+  ): Promise<boolean> => {
+    if (!actorPayload) return false;
+    try {
+      const updatedRec = await DataService.updateRecordApprovalAndLock(recordId, updates, actorPayload);
+      if (updatedRec) {
+        const updated = await DataService.getRecords();
+        setRecords(updated);
+        const updatedLogs = await DataService.getAuditLogs();
+        setAuditLogs(updatedLogs);
+        addToast(
+          'success',
+          updates.approvalStatus
+            ? `Record ${updates.approvalStatus === 'approved' ? 'Approved' : updates.approvalStatus === 'rejected' ? 'Rejected' : 'Marked Pending'}`
+            : updates.isLocked
+            ? 'Record Locked'
+            : 'Record Unlocked',
+          `${updatedRec.userName} — ${updatedRec.entryDate || updatedRec.weekName} ${updatedRec.month} ${updatedRec.year}`
+        );
+        return true;
+      }
+      return false;
+    } catch (e: any) {
+      console.error(e);
+      addToast('error', 'Action Failed', e?.message || 'Could not update record status.');
       return false;
     }
   };
@@ -746,6 +894,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         smmLeaderboardData,
         teamLeaderboards,
         isLoading,
+        selectedPeriodType,
+        setSelectedPeriodType,
+        selectedDate,
+        setSelectedDate,
         selectedMonth,
         setSelectedMonth,
         selectedYear,
@@ -774,6 +926,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         targetPeriodIdForEntry,
         savePerformanceRecord,
         deletePerformanceRecord,
+        updateRecordStatus,
         purgeAllPerformanceRecords,
         saveKPIConfig,
         saveAppSettings,
@@ -788,7 +941,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         removeToast,
         getMemberSummary,
         getKPIsForMember,
+        getNegativeKPIsForMember,
         isPeriodLocked,
+        isEntryLocked,
       }}
     >
       {children}

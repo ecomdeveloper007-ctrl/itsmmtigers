@@ -15,7 +15,15 @@ import {
   Clock,
   Trash2,
 } from 'lucide-react';
-import { PerformancePeriod, PeriodStatus } from '../../types';
+import { PerformancePeriod, PeriodStatus, PMPeriodType } from '../../types';
+import {
+  MONTH_NAMES,
+  formatISODateShort,
+  getMonthDateRange,
+  getMondayToSundayWeekRange,
+  getTodayISODate,
+  normalizePMEntryType,
+} from '../../utils/monthUtils';
 
 export const PeriodManagement: React.FC = () => {
   const {
@@ -35,6 +43,8 @@ export const PeriodManagement: React.FC = () => {
   const canViewKpiSettings = hasPermission('pm.kpis', 'view') || canManageKPIConfigs();
 
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
+  const [formPeriodType, setFormPeriodType] = useState<PMPeriodType>('weekly');
+  const [formEntryDate, setFormEntryDate] = useState<string>(() => getTodayISODate());
   const [formMonth, setFormMonth] = useState<string>(selectedMonth || 'September');
   const [formYear, setFormYear] = useState<number>(selectedYear || 2026);
   const [formWeekName, setFormWeekName] = useState<string>('Week 5');
@@ -65,7 +75,7 @@ export const PeriodManagement: React.FC = () => {
     isDeleting: false,
   });
 
-  // Helper to identify manually created weeks
+  // Helper to identify manually created periods
   const isManualPeriod = (p: PerformancePeriod): boolean => {
     if (p.isManual === true) return true;
     if (!p.id) return false;
@@ -84,12 +94,15 @@ export const PeriodManagement: React.FC = () => {
   };
 
   // Filters
+  const [selectedTypeFilter, setSelectedTypeFilter] = useState<'all' | PMPeriodType>('all');
   const [selectedMonthFilter, setSelectedMonthFilter] = useState<string>('all');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<'all' | 'locked' | 'active' | 'manual'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const filteredPeriods = useMemo(() => {
     return periods.filter((p) => {
+      const pType = normalizePMEntryType(p.periodType);
+      if (selectedTypeFilter !== 'all' && pType !== selectedTypeFilter) return false;
       if (selectedMonthFilter !== 'all' && p.month !== selectedMonthFilter) return false;
       if (selectedStatusFilter === 'locked' && p.status !== 'locked') return false;
       if (selectedStatusFilter === 'active' && p.status === 'locked') return false;
@@ -98,11 +111,12 @@ export const PeriodManagement: React.FC = () => {
         const query = searchQuery.toLowerCase();
         const matchesName = p.weekName.toLowerCase().includes(query);
         const matchesMonth = `${p.month} ${p.year}`.toLowerCase().includes(query);
-        if (!matchesName && !matchesMonth) return false;
+        const matchesDate = (p.entryDate || p.startDate || '').toLowerCase().includes(query);
+        if (!matchesName && !matchesMonth && !matchesDate) return false;
       }
       return true;
     });
-  }, [periods, selectedMonthFilter, selectedStatusFilter, searchQuery]);
+  }, [periods, selectedTypeFilter, selectedMonthFilter, selectedStatusFilter, searchQuery]);
 
   const stats = useMemo(() => {
     const total = periods.length;
@@ -115,20 +129,55 @@ export const PeriodManagement: React.FC = () => {
   const handleCreatePeriod = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const periodId = `period_${formYear}_${formMonth.toLowerCase()}_w${formWeekNumber}`;
-
-    const newPeriod: PerformancePeriod = {
-      id: periodId,
-      month: formMonth,
-      year: formYear,
-      weekName: formWeekName.trim(),
-      weekNumber: Number(formWeekNumber),
-      startDate: formStartDate,
-      endDate: formEndDate,
-      status: formStatus,
-      isManual: true,
-      createdAt: new Date().toISOString(),
-    };
+    let newPeriod: PerformancePeriod;
+    if (formPeriodType === 'daily') {
+      const dateStr = formEntryDate || getTodayISODate();
+      const weekInfo = getMondayToSundayWeekRange(dateStr);
+      newPeriod = {
+        id: `daily_${dateStr}`,
+        periodType: 'daily',
+        entryDate: dateStr,
+        month: weekInfo.month,
+        year: weekInfo.year,
+        weekName: `Daily (${formatISODateShort(dateStr)})`,
+        weekNumber: 0,
+        startDate: dateStr,
+        endDate: dateStr,
+        status: formStatus,
+        isManual: true,
+        createdAt: new Date().toISOString(),
+      };
+    } else if (formPeriodType === 'monthly') {
+      const mRange = getMonthDateRange(formMonth, formYear);
+      newPeriod = {
+        id: `monthly_${formYear}_${formMonth.toLowerCase()}`,
+        periodType: 'monthly',
+        month: formMonth,
+        year: formYear,
+        weekName: `Full Month (${formMonth} ${formYear})`,
+        weekNumber: 0,
+        startDate: mRange.startDate,
+        endDate: mRange.endDate,
+        status: formStatus,
+        isManual: true,
+        createdAt: new Date().toISOString(),
+      };
+    } else {
+      const periodId = `period_${formYear}_${formMonth.toLowerCase()}_w${formWeekNumber}`;
+      newPeriod = {
+        id: periodId,
+        periodType: 'weekly',
+        month: formMonth,
+        year: formYear,
+        weekName: formWeekName.trim(),
+        weekNumber: Number(formWeekNumber),
+        startDate: formStartDate,
+        endDate: formEndDate,
+        status: formStatus,
+        isManual: true,
+        createdAt: new Date().toISOString(),
+      };
+    }
 
     await savePeriod(newPeriod);
     setIsAddOpen(false);
@@ -179,14 +228,14 @@ export const PeriodManagement: React.FC = () => {
               <Calendar className="w-5 h-5 text-[#598327]" />
             </span>
             <h1 className="text-xl sm:text-2xl font-black text-[#101010] tracking-tight">
-              Performance Periods & Week Lock
+              Performance Periods &amp; Period Lock
             </h1>
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#f0f4ec] text-[#436320] border border-[#8cc540]/40">
               Admin Controls
             </span>
           </div>
           <p className="text-xs sm:text-sm text-[#666666] mt-1.5">
-            Create performance tracking weeks and lock past periods to prevent unauthorized member modifications
+            Create and lock Daily dates, Weekly cycles (Mon–Sun), or Monthly cycles to prevent unauthorized member edits
           </p>
         </div>
 
@@ -197,7 +246,7 @@ export const PeriodManagement: React.FC = () => {
             className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-2 shadow-xs transition-all cursor-pointer transform hover:scale-[1.02] active:scale-[0.98] self-start md:self-auto"
           >
             <Plus className="w-4 h-4 text-[#101010]" />
-            <span>Create New Week / Month</span>
+            <span>Create / Lock Period</span>
           </button>
         )}
       </div>
@@ -263,8 +312,18 @@ export const PeriodManagement: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto justify-end">
           <div className="flex items-center gap-1.5 text-xs text-[#555555]">
             <Filter className="w-3.5 h-3.5 text-[#888888]" />
-            <span className="font-bold">Status:</span>
+            <span className="font-bold">Filters:</span>
           </div>
+          <select
+            value={selectedTypeFilter}
+            onChange={(e) => setSelectedTypeFilter(e.target.value as any)}
+            className="bg-[#f8faf6] border border-[#e2ebd9] text-xs font-bold text-[#101010] rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer"
+          >
+            <option value="all">All Period Types</option>
+            <option value="daily">Daily Dates</option>
+            <option value="weekly">Weekly Cycles</option>
+            <option value="monthly">Monthly Cycles</option>
+          </select>
           <select
             value={selectedStatusFilter}
             onChange={(e) => setSelectedStatusFilter(e.target.value as any)}
@@ -282,20 +341,7 @@ export const PeriodManagement: React.FC = () => {
             className="bg-[#f8faf6] border border-[#e2ebd9] text-xs font-bold text-[#101010] rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer"
           >
             <option value="all">All Months</option>
-            {[
-              'January',
-              'February',
-              'March',
-              'April',
-              'May',
-              'June',
-              'July',
-              'August',
-              'September',
-              'October',
-              'November',
-              'December',
-            ].map((m) => (
+            {MONTH_NAMES.map((m) => (
               <option key={m} value={m}>
                 {m}
               </option>
@@ -310,12 +356,12 @@ export const PeriodManagement: React.FC = () => {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[#e2ebd9] bg-[#f8faf6] text-[11px] font-black text-[#555555] uppercase tracking-wider">
-                <th className="py-4 px-5">Period / Week</th>
-                <th className="py-4 px-4">Month & Year</th>
+                <th className="py-4 px-5">Period / Label</th>
+                <th className="py-4 px-4">Month &amp; Year</th>
                 <th className="py-4 px-4">Start Date</th>
                 <th className="py-4 px-4">End Date</th>
                 <th className="py-4 px-4">Lock Status</th>
-                <th className="py-4 px-5 text-right">Actions & Toggle</th>
+                <th className="py-4 px-5 text-right">Actions &amp; Toggle</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#edf3e7] text-xs">
@@ -328,6 +374,7 @@ export const PeriodManagement: React.FC = () => {
               ) : (
                 filteredPeriods.map((p) => {
                   const isLocked = p.status === 'locked';
+                  const pType = normalizePMEntryType(p.periodType);
 
                   return (
                     <tr
@@ -339,12 +386,22 @@ export const PeriodManagement: React.FC = () => {
                       <td className="py-4 px-5 font-bold text-[#101010] whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           <span className="font-black text-sm text-[#101010]">{p.weekName}</span>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#f0f4ec] text-[#436320] border border-[#8cc540]/30">
-                            Week #{p.weekNumber}
-                          </span>
-                          {isManualPeriod(p) && (
+                          {pType === 'daily' ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-cyan-50 text-cyan-800 border border-cyan-200">
+                              Daily
+                            </span>
+                          ) : pType === 'monthly' ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-purple-50 text-purple-800 border border-purple-200">
+                              Monthly
+                            </span>
+                          ) : (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#f0f4ec] text-[#436320] border border-[#8cc540]/30">
+                              Week #{p.weekNumber}
+                            </span>
+                          )}
+                          {isManualPeriod(p) && pType === 'weekly' && (
                             <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-50 text-amber-800 border border-amber-300">
-                              Manual Week
+                              Manual
                             </span>
                           )}
                         </div>
@@ -607,104 +664,159 @@ export const PeriodManagement: React.FC = () => {
             </div>
 
             <form onSubmit={handleCreatePeriod} className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
-                    Month *
-                  </label>
-                  <select
-                    value={formMonth}
-                    onChange={(e) => setFormMonth(e.target.value)}
-                    aria-label="Select Target Month"
-                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-bold focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer"
-                  >
-                    {[
-                      'January',
-                      'February',
-                      'March',
-                      'April',
-                      'May',
-                      'June',
-                      'July',
-                      'August',
-                      'September',
-                      'October',
-                      'November',
-                      'December',
-                    ].map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
-                    Year *
-                  </label>
-                  <input
-                    type="number"
-                    value={formYear ?? ''}
-                    onChange={(e) => setFormYear(Number(e.target.value))}
-                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
-                  />
+              <div>
+                <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
+                  Period Type *
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['daily', 'weekly', 'monthly'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setFormPeriodType(t)}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border capitalize transition-all cursor-pointer ${
+                        formPeriodType === t
+                          ? 'bg-[#8cc540] border-[#6ca02c] text-[#101010] font-black'
+                          : 'bg-[#f8faf6] border-[#e2ebd9] text-[#555555] hover:bg-[#edf3e7]'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              {formPeriodType === 'daily' ? (
                 <div>
                   <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
-                    Week Name *
+                    Specific Date *
                   </label>
                   <input
-                    type="text"
+                    type="date"
                     required
-                    placeholder="e.g. Week 5 or Week 1"
-                    value={formWeekName || ''}
-                    onChange={(e) => setFormWeekName(e.target.value)}
-                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
-                    Week Number
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={formWeekNumber ?? ''}
-                    onChange={(e) => setFormWeekNumber(Number(e.target.value))}
+                    value={formEntryDate}
+                    onChange={(e) => setFormEntryDate(e.target.value)}
                     className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
                   />
+                  <p className="text-[11px] text-[#666666] mt-1.5">
+                    Selected Date: <strong>{formatISODateShort(formEntryDate)}</strong> (Week:{' '}
+                    {getMondayToSundayWeekRange(formEntryDate).dateRangeLabel})
+                  </p>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
+                        Month *
+                      </label>
+                      <select
+                        value={formMonth}
+                        onChange={(e) => setFormMonth(e.target.value)}
+                        aria-label="Select Target Month"
+                        className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-bold focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer"
+                      >
+                        {MONTH_NAMES.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
-                    Start Date
-                  </label>
-                  <input
-                    type="date"
-                    value={formStartDate || ''}
-                    onChange={(e) => setFormStartDate(e.target.value)}
-                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
-                  />
-                </div>
+                    <div>
+                      <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
+                        Year *
+                      </label>
+                      <input
+                        type="number"
+                        value={formYear ?? ''}
+                        onChange={(e) => setFormYear(Number(e.target.value))}
+                        className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
+                      />
+                    </div>
+                  </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
-                    End Date
-                  </label>
-                  <input
-                    type="date"
-                    value={formEndDate || ''}
-                    onChange={(e) => setFormEndDate(e.target.value)}
-                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
-                  />
-                </div>
+                  {formPeriodType === 'monthly' ? (
+                    <div className="p-3 rounded-xl bg-[#f8faf6] border border-[#e2ebd9] text-xs text-[#555555]">
+                      Monthly Date Range:{' '}
+                      <strong className="text-[#101010]">
+                        {getMonthDateRange(formMonth, formYear).label}
+                      </strong>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
+                            Week Name *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="e.g. Week 5 or Week 1"
+                            value={formWeekName || ''}
+                            onChange={(e) => setFormWeekName(e.target.value)}
+                            className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
+                            Week Number
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={formWeekNumber ?? ''}
+                            onChange={(e) => setFormWeekNumber(Number(e.target.value))}
+                            className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
+                            Start Date
+                          </label>
+                          <input
+                            type="date"
+                            value={formStartDate || ''}
+                            onChange={(e) => setFormStartDate(e.target.value)}
+                            className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
+                            End Date
+                          </label>
+                          <input
+                            type="date"
+                            value={formEndDate || ''}
+                            onChange={(e) => setFormEndDate(e.target.value)}
+                            className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-[#555555] uppercase tracking-wider mb-1.5">
+                  Initial Lock Status
+                </label>
+                <select
+                  value={formStatus}
+                  onChange={(e) => setFormStatus(e.target.value as PeriodStatus)}
+                  className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer"
+                >
+                  <option value="active">Open for Data Entry (Active)</option>
+                  <option value="locked">Locked from Member Edits</option>
+                </select>
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-[#e2ebd9]">

@@ -19,10 +19,13 @@ import {
   Star,
   User,
   Calendar,
+  Lock,
+  Unlock,
 } from 'lucide-react';
-import { PerformanceRecord } from '../../types';
+import { PerformanceRecord, PMPeriodType } from '../../types';
 import { DataService } from '../../services/dataService';
 import { usePermissions } from '../../context/PermissionContext';
+import { formatISODateShort, normalizePMEntryType } from '../../utils/monthUtils';
 
 interface DataManagementProps {
   onOpenImportModal: () => void;
@@ -36,9 +39,10 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
     teams,
     profiles,
     deletePerformanceRecord,
+    updateRecordStatus,
     purgeAllPerformanceRecords,
     openDataEntryModal,
-    isPeriodLocked,
+    isEntryLocked,
     selectedMonth,
     selectedYear,
     addToast,
@@ -59,8 +63,15 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
   const canImportCSV = isSuperAdmin || hasPermission('pm.submissions', 'import');
   const canExportCSV = isSuperAdmin || hasPermission('pm.submissions', 'export');
   const canCreateSubmission = isSuperAdmin || hasPermission('pm.submissions', 'create');
+  const canApproveOrLock =
+    isSuperAdmin ||
+    hasPermission('pm.submissions', 'approve') ||
+    hasPermission('pm.week_lock', 'edit') ||
+    hasPermission('pm.week_lock', 'manage');
 
   const [search, setSearch] = useState<string>('');
+  const [filterPeriodType, setFilterPeriodType] = useState<'all' | PMPeriodType>('all');
+  const [filterDate, setFilterDate] = useState<string>('');
   const [filterWeek, setFilterWeek] = useState<string>('all');
   const [filterTeam, setFilterTeam] = useState<string>('all');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -97,20 +108,38 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
           if (!allowed) return false;
         }
 
+        const recType = normalizePMEntryType(r.entryType);
+        const matchesType = filterPeriodType === 'all' || recType === filterPeriodType;
+        const matchesDate =
+          filterPeriodType !== 'daily' ||
+          !filterDate ||
+          (r.entryDate || r.startDate || '').trim() === filterDate.trim();
         const matchesSearch =
           r.userName.toLowerCase().includes(search.toLowerCase()) ||
           r.userId.toLowerCase().includes(search.toLowerCase());
         const matchesMonth = !selectedMonth || r.month.toLowerCase() === selectedMonth.toLowerCase();
         const matchesYear = !selectedYear || r.year === selectedYear;
-        const matchesWeek = filterWeek === 'all' || r.weekName === filterWeek;
+        const matchesWeek =
+          filterPeriodType === 'daily' ||
+          filterPeriodType === 'monthly' ||
+          filterWeek === 'all' ||
+          r.weekName === filterWeek;
         const matchesTeam =
           filterTeam === 'all' ||
           (r.teamId || matchedMember?.teamId || '').toLowerCase() === filterTeam.toLowerCase() ||
           (r.teamName || matchedMember?.team || '').toLowerCase() === filterTeam.toLowerCase();
-        return matchesSearch && matchesMonth && matchesYear && matchesWeek && matchesTeam;
+        return (
+          matchesType &&
+          matchesDate &&
+          matchesSearch &&
+          matchesMonth &&
+          matchesYear &&
+          matchesWeek &&
+          matchesTeam
+        );
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [records, allUsers, hasGlobalSubAccess, canAccessTarget, search, selectedMonth, selectedYear, filterWeek, filterTeam]);
+  }, [records, allUsers, hasGlobalSubAccess, canAccessTarget, filterPeriodType, filterDate, search, selectedMonth, selectedYear, filterWeek, filterTeam]);
 
   const standardKeys = useMemo(
     () =>
@@ -125,7 +154,10 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
     []
   );
   const customKpis = useMemo(
-    () => kpis.filter((k) => !standardKeys.has(k.key) && k.status !== 'archived'),
+    () =>
+      kpis.filter(
+        (k) => !standardKeys.has(k.key) && k.kpiType !== 'negative' && k.status !== 'archived'
+      ),
     [kpis, standardKeys]
   );
 
@@ -306,6 +338,23 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
         </div>
 
         <div className="flex flex-wrap items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
+          <div className="inline-flex items-center rounded-xl bg-[#f8faf6] border border-[#e2ebd9] p-0.5">
+            {(['all', 'daily', 'weekly', 'monthly'] as const).map((pt) => (
+              <button
+                key={pt}
+                type="button"
+                onClick={() => setFilterPeriodType(pt)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold capitalize transition-colors cursor-pointer ${
+                  filterPeriodType === pt
+                    ? 'bg-[#8cc540] text-[#101010] font-black shadow-2xs'
+                    : 'text-[#555555] hover:text-[#101010]'
+                }`}
+              >
+                {pt === 'all' ? 'All Periods' : pt}
+              </button>
+            ))}
+          </div>
+
           <select
             value={filterTeam}
             onChange={(e) => setFilterTeam(e.target.value)}
@@ -319,20 +368,42 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
             ))}
           </select>
 
-          <span className="text-xs text-[#666666] font-bold px-1 whitespace-nowrap">Week Filter:</span>
-          {['all', 'Week 1', 'Week 2', 'Week 3', 'Week 4'].map((w) => (
-            <button
-              key={w}
-              onClick={() => setFilterWeek(w)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
-                filterWeek === w
-                  ? 'bg-[#8cc540] text-[#101010] shadow-xs font-black'
-                  : 'bg-[#f8faf6] text-[#555555] hover:text-[#101010] hover:bg-[#edf3e7] border border-[#e2ebd9]'
-              }`}
-            >
-              {w === 'all' ? 'All Weeks' : w}
-            </button>
-          ))}
+          {filterPeriodType === 'daily' ? (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={filterDate}
+                onChange={(e) => setFilterDate(e.target.value)}
+                className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-2.5 py-1 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
+              />
+              {filterDate && (
+                <button
+                  type="button"
+                  onClick={() => setFilterDate('')}
+                  className="px-2 py-1 rounded-lg text-[11px] font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          ) : filterPeriodType !== 'monthly' ? (
+            <>
+              <span className="text-xs text-[#666666] font-bold px-1 whitespace-nowrap">Week:</span>
+              {['all', 'Week 1', 'Week 2', 'Week 3', 'Week 4'].map((w) => (
+                <button
+                  key={w}
+                  onClick={() => setFilterWeek(w)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                    filterWeek === w
+                      ? 'bg-[#8cc540] text-[#101010] shadow-xs font-black'
+                      : 'bg-[#f8faf6] text-[#555555] hover:text-[#101010] hover:bg-[#edf3e7] border border-[#e2ebd9]'
+                  }`}
+                >
+                  {w === 'all' ? 'All Weeks' : w}
+                </button>
+              ))}
+            </>
+          ) : null}
         </div>
       </div>
 
@@ -350,6 +421,7 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
                 <th className="py-3.5 px-4 text-center">Rating</th>
                 <th className="py-3.5 px-4 text-center">Follow-ups</th>
                 <th className="py-3.5 px-4 text-center">Repeat</th>
+                <th className="py-3.5 px-4 text-right">Penalties / Score</th>
                 <th className="py-3.5 px-4">Submitted By</th>
                 <th className="py-3.5 px-4 text-right">Actions</th>
               </tr>
@@ -385,11 +457,64 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
                           ))}
                       </div>
                     )}
+                    {rec.negativeKpiSnapshot &&
+                      rec.negativeKpiSnapshot.some((s) => (s.count ?? 0) > 0) && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {rec.negativeKpiSnapshot
+                            .filter((s) => (s.count ?? 0) > 0)
+                            .map((s) => (
+                              <span
+                                key={s.kpiId || s.key}
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-bold border border-rose-200 tabular-nums"
+                              >
+                                {s.name}: {s.count} (-{s.penaltyDeducted.toFixed(2)})
+                              </span>
+                            ))}
+                        </div>
+                      )}
                   </td>
                   <td className="py-3.5 px-4 whitespace-nowrap">
-                    <span className="px-2.5 py-1 rounded-lg bg-[#f0f4ec] text-[#436320] border border-[#e2ebd9] font-bold text-[11px]">
-                      {rec.weekName} • {rec.month} {rec.year}
-                    </span>
+                    {(() => {
+                      const recType = normalizePMEntryType(rec.entryType);
+                      return (
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase tracking-wider border ${
+                                recType === 'daily'
+                                  ? 'bg-cyan-50 text-cyan-800 border-cyan-200'
+                                  : recType === 'monthly'
+                                  ? 'bg-purple-50 text-purple-800 border-purple-200'
+                                  : 'bg-[#f0f4ec] text-[#436320] border-[#e2ebd9]'
+                              }`}
+                            >
+                              {recType}
+                            </span>
+                            <span className="font-bold text-[11px] text-[#101010]">
+                              {recType === 'daily'
+                                ? formatISODateShort(rec.entryDate || rec.startDate)
+                                : recType === 'monthly'
+                                ? `${rec.month} ${rec.year}`
+                                : `${rec.weekName} • ${rec.month} ${rec.year}`}
+                            </span>
+                          </div>
+                          {(rec.approvalStatus === 'approved' || rec.isLocked) && (
+                            <div className="flex items-center gap-1">
+                              {rec.approvalStatus === 'approved' && (
+                                <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  <CheckCircle className="w-2.5 h-2.5" /> Approved
+                                </span>
+                              )}
+                              {rec.isLocked && (
+                                <span className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                  <Lock className="w-2.5 h-2.5" /> Locked
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td className="py-3.5 px-4 font-black text-[#101010] text-center">
                     <span className="px-2 py-0.5 rounded-md bg-[#f5f5f5] text-[#101010] border border-[#e5e5e5] font-bold">
@@ -419,6 +544,29 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
                   <td className="py-3.5 px-4 text-[#555555] font-semibold text-center">
                     {rec.repeatClients}
                   </td>
+                  <td className="py-3.5 px-4 text-right whitespace-nowrap tabular-nums">
+                    {rec.finalScore !== undefined ? (
+                      <div>
+                        <div className="font-black text-[#101010]">
+                          {rec.finalScore.toFixed(2)}{' '}
+                          <span className="text-[10px] text-[#436320] font-bold">
+                            (Pos {(rec.positiveScore ?? rec.finalScore).toFixed(2)})
+                          </span>
+                        </div>
+                        {(rec.totalPenalty ?? 0) > 0 ? (
+                          <div className="text-[10px] font-bold text-rose-600">
+                            -{(rec.totalPenalty ?? 0).toFixed(2)} pen (C:-
+                            {(rec.cancellationPenalty ?? 0).toFixed(2)} R:-
+                            {(rec.reviewPenalty ?? 0).toFixed(2)})
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-[#888888]">0.00 pen</div>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-[10px] text-[#888888] font-medium">0.00 pen</span>
+                    )}
+                  </td>
                   <td className="py-3.5 px-4 text-[#666666] text-[11px] truncate max-w-[120px] font-mono">
                     {rec.submittedBy}
                   </td>
@@ -436,9 +584,64 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
                       );
                       const canDeleteThis =
                         isSuperAdmin || (hasPermission('pm.submissions', 'delete') && canEditThis);
-                      const locked = isPeriodLocked(rec.periodId, rec.month, rec.year, rec.weekName);
+                      const periodLocked = isEntryLocked({
+                        entryType: rec.entryType,
+                        periodId: rec.periodId,
+                        month: rec.month,
+                        year: rec.year,
+                        weekName: rec.weekName,
+                        entryDate: rec.entryDate,
+                      });
+                      const locked =
+                        periodLocked ||
+                        (Boolean(rec.isLocked || rec.approvalStatus === 'approved') && !canApproveOrLock);
                       return (
                         <>
+                          {canApproveOrLock && (
+                            <>
+                              <button
+                                onClick={() =>
+                                  updateRecordStatus(rec.id, {
+                                    approvalStatus:
+                                      rec.approvalStatus === 'approved' ? 'pending' : 'approved',
+                                  })
+                                }
+                                className={`p-1.5 rounded-lg border transition-colors shadow-2xs cursor-pointer ${
+                                  rec.approvalStatus === 'approved'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                    : 'bg-white text-[#555555] border-[#e2ebd9] hover:bg-emerald-50 hover:text-emerald-700'
+                                }`}
+                                title={
+                                  rec.approvalStatus === 'approved'
+                                    ? 'Approved (click to revert to pending)'
+                                    : 'Approve Submission'
+                                }
+                              >
+                                <CheckCircle className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() =>
+                                  updateRecordStatus(rec.id, { isLocked: !rec.isLocked })
+                                }
+                                className={`p-1.5 rounded-lg border transition-colors shadow-2xs cursor-pointer ${
+                                  rec.isLocked
+                                    ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                                    : 'bg-white text-[#555555] border-[#e2ebd9] hover:bg-amber-50 hover:text-amber-800'
+                                }`}
+                                title={
+                                  rec.isLocked
+                                    ? 'Unlock Record'
+                                    : 'Lock Record from Member Edits'
+                                }
+                              >
+                                {rec.isLocked ? (
+                                  <Unlock className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </>
+                          )}
                           <button
                             onClick={() => openDataEntryModal(rec, rec.periodId)}
                             disabled={locked || !canEditThis}
@@ -447,7 +650,7 @@ export const DataManagement: React.FC<DataManagementProps> = ({ onOpenImportModa
                                 ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                                 : 'bg-white hover:bg-[#f0f4ec] text-[#555555] hover:text-[#101010] border-[#e2ebd9] cursor-pointer'
                             }`}
-                            title={locked ? 'This week is locked' : !canEditThis ? 'View-only' : 'Edit Record'}
+                            title={locked ? 'Period or submission is locked' : !canEditThis ? 'View-only' : 'Edit Record'}
                           >
                             <Edit className="w-3.5 h-3.5" />
                           </button>

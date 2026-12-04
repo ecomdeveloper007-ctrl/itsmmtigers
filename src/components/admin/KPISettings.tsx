@@ -29,21 +29,46 @@ import {
   Lock,
   Power,
   Building2,
+  AlertTriangle,
+  ShieldAlert,
 } from 'lucide-react';
-import { KPIConfig, KPIScoringMethod, AppSettings } from '../../types';
+import {
+  KPIConfig,
+  KPIScoringMethod,
+  AppSettings,
+  KPIType,
+  NegativeKPICalculationType,
+  NegativeKPICategory,
+} from '../../types';
 import {
   validateKPIWeights,
   DEFAULT_KPIS,
+  DEFAULT_NEGATIVE_KPIS,
   DEFAULT_SETTINGS,
   sanitizeNumber,
   isKPIActive,
   isKPIArchived,
+  isNegativeKPI,
+  isPositiveKPI,
+  inferNegativeCategory,
 } from '../../services/calculationService';
 import { usePermissions } from '../../context/PermissionContext';
 
-type SettingsTab = 'targets' | 'matrix' | 'weights' | 'rules';
+type SettingsTab = 'targets' | 'matrix' | 'weights' | 'negative' | 'rules';
 type TargetCadence = 'monthly' | 'weekly';
 type TargetTeamScope = string;
+
+const NEGATIVE_CALC_TYPE_OPTIONS: { value: NegativeKPICalculationType; label: string; desc: string }[] = [
+  { value: 'per_occurrence', label: 'Per Occurrence', desc: 'Deduct penalty points multiplied by count' },
+  { value: 'fixed_deduction', label: 'Fixed Deduction', desc: 'Deduct flat points when count >= 1' },
+  { value: 'percentage', label: 'Percentage Deduction', desc: 'Deduct % of Positive KPI Score per count' },
+];
+
+const NEGATIVE_CATEGORY_OPTIONS: { value: NegativeKPICategory; label: string }[] = [
+  { value: 'cancellation', label: 'Order Cancellation' },
+  { value: 'review', label: 'Negative Client Review' },
+  { value: 'other', label: 'Other Penalty Metric' },
+];
 
 const SCORING_METHOD_OPTIONS: { value: KPIScoringMethod; label: string; desc: string }[] = [
   { value: 'percentage_capped', label: 'Target % (Capped)', desc: 'Achieved / Target capped at max cap (e.g. 100%)' },
@@ -98,10 +123,16 @@ export const KPISettings: React.FC = () => {
   const [targetTeam, setTargetTeam] = useState<TargetTeamScope>('all');
   const [targetProfile, setTargetProfile] = useState<string>('all');
   const [showArchivedKpis, setShowArchivedKpis] = useState<boolean>(false);
+  const [showArchivedNegKpis, setShowArchivedNegKpis] = useState<boolean>(false);
 
   // Create / Edit KPI Modal state
   const [kpiModalOpen, setKpiModalOpen] = useState<boolean>(false);
   const [editingKpiId, setEditingKpiId] = useState<string | null>(null);
+  const [kpiFormType, setKpiFormType] = useState<KPIType>('positive');
+  const [kpiFormNegCategory, setKpiFormNegCategory] = useState<NegativeKPICategory>('cancellation');
+  const [kpiFormCalcType, setKpiFormCalcType] = useState<NegativeKPICalculationType>('per_occurrence');
+  const [kpiFormPenaltyPoints, setKpiFormPenaltyPoints] = useState<number>(2);
+  const [kpiFormMaxPenalty, setKpiFormMaxPenalty] = useState<number>(0);
   const [kpiFormName, setKpiFormName] = useState<string>('');
   const [kpiFormKey, setKpiFormKey] = useState<string>('');
   const [kpiFormUnit, setKpiFormUnit] = useState<string>('Units');
@@ -252,6 +283,7 @@ export const KPISettings: React.FC = () => {
     const teamSuffix = teamKey ? `_${teamKey}` : '';
     setLocalKpis((prev) =>
       prev.map((kpi) => {
+        if (isNegativeKPI(kpi)) return kpi;
         const pt = { ...(kpi.periodTargets || {}) };
         const monthlyKey = `month_${targetMonth}_${targetYear}${teamSuffix}`;
         const currentMonthTarget =
@@ -293,6 +325,7 @@ export const KPISettings: React.FC = () => {
     const teamSuffix = teamKey ? `_${teamKey}` : '';
     setLocalKpis((prev) =>
       prev.map((kpi) => {
+        if (isNegativeKPI(kpi)) return kpi;
         const pt = { ...(kpi.periodTargets || {}) };
         const weeklyKey = `week_${targetMonth}_${targetYear}_${targetWeek}${teamSuffix}`;
         const currentWeeklyTarget =
@@ -327,6 +360,7 @@ export const KPISettings: React.FC = () => {
     const teamSuffix = teamKey ? `_${teamKey}` : '';
     setLocalKpis((prev) =>
       prev.map((kpi) => {
+        if (isNegativeKPI(kpi)) return kpi;
         const pt = { ...(kpi.periodTargets || {}) };
         const sourceKey = `week_${targetMonth}_${targetYear}_${targetWeek}${teamSuffix}`;
         const sourceVal =
@@ -395,14 +429,50 @@ export const KPISettings: React.FC = () => {
     );
   };
 
-  const openCreateKPIModal = () => {
+  const handleNegativePatch = (id: string, patch: Partial<KPIConfig>) => {
+    setLocalKpis((prev) =>
+      prev.map((k) =>
+        k.id === id
+          ? {
+              ...k,
+              ...patch,
+              kpiType: 'negative',
+              weight: 0,
+              updatedAt: new Date().toISOString(),
+            }
+          : k
+      )
+    );
+  };
+
+  const handleRestoreNegativeDefaults = () => {
+    setLocalKpis((prev) => {
+      const positives = prev.filter((k) => isPositiveKPI(k));
+      const customNegatives = prev.filter(
+        (k) => isNegativeKPI(k) && !DEFAULT_NEGATIVE_KPIS.some((d) => d.key === k.key || d.id === k.id)
+      );
+      return [...positives, ...DEFAULT_NEGATIVE_KPIS.map((d) => ({ ...d })), ...customNegatives];
+    });
+    addToast(
+      'info',
+      'Negative Penalty Defaults Restored',
+      'Order Cancellation (2 pts), 1-Star (5 pts), 2-Star (3 pts), 3-Star (1 pt) restored. Click Save to persist.'
+    );
+  };
+
+  const openCreateKPIModal = (defaultType: KPIType = 'positive') => {
     setEditingKpiId(null);
+    setKpiFormType(defaultType);
+    setKpiFormNegCategory('cancellation');
+    setKpiFormCalcType('per_occurrence');
+    setKpiFormPenaltyPoints(2);
+    setKpiFormMaxPenalty(0);
     setKpiFormName('');
     setKpiFormKey('');
-    setKpiFormUnit('Units');
-    setKpiFormWeight(10);
-    setKpiFormDefaultTarget(10);
-    setKpiFormWeeklyTarget(2.5);
+    setKpiFormUnit(defaultType === 'negative' ? 'occurrences' : 'Units');
+    setKpiFormWeight(defaultType === 'negative' ? 0 : 10);
+    setKpiFormDefaultTarget(defaultType === 'negative' ? 0 : 10);
+    setKpiFormWeeklyTarget(defaultType === 'negative' ? 0 : 2.5);
     setKpiFormScoringMethod('percentage_capped');
     setKpiFormDescription('');
     setKpiFormAssignedTeams(targetTeam !== 'all' ? [targetTeam] : []);
@@ -413,7 +483,13 @@ export const KPISettings: React.FC = () => {
   };
 
   const openEditKPIModal = (kpi: KPIConfig) => {
+    const negative = isNegativeKPI(kpi);
     setEditingKpiId(kpi.id);
+    setKpiFormType(negative ? 'negative' : 'positive');
+    setKpiFormNegCategory(inferNegativeCategory(kpi));
+    setKpiFormCalcType(kpi.calculationType || 'per_occurrence');
+    setKpiFormPenaltyPoints(kpi.penaltyPoints ?? 0);
+    setKpiFormMaxPenalty(kpi.maxPenalty ?? 0);
     setKpiFormName(kpi.name);
     setKpiFormKey(kpi.key);
     setKpiFormUnit(kpi.unit);
@@ -446,6 +522,7 @@ export const KPISettings: React.FC = () => {
       return;
     }
 
+    const isNeg = kpiFormType === 'negative';
     const now = new Date().toISOString();
     if (editingKpiId) {
       setLocalKpis((prev) =>
@@ -454,16 +531,21 @@ export const KPISettings: React.FC = () => {
             ? {
                 ...k,
                 name: kpiFormName.trim(),
-                unit: kpiFormUnit.trim() || 'Units',
-                weight: sanitizeNumber(kpiFormWeight),
-                defaultTarget: sanitizeNumber(kpiFormDefaultTarget),
-                weeklyTarget: sanitizeNumber(kpiFormWeeklyTarget),
-                scoringMethod: kpiFormScoringMethod,
+                kpiType: isNeg ? 'negative' : 'positive',
+                negativeCategory: isNeg ? kpiFormNegCategory : undefined,
+                calculationType: isNeg ? kpiFormCalcType : undefined,
+                penaltyPoints: isNeg ? sanitizeNumber(kpiFormPenaltyPoints) : undefined,
+                maxPenalty: isNeg ? sanitizeNumber(kpiFormMaxPenalty) : undefined,
+                unit: kpiFormUnit.trim() || (isNeg ? 'occurrences' : 'Units'),
+                weight: isNeg ? 0 : sanitizeNumber(kpiFormWeight),
+                defaultTarget: isNeg ? 0 : sanitizeNumber(kpiFormDefaultTarget),
+                weeklyTarget: isNeg ? 0 : sanitizeNumber(kpiFormWeeklyTarget),
+                scoringMethod: isNeg ? undefined : kpiFormScoringMethod,
                 description: kpiFormDescription.trim(),
                 assignedTeams: kpiFormAssignedTeams,
                 assignedProfiles: kpiFormAssignedProfiles,
-                isCurrency: kpiFormIsCurrency,
-                isRating: kpiFormIsRating || kpiFormScoringMethod === 'rating_scale',
+                isCurrency: isNeg ? false : kpiFormIsCurrency,
+                isRating: isNeg ? false : kpiFormIsRating || kpiFormScoringMethod === 'rating_scale',
                 updatedAt: now,
               }
             : k
@@ -476,29 +558,44 @@ export const KPISettings: React.FC = () => {
         return;
       }
       const newKpi: KPIConfig = {
-        id: `kpi_${cleanKey.toLowerCase()}_${Date.now().toString(36)}`,
+        id: `${isNeg ? 'neg' : 'kpi'}_${cleanKey.toLowerCase()}_${Date.now().toString(36)}`,
         name: kpiFormName.trim(),
         key: cleanKey,
-        weight: sanitizeNumber(kpiFormWeight),
-        defaultTarget: sanitizeNumber(kpiFormDefaultTarget),
-        weeklyTarget: sanitizeNumber(kpiFormWeeklyTarget),
-        unit: kpiFormUnit.trim() || 'Units',
+        kpiType: isNeg ? 'negative' : 'positive',
+        ...(isNeg
+          ? {
+              negativeCategory: kpiFormNegCategory,
+              calculationType: kpiFormCalcType,
+              penaltyPoints: sanitizeNumber(kpiFormPenaltyPoints),
+              maxPenalty: sanitizeNumber(kpiFormMaxPenalty),
+            }
+          : {}),
+        weight: isNeg ? 0 : sanitizeNumber(kpiFormWeight),
+        defaultTarget: isNeg ? 0 : sanitizeNumber(kpiFormDefaultTarget),
+        weeklyTarget: isNeg ? 0 : sanitizeNumber(kpiFormWeeklyTarget),
+        unit: kpiFormUnit.trim() || (isNeg ? 'occurrences' : 'Units'),
         min: 0,
-        max: kpiFormIsRating || kpiFormScoringMethod === 'rating_scale' ? 5 : undefined,
-        isCurrency: kpiFormIsCurrency,
-        isRating: kpiFormIsRating || kpiFormScoringMethod === 'rating_scale',
+        max: !isNeg && (kpiFormIsRating || kpiFormScoringMethod === 'rating_scale') ? 5 : undefined,
+        isCurrency: isNeg ? false : kpiFormIsCurrency,
+        isRating: isNeg ? false : kpiFormIsRating || kpiFormScoringMethod === 'rating_scale',
         active: true,
         status: 'active',
-        scoringMethod: kpiFormScoringMethod,
+        ...(isNeg ? {} : { scoringMethod: kpiFormScoringMethod }),
         description: kpiFormDescription.trim(),
         assignedTeams: kpiFormAssignedTeams,
         assignedProfiles: kpiFormAssignedProfiles,
-        order: localKpis.length + 1,
+        order: isNeg ? 100 + localKpis.length + 1 : localKpis.filter((k) => isPositiveKPI(k)).length + 1,
         createdAt: now,
         updatedAt: now,
       };
       setLocalKpis((prev) => [...prev, newKpi]);
-      addToast('success', 'KPI Added', `Added "${newKpi.name}". Adjust weights if needed and Save.`);
+      addToast(
+        'success',
+        isNeg ? 'Negative KPI Added' : 'KPI Added',
+        isNeg
+          ? `Added penalty KPI "${newKpi.name}". Click Save at bottom to commit.`
+          : `Added "${newKpi.name}". Adjust weights if needed and Save.`
+      );
     }
     setKpiModalOpen(false);
   };
@@ -506,15 +603,16 @@ export const KPISettings: React.FC = () => {
   // Reset to initial standard benchmarks
   const handleResetDefaults = () => {
     setConfirmingReset(false);
-    setLocalKpis(DEFAULT_KPIS);
+    setLocalKpis([...DEFAULT_KPIS, ...DEFAULT_NEGATIVE_KPIS.map((d) => ({ ...d }))]);
     setLocalSettings(DEFAULT_SETTINGS);
-    addToast('info', 'Reset Complete', 'Default KPI weights, targets, and scoring thresholds restored.');
+    addToast('info', 'Reset Complete', 'Default positive KPIs (100%), negative KPI penalties, and scoring thresholds restored.');
   };
 
   // Load IT Division Preset Benchmark Targets
   const handleLoadITPresets = () => {
     setLocalKpis((prev) =>
       prev.map((kpi) => {
+        if (isNegativeKPI(kpi)) return kpi;
         const currentPT = { ...(kpi.periodTargets || {}) };
         let itMonthly = 20;
         let itWeekly = 5;
@@ -560,6 +658,7 @@ export const KPISettings: React.FC = () => {
   const handleLoadSMMPresets = () => {
     setLocalKpis((prev) =>
       prev.map((kpi) => {
+        if (isNegativeKPI(kpi)) return kpi;
         const currentPT = { ...(kpi.periodTargets || {}) };
         let smmMonthly = 25;
         let smmWeekly = 6.25;
@@ -710,7 +809,7 @@ export const KPISettings: React.FC = () => {
             <>
               <button
                 type="button"
-                onClick={openCreateKPIModal}
+                onClick={() => openCreateKPIModal('positive')}
                 className="px-4 py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
@@ -877,7 +976,22 @@ export const KPISettings: React.FC = () => {
           }`}
         >
           <Percent className="w-4 h-4 text-[#598327]" />
-          <span>⚖️ KPI Weights ({validation.totalWeight}%)</span>
+          <span>⚖️ Positive Weights ({validation.totalWeight}%)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('negative')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all cursor-pointer whitespace-nowrap ${
+            activeTab === 'negative'
+              ? 'bg-rose-600 text-white shadow-xs'
+              : 'text-rose-700 hover:bg-rose-50 font-bold'
+          }`}
+        >
+          <AlertTriangle className="w-4 h-4" />
+          <span>
+            ⚠️ Negative KPIs ({localKpis.filter((k) => isNegativeKPI(k) && isKPIActive(k)).length})
+          </span>
         </button>
 
         <button
@@ -1129,7 +1243,7 @@ export const KPISettings: React.FC = () => {
           {/* KPI Target Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {localKpis
-              .filter((k) => !isKPIArchived(k))
+              .filter((k) => isPositiveKPI(k) && !isKPIArchived(k))
               .filter((k) => {
                 if (targetTeam !== 'all' && k.assignedTeams && k.assignedTeams.length > 0) {
                   if (!k.assignedTeams.some((t) => t.toLowerCase() === targetTeam.toLowerCase() || t.toLowerCase() === 'all')) {
@@ -1296,7 +1410,9 @@ export const KPISettings: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#edf3e7]">
-                  {localKpis.map((kpi) => {
+                  {localKpis
+                    .filter((kpi) => isPositiveKPI(kpi) && !isKPIArchived(kpi))
+                    .map((kpi) => {
                     const pt = kpi.periodTargets || {};
                     const teamKey = targetTeam !== 'all' ? targetTeam.toLowerCase() : '';
                     const teamSuffix = teamKey ? `_${teamKey}` : '';
@@ -1450,17 +1566,19 @@ export const KPISettings: React.FC = () => {
                 >
                   <Archive className="w-3.5 h-3.5" />
                   <span>
-                    {showArchivedKpis ? 'Hide Archived' : `Archived (${localKpis.filter((k) => isKPIArchived(k)).length})`}
+                    {showArchivedKpis
+                      ? 'Hide Archived'
+                      : `Archived (${localKpis.filter((k) => isPositiveKPI(k) && isKPIArchived(k)).length})`}
                   </span>
                 </button>
                 {canEditKpis && (
                   <button
                     type="button"
-                    onClick={openCreateKPIModal}
+                    onClick={() => openCreateKPIModal('positive')}
                     className="px-3.5 py-1.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center gap-1.5 cursor-pointer shadow-xs"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>New KPI</span>
+                    <span>New Positive KPI</span>
                   </button>
                 )}
                 <span
@@ -1477,7 +1595,7 @@ export const KPISettings: React.FC = () => {
 
             <div className="space-y-3">
               {localKpis
-                .filter((kpi) => showArchivedKpis || !isKPIArchived(kpi))
+                .filter((kpi) => isPositiveKPI(kpi) && (showArchivedKpis || !isKPIArchived(kpi)))
                 .map((kpi) => {
                   const archived = isKPIArchived(kpi);
                   const active = isKPIActive(kpi);
@@ -1674,7 +1792,313 @@ export const KPISettings: React.FC = () => {
       )}
 
       {/* ========================================================
-          TAB 4: GLOBAL SCORING RULES
+          TAB 4: NEGATIVE KPIs & PENALTY DEDUCTIONS
+          ======================================================== */}
+      {activeTab === 'negative' && (
+        <div className="space-y-6">
+          <div className="rounded-3xl border border-rose-200 bg-rose-50/60 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-2xl bg-rose-100 border border-rose-200 text-rose-700 shrink-0">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-rose-950">
+                  Negative KPIs — Penalty-Based Deductions (Separate from 100% Positive Weights)
+                </h3>
+                <p className="text-xs text-rose-900/80 mt-0.5 leading-relaxed">
+                  Negative KPIs never alter the 100% Positive KPI weight sum. Penalties deduct from Positive Score with a strict minimum floor of 0{' '}
+                  <span className="font-mono font-bold text-rose-950">
+                    (Final Score = max(0, Positive Score − Total Penalty))
+                  </span>
+                  . Note: 4-Star &amp; 5-Star reviews carry 0 penalty points by default.
+                </p>
+              </div>
+            </div>
+            {canEditKpis && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedNegKpis(!showArchivedNegKpis)}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    showArchivedNegKpis
+                      ? 'bg-slate-800 text-white border-slate-800'
+                      : 'bg-white text-[#555555] border-[#e2ebd9] hover:bg-[#edf3e7]'
+                  }`}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>
+                    {showArchivedNegKpis
+                      ? 'Hide Archived'
+                      : `Archived (${localKpis.filter((k) => isNegativeKPI(k) && isKPIArchived(k)).length})`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRestoreNegativeDefaults}
+                  className="px-3 py-2 rounded-xl text-xs font-bold bg-white hover:bg-rose-100/70 text-rose-800 border border-rose-200 flex items-center gap-1.5 cursor-pointer"
+                  title="Restore default Order Cancellation (2), 1-Star (5), 2-Star (3), 3-Star (1) penalties"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Restore Defaults</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openCreateKPIModal('negative')}
+                  className="px-3.5 py-2 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Negative KPI</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-3xl border border-[#e2ebd9] bg-white p-6 space-y-3 shadow-sm">
+            {localKpis
+              .filter((kpi) => isNegativeKPI(kpi) && (showArchivedNegKpis || !isKPIArchived(kpi)))
+              .map((kpi) => {
+                const archived = isKPIArchived(kpi);
+                const active = isKPIActive(kpi);
+                const calcType = kpi.calculationType || 'per_occurrence';
+                const cat = inferNegativeCategory(kpi);
+                const pts = sanitizeNumber(kpi.penaltyPoints);
+                const maxCap = sanitizeNumber(kpi.maxPenalty);
+
+                return (
+                  <div
+                    key={kpi.id}
+                    className={`p-4 rounded-2xl border transition-all space-y-3 ${
+                      archived
+                        ? 'bg-slate-50 border-slate-200 opacity-75'
+                        : active
+                        ? 'bg-rose-50/35 border-rose-200/80'
+                        : 'bg-[#f8faf6]/60 border-[#e2ebd9] opacity-65'
+                    }`}
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                      {/* Name */}
+                      <div className="sm:col-span-3">
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Penalty KPI Name <span className="font-mono text-[#888888]">({kpi.key})</span>
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!canEditKpis || archived}
+                          value={kpi.name || ''}
+                          onChange={(e) => handleNegativePatch(kpi.id, { name: e.target.value })}
+                          className="w-full bg-white border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-rose-300 disabled:opacity-60"
+                        />
+                      </div>
+
+                      {/* Category */}
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Category
+                        </label>
+                        <select
+                          disabled={!canEditKpis || archived}
+                          value={cat}
+                          onChange={(e) =>
+                            handleNegativePatch(kpi.id, {
+                              negativeCategory: e.target.value as NegativeKPICategory,
+                            })
+                          }
+                          className="w-full bg-white border border-[#e2ebd9] rounded-xl px-2.5 py-2 text-[11px] font-bold text-[#101010] cursor-pointer disabled:opacity-60"
+                        >
+                          {NEGATIVE_CATEGORY_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Calculation Type */}
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Calculation Type
+                        </label>
+                        <select
+                          disabled={!canEditKpis || archived}
+                          value={calcType}
+                          onChange={(e) =>
+                            handleNegativePatch(kpi.id, {
+                              calculationType: e.target.value as NegativeKPICalculationType,
+                            })
+                          }
+                          className="w-full bg-white border border-[#e2ebd9] rounded-xl px-2.5 py-2 text-[11px] font-bold text-[#101010] cursor-pointer disabled:opacity-60"
+                        >
+                          {NEGATIVE_CALC_TYPE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Penalty Points */}
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] font-bold text-rose-700 uppercase mb-1">
+                          {calcType === 'percentage'
+                            ? 'Penalty (%)'
+                            : calcType === 'fixed_deduction'
+                            ? 'Fixed Pts'
+                            : 'Penalty Pts'}
+                        </label>
+                        <input
+                          type="number"
+                          disabled={!canEditKpis || archived}
+                          min="0"
+                          step="any"
+                          value={kpi.penaltyPoints ?? 0}
+                          onChange={(e) =>
+                            handleNegativePatch(kpi.id, { penaltyPoints: sanitizeNumber(e.target.value) })
+                          }
+                          className="w-full bg-white border border-rose-200 rounded-xl px-3 py-2 text-xs font-black text-rose-700 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-rose-300 disabled:opacity-60"
+                        />
+                      </div>
+
+                      {/* Max Penalty */}
+                      <div className="sm:col-span-1">
+                        <label
+                          className="block text-[10px] font-bold text-[#555555] uppercase mb-1"
+                          title="Maximum points deducted per submission (0 = no cap)"
+                        >
+                          Max Cap
+                        </label>
+                        <input
+                          type="number"
+                          disabled={!canEditKpis || archived}
+                          min="0"
+                          step="any"
+                          value={kpi.maxPenalty ?? 0}
+                          onChange={(e) =>
+                            handleNegativePatch(kpi.id, { maxPenalty: sanitizeNumber(e.target.value) })
+                          }
+                          className="w-full bg-white border border-[#e2ebd9] rounded-xl px-2.5 py-2 text-xs font-bold text-[#101010] font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-rose-300 disabled:opacity-60"
+                        />
+                      </div>
+
+                      {/* Actions */}
+                      <div className="sm:col-span-2 flex items-center justify-end gap-1.5 pt-3 sm:pt-4">
+                        {canEditKpis && !archived && (
+                          <button
+                            type="button"
+                            onClick={() => openEditKPIModal(kpi)}
+                            className="p-2 rounded-xl bg-white hover:bg-[#f0f4ec] text-[#555555] border border-[#e2ebd9] cursor-pointer"
+                            title="Edit Teams, Profiles & Description"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canEditKpis && !archived && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleActive(kpi.id)}
+                            className={`px-2.5 py-2 rounded-xl text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-1 ${
+                              active
+                                ? 'bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200'
+                                : 'bg-slate-100 text-slate-600 border border-slate-300 hover:bg-slate-200'
+                            }`}
+                            title={active ? 'Deactivate Negative KPI' : 'Activate Negative KPI'}
+                          >
+                            <Power className="w-3 h-3" />
+                            <span>{active ? 'Active' : 'Off'}</span>
+                          </button>
+                        )}
+                        {canEditKpis && (
+                          <button
+                            type="button"
+                            onClick={() => handleArchiveToggle(kpi.id)}
+                            className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+                              archived
+                                ? 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
+                                : 'bg-white text-[#888888] hover:text-amber-700 border-[#e2ebd9] hover:border-amber-300'
+                            }`}
+                            title={archived ? 'Restore Archived Negative KPI' : 'Archive Negative KPI'}
+                          >
+                            {archived ? (
+                              <ArchiveRestore className="w-3.5 h-3.5" />
+                            ) : (
+                              <Archive className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Penalty rule summary + scope */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-rose-200/50 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-[#666666] flex items-center gap-1">
+                          <Building2 className="w-3 h-3 text-rose-600" />
+                          Teams:
+                        </span>
+                        {!kpi.assignedTeams || kpi.assignedTeams.length === 0 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-[#e2ebd9] text-[#555555] font-semibold">
+                            All Teams
+                          </span>
+                        ) : (
+                          kpi.assignedTeams.map((tid) => {
+                            const tObj = teams.find((t) => t.id.toLowerCase() === tid.toLowerCase());
+                            return (
+                              <span
+                                key={tid}
+                                className="px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-800 font-bold"
+                              >
+                                {tObj?.name || tid.toUpperCase()}
+                              </span>
+                            );
+                          })
+                        )}
+
+                        <span className="font-bold text-[#666666] ml-2">Profiles:</span>
+                        {!kpi.assignedProfiles || kpi.assignedProfiles.length === 0 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-[#e2ebd9] text-[#555555] font-semibold">
+                            All Profiles
+                          </span>
+                        ) : (
+                          kpi.assignedProfiles.map((p) => (
+                            <span
+                              key={p}
+                              className="px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-bold"
+                            >
+                              {p}
+                            </span>
+                          ))
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 font-mono text-[11px] font-bold text-rose-800">
+                        <span className="px-2 py-0.5 rounded-md bg-rose-100/80 border border-rose-200">
+                          {calcType === 'fixed_deduction'
+                            ? `-${pts} pts flat when >= 1`
+                            : calcType === 'percentage'
+                            ? `-${pts}% of Positive Score × count`
+                            : `-${pts} pts per ${kpi.unit || 'occurrence'}`}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-[#f8faf6] border border-[#e2ebd9] text-[#555555]">
+                          {maxCap > 0 ? `Max cap: -${maxCap} pts` : 'No cap'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+
+            {localKpis.filter((kpi) => isNegativeKPI(kpi) && (showArchivedNegKpis || !isKPIArchived(kpi)))
+              .length === 0 && (
+              <div className="p-8 text-center text-xs text-[#666666] bg-[#f8faf6] rounded-2xl border border-[#e2ebd9]">
+                No negative KPIs configured. Click <strong>Add Negative KPI</strong> or{' '}
+                <strong>Restore Defaults</strong> above.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          TAB 5: GLOBAL SCORING RULES
           ======================================================== */}
       {activeTab === 'rules' && (
         <div className="space-y-6">
@@ -1881,6 +2305,51 @@ export const KPISettings: React.FC = () => {
 
             <form onSubmit={handleSaveKPIModal} className="flex-1 flex flex-col min-h-0 overflow-hidden">
               <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+                {/* KPI Type Selector */}
+                <div>
+                  <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1.5">
+                    KPI Type
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setKpiFormType('positive');
+                        if (!editingKpiId) {
+                          setKpiFormUnit('Units');
+                          setKpiFormWeight(10);
+                        }
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        kpiFormType === 'positive'
+                          ? 'bg-[#f0f4ec] border-[#8cc540] ring-2 ring-[#8cc540]/30'
+                          : 'bg-[#f8faf6] border-[#e2ebd9] text-[#666666]'
+                      }`}
+                    >
+                      <div className="text-xs font-black text-[#101010]">Positive KPI</div>
+                      <div className="text-[10px] text-[#555555] mt-0.5">Counts toward 100% weight</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setKpiFormType('negative');
+                        if (!editingKpiId) {
+                          setKpiFormUnit('occurrences');
+                          setKpiFormWeight(0);
+                        }
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        kpiFormType === 'negative'
+                          ? 'bg-rose-50 border-rose-400 ring-2 ring-rose-300/40'
+                          : 'bg-[#f8faf6] border-[#e2ebd9] text-[#666666]'
+                      }`}
+                    >
+                      <div className="text-xs font-black text-rose-900">Negative KPI (Penalty)</div>
+                      <div className="text-[10px] text-rose-700 mt-0.5">Deducts penalty from score</div>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
@@ -1889,7 +2358,7 @@ export const KPISettings: React.FC = () => {
                     <input
                       type="text"
                       required
-                      placeholder="e.g. Organic Traffic Growth"
+                      placeholder={kpiFormType === 'negative' ? 'e.g. Missed SLA Deadline' : 'e.g. Organic Traffic Growth'}
                       value={kpiFormName}
                       onChange={(e) => setKpiFormName(e.target.value)}
                       className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
@@ -1902,7 +2371,7 @@ export const KPISettings: React.FC = () => {
                     <input
                       type="text"
                       disabled={Boolean(editingKpiId)}
-                      placeholder="e.g. organicTraffic"
+                      placeholder={kpiFormType === 'negative' ? 'e.g. missedSla' : 'e.g. organicTraffic'}
                       value={kpiFormKey}
                       onChange={(e) => setKpiFormKey(e.target.value)}
                       className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-mono text-[#101010] disabled:opacity-60"
@@ -1910,80 +2379,162 @@ export const KPISettings: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
-                      Weight (%)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={kpiFormWeight}
-                      onChange={(e) => setKpiFormWeight(Number(e.target.value))}
-                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
-                      Unit
-                    </label>
-                    <input
-                      type="text"
-                      value={kpiFormUnit}
-                      onChange={(e) => setKpiFormUnit(e.target.value)}
-                      placeholder="e.g. %, Leads, $"
-                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
-                      Monthly Target
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={kpiFormDefaultTarget}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        setKpiFormDefaultTarget(v);
-                        setKpiFormWeeklyTarget(Math.round((v / 4) * 100) / 100);
-                      }}
-                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
-                      Weekly Target
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={kpiFormWeeklyTarget}
-                      onChange={(e) => setKpiFormWeeklyTarget(Number(e.target.value))}
-                      className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
-                    />
-                  </div>
-                </div>
+                {kpiFormType === 'negative' ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Penalty Category
+                        </label>
+                        <select
+                          value={kpiFormNegCategory}
+                          onChange={(e) => setKpiFormNegCategory(e.target.value as NegativeKPICategory)}
+                          className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                        >
+                          {NEGATIVE_CATEGORY_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Calculation Type
+                        </label>
+                        <select
+                          value={kpiFormCalcType}
+                          onChange={(e) => setKpiFormCalcType(e.target.value as NegativeKPICalculationType)}
+                          className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                        >
+                          {NEGATIVE_CALC_TYPE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label} — {opt.desc}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
 
-                <div>
-                  <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
-                    Scoring Method
-                  </label>
-                  <select
-                    value={kpiFormScoringMethod}
-                    onChange={(e) => setKpiFormScoringMethod(e.target.value as KPIScoringMethod)}
-                    className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
-                  >
-                    {SCORING_METHOD_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label} — {opt.desc}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold text-rose-700 uppercase mb-1">
+                          {kpiFormCalcType === 'percentage' ? 'Penalty (%)' : 'Penalty Points'}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={kpiFormPenaltyPoints}
+                          onChange={(e) => setKpiFormPenaltyPoints(sanitizeNumber(e.target.value))}
+                          className="w-full bg-rose-50/40 border border-rose-200 rounded-xl px-3 py-2 text-xs font-black text-rose-800 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Max Penalty (0 = No Cap)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={kpiFormMaxPenalty}
+                          onChange={(e) => setKpiFormMaxPenalty(sanitizeNumber(e.target.value))}
+                          className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Unit
+                        </label>
+                        <input
+                          type="text"
+                          value={kpiFormUnit}
+                          onChange={(e) => setKpiFormUnit(e.target.value)}
+                          placeholder="e.g. orders, reviews"
+                          className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Weight (%)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          value={kpiFormWeight}
+                          onChange={(e) => setKpiFormWeight(Number(e.target.value))}
+                          className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Unit
+                        </label>
+                        <input
+                          type="text"
+                          value={kpiFormUnit}
+                          onChange={(e) => setKpiFormUnit(e.target.value)}
+                          placeholder="e.g. %, Leads, $"
+                          className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Monthly Target
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={kpiFormDefaultTarget}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            setKpiFormDefaultTarget(v);
+                            setKpiFormWeeklyTarget(Math.round((v / 4) * 100) / 100);
+                          }}
+                          className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                          Weekly Target
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={kpiFormWeeklyTarget}
+                          onChange={(e) => setKpiFormWeeklyTarget(Number(e.target.value))}
+                          className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold text-[#555555] uppercase mb-1">
+                        Scoring Method
+                      </label>
+                      <select
+                        value={kpiFormScoringMethod}
+                        onChange={(e) => setKpiFormScoringMethod(e.target.value as KPIScoringMethod)}
+                        className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010]"
+                      >
+                        {SCORING_METHOD_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label} — {opt.desc}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
+                )}
 
                 {/* Assign to Teams */}
                 <div>
@@ -2070,24 +2621,26 @@ export const KPISettings: React.FC = () => {
                   />
                 </div>
 
-                <div className="flex items-center gap-4 pt-1">
-                  <label className="inline-flex items-center gap-2 text-xs font-bold text-[#101010] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={kpiFormIsCurrency}
-                      onChange={(e) => setKpiFormIsCurrency(e.target.checked)}
-                    />
-                    Format as Currency
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-xs font-bold text-[#101010] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={kpiFormIsRating}
-                      onChange={(e) => setKpiFormIsRating(e.target.checked)}
-                    />
-                    Star Rating Metric (0–5)
-                  </label>
-                </div>
+                {kpiFormType === 'positive' && (
+                  <div className="flex items-center gap-4 pt-1">
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-[#101010] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={kpiFormIsCurrency}
+                        onChange={(e) => setKpiFormIsCurrency(e.target.checked)}
+                      />
+                      Format as Currency
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-[#101010] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={kpiFormIsRating}
+                        onChange={(e) => setKpiFormIsRating(e.target.checked)}
+                      />
+                      Star Rating Metric (0–5)
+                    </label>
+                  </div>
+                )}
               </div>
 
               <div className="flex-shrink-0 flex items-center justify-end gap-3 p-4 sm:p-5 border-t border-[#e2ebd9] bg-[#f8faf6]">

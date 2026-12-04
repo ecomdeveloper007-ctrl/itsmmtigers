@@ -17,19 +17,43 @@ import {
   CheckCircle,
   Clock,
   Target,
+  AlertTriangle,
+  ShieldAlert,
+  Calendar,
+  CalendarDays,
+  CalendarRange,
 } from 'lucide-react';
-import { PerformanceRecord, PerformancePeriod, KPIConfig, KPISnapshotEntry } from '../../types';
+import {
+  PerformanceRecord,
+  PerformancePeriod,
+  KPIConfig,
+  KPISnapshotEntry,
+  NegativeKPISnapshotEntry,
+  NegativeKPIScoreBreakdown,
+  PMPeriodType,
+} from '../../types';
 import {
   calculateAchievementPercentage,
   calculateKPIScore,
   sanitizeNumber,
   getKPIsForUser,
+  getNegativeKPIsForUser,
+  buildNegativeKpiSnapshot,
+  inferNegativeCategory,
   getEffectiveKPITarget,
   resolveUserTeam,
   resolveUserTeamId,
   resolveUserProfileCode,
 } from '../../services/calculationService';
 import { DataService } from '../../services/dataService';
+import {
+  MONTH_NAMES,
+  getMonthDateRange,
+  getMondayToSundayWeekRange,
+  getTodayISODate,
+  formatISODateShort,
+  normalizePMEntryType,
+} from '../../utils/monthUtils';
 
 const LEGACY_KEYS = [
   'projectClosed',
@@ -72,9 +96,16 @@ export const WeeklyDataEntryModal: React.FC = () => {
     savePerformanceRecord,
     selectedMonth,
     selectedYear,
+    selectedPeriodType,
+    selectedDate,
+    isEntryLocked,
   } = useApp();
 
   // Form State
+  const [entryType, setEntryType] = useState<PMPeriodType>('weekly');
+  const [entryDate, setEntryDate] = useState<string>(() => getTodayISODate());
+  const [entryMonth, setEntryMonth] = useState<string>(selectedMonth || MONTH_NAMES[new Date().getMonth()]);
+  const [entryYear, setEntryYear] = useState<number>(selectedYear || new Date().getFullYear());
   const [teamFilter, setTeamFilter] = useState<string>('all');
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');
@@ -88,6 +119,7 @@ export const WeeklyDataEntryModal: React.FC = () => {
   const [followupsCompleted, setFollowupsCompleted] = useState<string>('');
   const [repeatClients, setRepeatClients] = useState<string>('');
   const [metricValues, setMetricValues] = useState<Record<string, string>>({});
+  const [negativeValues, setNegativeValues] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState<string>('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -211,6 +243,26 @@ export const WeeklyDataEntryModal: React.FC = () => {
     setFollowupsCompleted(fol);
     setRepeatClients(rep);
     setMetricValues(nextMetrics);
+
+    const nextNeg: Record<string, string> = {};
+    if (rec.negativeMetrics) {
+      Object.entries(rec.negativeMetrics).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) {
+          nextNeg[k] = String(v);
+        }
+      });
+    }
+    if (rec.negativeKpiSnapshot) {
+      rec.negativeKpiSnapshot.forEach((snap) => {
+        if (snap.key && nextNeg[snap.key] === undefined && snap.count !== undefined) {
+          nextNeg[snap.key] = String(snap.count);
+        }
+        if (snap.kpiId && nextNeg[snap.kpiId] === undefined && snap.count !== undefined) {
+          nextNeg[snap.kpiId] = String(snap.count);
+        }
+      });
+    }
+    setNegativeValues(nextNeg);
     setNotes(rec.notes || '');
   }, []);
 
@@ -223,21 +275,48 @@ export const WeeklyDataEntryModal: React.FC = () => {
     setFollowupsCompleted('');
     setRepeatClients('');
     setMetricValues({});
+    setNegativeValues({});
     setNotes('');
   }, []);
 
-  // Check database/records for existing weekly performance entry
+  // Check database/records for existing Daily, Weekly, or Monthly performance entry
   const checkExistingRecord = useCallback(
-    async (userId: string, periodId: string) => {
-      if (!userId || !periodId) {
+    async (
+      userId: string,
+      mode: PMPeriodType,
+      params: { periodId?: string; entryDate?: string; month?: string; year?: number }
+    ) => {
+      if (!userId) {
         clearFormFields();
         return;
       }
 
-      const syncKey = `${userId}_${periodId}`;
+      const normMode = normalizePMEntryType(mode);
+      const cleanDate = String(params.entryDate || '').trim();
+      const targetPeriod =
+        normMode === 'weekly' && params.periodId
+          ? periods.find((p) => p.id === params.periodId)
+          : undefined;
+      const targetMonth = params.month || targetPeriod?.month || selectedMonth;
+      const targetYear = params.year || targetPeriod?.year || selectedYear;
+
+      if (normMode === 'weekly' && !params.periodId) {
+        clearFormFields();
+        return;
+      }
+      if (normMode === 'daily' && !cleanDate) {
+        clearFormFields();
+        return;
+      }
+
+      const syncKey =
+        normMode === 'daily'
+          ? `${userId}_daily_${cleanDate}`
+          : normMode === 'monthly'
+          ? `${userId}_monthly_${targetMonth}_${targetYear}`
+          : `${userId}_weekly_${params.periodId}`;
       lastSyncKey.current = syncKey;
 
-      const targetPeriod = periods.find((p) => p.id === periodId);
       const targetUserObj =
         allUsers.find((u) => u.uid === userId || u.userId === userId) ||
         (currentUser?.uid === userId ? currentUser : null);
@@ -245,8 +324,10 @@ export const WeeklyDataEntryModal: React.FC = () => {
         .filter(Boolean)
         .map((id) => String(id).toLowerCase());
 
-      // 1. Fast local records check
+      // 1. Fast local records check (strictly isolated by entryType)
       const localMatch = records.find((r) => {
+        if (normalizePMEntryType(r.entryType) !== normMode) return false;
+
         const rUid = String(r.userId || '').trim().toLowerCase();
         const rName = String(r.userName || '').trim().toLowerCase();
         const userMatches =
@@ -254,8 +335,18 @@ export const WeeklyDataEntryModal: React.FC = () => {
           (Boolean(targetUserObj?.name && rName) && rName === targetUserObj!.name.toLowerCase());
         if (!userMatches) return false;
 
+        if (normMode === 'daily') {
+          return String(r.entryDate || r.startDate || '').trim() === cleanDate;
+        }
+        if (normMode === 'monthly') {
+          return (
+            Boolean(r.month && targetMonth && r.month.toLowerCase() === targetMonth.toLowerCase()) &&
+            Number(r.year) === Number(targetYear)
+          );
+        }
+
         const rPeriodId = String(r.periodId || '').trim().toLowerCase();
-        const periodIdMatches = rPeriodId === periodId.toLowerCase();
+        const periodIdMatches = Boolean(params.periodId && rPeriodId === params.periodId.toLowerCase());
         const periodContextMatches = Boolean(
           targetPeriod &&
             r.month &&
@@ -277,12 +368,23 @@ export const WeeklyDataEntryModal: React.FC = () => {
       // 2. Direct backend database query
       setIsCheckingRecord(true);
       try {
+        const lookupPeriodId =
+          normMode === 'daily'
+            ? `daily_${cleanDate}`
+            : normMode === 'monthly'
+            ? `monthly_${targetYear}_${String(targetMonth).toLowerCase()}`
+            : params.periodId || '';
+
         const dbMatch = await DataService.findExistingRecord(
           candidateUserIds,
-          periodId,
-          targetPeriod
-            ? { month: targetPeriod.month, year: targetPeriod.year, weekName: targetPeriod.weekName }
-            : undefined,
+          lookupPeriodId,
+          {
+            entryType: normMode,
+            entryDate: normMode === 'daily' ? cleanDate : undefined,
+            month: targetMonth,
+            year: targetYear,
+            weekName: targetPeriod?.weekName,
+          },
           targetUserObj?.name,
           targetUserObj?.profileCode
         );
@@ -305,13 +407,33 @@ export const WeeklyDataEntryModal: React.FC = () => {
         }
       }
     },
-    [periods, allUsers, currentUser, records, populateFromRecord, clearFormFields]
+    [periods, allUsers, currentUser, records, selectedMonth, selectedYear, populateFromRecord, clearFormFields]
   );
 
-  // Only unlocked weeks are available for selection
-  const unlockedPeriods = useMemo(() => {
-    return periods.filter((p) => p.status !== 'locked');
+  // Weekly periods (only unlocked weekly periods are selectable in Weekly mode)
+  const weeklyPeriods = useMemo(() => {
+    return periods.filter((p) => normalizePMEntryType(p.periodType) === 'weekly');
   }, [periods]);
+
+  const unlockedPeriods = useMemo(() => {
+    return weeklyPeriods.filter((p) => p.status !== 'locked');
+  }, [weeklyPeriods]);
+
+  // Derived calendar windows for Daily & Monthly modes
+  const dailyWeekInfo = useMemo(() => getMondayToSundayWeekRange(entryDate || getTodayISODate()), [entryDate]);
+  const monthlyRangeInfo = useMemo(
+    () => getMonthDateRange(entryMonth || selectedMonth, entryYear || selectedYear),
+    [entryMonth, entryYear, selectedMonth, selectedYear]
+  );
+
+  const yearOptions = useMemo(() => {
+    const nowYear = new Date().getFullYear();
+    const set = new Set<number>([nowYear - 1, nowYear, nowYear + 1, selectedYear, entryYear]);
+    periods.forEach((p) => {
+      if (p.year) set.add(Number(p.year));
+    });
+    return Array.from(set).sort((a, b) => b - a);
+  }, [periods, selectedYear, entryYear]);
 
   // Sort unlocked periods to find the latest available unlocked week
   const getLatestUnlockedPeriod = useCallback((periodList: PerformancePeriod[]): PerformancePeriod | null => {
@@ -351,16 +473,37 @@ export const WeeklyDataEntryModal: React.FC = () => {
       setValidationError(null);
       setTeamFilter('all');
 
-      const availableUnlocked = periods.filter((p) => p.status !== 'locked');
-
-      if (availableUnlocked.length === 0) {
-        setSelectedPeriodId('');
-        clearFormFields();
-        return;
-      }
+      const availableUnlocked = periods.filter(
+        (p) => normalizePMEntryType(p.periodType) === 'weekly' && p.status !== 'locked'
+      );
 
       if (editingRecord) {
-        const isEditingRecordPeriodUnlocked = availableUnlocked.some(
+        const recMode = normalizePMEntryType(editingRecord.entryType);
+        setEntryType(recMode);
+        setSelectedUserId(editingRecord.userId);
+
+        if (recMode === 'daily') {
+          const recDate = editingRecord.entryDate || editingRecord.startDate || getTodayISODate();
+          setEntryDate(recDate);
+          setEntryMonth(editingRecord.month || selectedMonth);
+          setEntryYear(editingRecord.year || selectedYear);
+          populateFromRecord(editingRecord);
+          lastSyncKey.current = `${editingRecord.userId}_daily_${recDate}`;
+          return;
+        }
+
+        if (recMode === 'monthly') {
+          const mName = editingRecord.month || selectedMonth;
+          const mYear = editingRecord.year || selectedYear;
+          setEntryMonth(mName);
+          setEntryYear(mYear);
+          populateFromRecord(editingRecord);
+          lastSyncKey.current = `${editingRecord.userId}_monthly_${mName}_${mYear}`;
+          return;
+        }
+
+        // Weekly editing record
+        const matchingUnlocked = availableUnlocked.find(
           (p) =>
             p.id.toLowerCase() === (editingRecord.periodId || '').toLowerCase() ||
             (p.month?.toLowerCase() === editingRecord.month?.toLowerCase() &&
@@ -368,28 +511,18 @@ export const WeeklyDataEntryModal: React.FC = () => {
               p.weekName?.toLowerCase() === editingRecord.weekName?.toLowerCase())
         );
 
-        if (isEditingRecordPeriodUnlocked) {
-          const matchingUnlocked = availableUnlocked.find(
-            (p) =>
-              p.id.toLowerCase() === (editingRecord.periodId || '').toLowerCase() ||
-              (p.month?.toLowerCase() === editingRecord.month?.toLowerCase() &&
-                Number(p.year) === Number(editingRecord.year) &&
-                p.weekName?.toLowerCase() === editingRecord.weekName?.toLowerCase())
-          );
-          const validPeriodId = matchingUnlocked?.id || editingRecord.periodId;
-          setSelectedUserId(editingRecord.userId);
-          setSelectedPeriodId(validPeriodId);
+        if (matchingUnlocked) {
+          setSelectedPeriodId(matchingUnlocked.id);
           populateFromRecord(editingRecord);
-          lastSyncKey.current = `${editingRecord.userId}_${validPeriodId}`;
+          lastSyncKey.current = `${editingRecord.userId}_weekly_${matchingUnlocked.id}`;
           return;
         } else {
           const latestPeriod = getLatestUnlockedPeriod(availableUnlocked);
           const initialPeriodId = latestPeriod?.id || '';
           const initialUserId = editingRecord.userId || currentUser?.uid || '';
-          setSelectedUserId(initialUserId);
           setSelectedPeriodId(initialPeriodId);
           if (initialUserId && initialPeriodId) {
-            checkExistingRecord(initialUserId, initialPeriodId);
+            checkExistingRecord(initialUserId, 'weekly', { periodId: initialPeriodId });
           } else {
             clearFormFields();
           }
@@ -397,9 +530,22 @@ export const WeeklyDataEntryModal: React.FC = () => {
         }
       }
 
+      // Creating new entry
+      const initialMode: PMPeriodType = normalizePMEntryType(selectedPeriodType);
+      const initialDate =
+        selectedDate && selectedDate !== 'all' ? selectedDate : getTodayISODate();
+      const initialMonth = selectedMonth || MONTH_NAMES[new Date().getMonth()];
+      const initialYear = selectedYear || new Date().getFullYear();
+
+      setEntryType(initialMode);
+      setEntryDate(initialDate);
+      setEntryMonth(initialMonth);
+      setEntryYear(initialYear);
+
       const defaultUser =
         eligibleUsers.find((u) => u.uid === currentUser?.uid) || eligibleUsers[0] || currentUser;
       const initialUserId = defaultUser?.uid || '';
+      setSelectedUserId(initialUserId);
 
       let selectedTargetPeriod: PerformancePeriod | undefined;
       if (targetPeriodIdForEntry) {
@@ -407,23 +553,27 @@ export const WeeklyDataEntryModal: React.FC = () => {
           (p) => p.id.toLowerCase() === targetPeriodIdForEntry.toLowerCase()
         );
       }
-
       if (!selectedTargetPeriod) {
         const monthUnlocked = availableUnlocked.filter(
-          (p) => p.month.toLowerCase() === selectedMonth.toLowerCase() && Number(p.year) === Number(selectedYear)
+          (p) => p.month.toLowerCase() === initialMonth.toLowerCase() && Number(p.year) === Number(initialYear)
         );
         selectedTargetPeriod =
           getLatestUnlockedPeriod(monthUnlocked.length > 0 ? monthUnlocked : availableUnlocked) ||
           availableUnlocked[0];
       }
-
       const initialPeriodId = selectedTargetPeriod?.id || '';
-
-      setSelectedUserId(initialUserId);
       setSelectedPeriodId(initialPeriodId);
 
-      if (initialUserId && initialPeriodId) {
-        checkExistingRecord(initialUserId, initialPeriodId);
+      if (initialUserId) {
+        if (initialMode === 'daily') {
+          checkExistingRecord(initialUserId, 'daily', { entryDate: initialDate });
+        } else if (initialMode === 'monthly') {
+          checkExistingRecord(initialUserId, 'monthly', { month: initialMonth, year: initialYear });
+        } else if (initialPeriodId) {
+          checkExistingRecord(initialUserId, 'weekly', { periodId: initialPeriodId });
+        } else {
+          clearFormFields();
+        }
       } else {
         clearFormFields();
       }
@@ -440,16 +590,20 @@ export const WeeklyDataEntryModal: React.FC = () => {
     periods,
     selectedMonth,
     selectedYear,
+    selectedPeriodType,
+    selectedDate,
     populateFromRecord,
     clearFormFields,
     checkExistingRecord,
     getLatestUnlockedPeriod,
   ]);
 
-  // Guard to ensure selectedPeriodId is always one of the unlocked periods
+  // Guard to ensure selectedPeriodId stays on an unlocked weekly period when in Weekly mode
   useEffect(() => {
-    if (!isDataEntryModalOpen || periods.length === 0) return;
-    const availableUnlocked = periods.filter((p) => p.status !== 'locked');
+    if (!isDataEntryModalOpen || entryType !== 'weekly') return;
+    const availableUnlocked = periods.filter(
+      (p) => normalizePMEntryType(p.periodType) === 'weekly' && p.status !== 'locked'
+    );
     if (availableUnlocked.length === 0) {
       if (selectedPeriodId !== '') {
         setSelectedPeriodId('');
@@ -470,13 +624,14 @@ export const WeeklyDataEntryModal: React.FC = () => {
         setSelectedPeriodId(fallbackPeriod.id);
         const uId = selectedUserId || currentUser?.uid || '';
         if (uId && fallbackPeriod.id) {
-          checkExistingRecord(uId, fallbackPeriod.id);
+          checkExistingRecord(uId, 'weekly', { periodId: fallbackPeriod.id });
         }
       }
     }
   }, [
     periods,
     isDataEntryModalOpen,
+    entryType,
     selectedPeriodId,
     selectedMonth,
     selectedYear,
@@ -487,12 +642,33 @@ export const WeeklyDataEntryModal: React.FC = () => {
     clearFormFields,
   ]);
 
+  const triggerRecordLookup = useCallback(
+    (uId: string, mode: PMPeriodType, pId = selectedPeriodId, dStr = entryDate, mStr = entryMonth, yNum = entryYear) => {
+      if (!uId) return;
+      if (mode === 'daily') {
+        checkExistingRecord(uId, 'daily', { entryDate: dStr });
+      } else if (mode === 'monthly') {
+        checkExistingRecord(uId, 'monthly', { month: mStr, year: yNum });
+      } else if (pId) {
+        checkExistingRecord(uId, 'weekly', { periodId: pId });
+      } else {
+        clearFormFields();
+      }
+    },
+    [selectedPeriodId, entryDate, entryMonth, entryYear, checkExistingRecord, clearFormFields]
+  );
+
+  const handleEntryTypeChange = (nextMode: PMPeriodType) => {
+    if (editingRecord) return; // Lock entryType when editing a specific existing record
+    setEntryType(nextMode);
+    setValidationError(null);
+    triggerRecordLookup(selectedUserId, nextMode, selectedPeriodId, entryDate, entryMonth, entryYear);
+  };
+
   const handleUserChange = (newUserId: string) => {
     setSelectedUserId(newUserId);
     setValidationError(null);
-    if (newUserId && selectedPeriodId) {
-      checkExistingRecord(newUserId, selectedPeriodId);
-    }
+    triggerRecordLookup(newUserId, entryType);
   };
 
   const handleTeamFilterChange = (newTeamId: string) => {
@@ -507,9 +683,7 @@ export const WeeklyDataEntryModal: React.FC = () => {
       if (!stillMatches) {
         const nextUid = matching[0].uid;
         setSelectedUserId(nextUid);
-        if (selectedPeriodId) {
-          checkExistingRecord(nextUid, selectedPeriodId);
-        }
+        triggerRecordLookup(nextUid, entryType);
       }
     }
   };
@@ -518,12 +692,60 @@ export const WeeklyDataEntryModal: React.FC = () => {
     setSelectedPeriodId(newPeriodId);
     setValidationError(null);
     if (selectedUserId && newPeriodId) {
-      checkExistingRecord(selectedUserId, newPeriodId);
+      checkExistingRecord(selectedUserId, 'weekly', { periodId: newPeriodId });
     }
   };
 
-  const currentPeriod = periods.find((p) => p.id === selectedPeriodId);
-  const isLocked = !currentPeriod || currentPeriod.status === 'locked';
+  const handleDailyDateChange = (newDate: string) => {
+    setEntryDate(newDate);
+    setValidationError(null);
+    if (selectedUserId && newDate) {
+      checkExistingRecord(selectedUserId, 'daily', { entryDate: newDate });
+    }
+  };
+
+  const handleMonthlySelectionChange = (newMonth: string, newYear: number) => {
+    setEntryMonth(newMonth);
+    setEntryYear(newYear);
+    setValidationError(null);
+    if (selectedUserId) {
+      checkExistingRecord(selectedUserId, 'monthly', { month: newMonth, year: newYear });
+    }
+  };
+
+  const currentPeriod = weeklyPeriods.find((p) => p.id === selectedPeriodId);
+
+  const isPeriodContextLocked = useMemo(() => {
+    if (entryType === 'daily') {
+      if (!entryDate) return false;
+      return isEntryLocked({
+        entryType: 'daily',
+        periodId: `daily_${entryDate}`,
+        month: dailyWeekInfo.month,
+        year: dailyWeekInfo.year,
+        entryDate,
+      });
+    }
+    if (entryType === 'monthly') {
+      return isEntryLocked({
+        entryType: 'monthly',
+        periodId: `monthly_${entryYear}_${entryMonth.toLowerCase()}`,
+        month: entryMonth,
+        year: entryYear,
+      });
+    }
+    return !currentPeriod || currentPeriod.status === 'locked';
+  }, [entryType, entryDate, dailyWeekInfo, entryMonth, entryYear, currentPeriod, isEntryLocked]);
+
+  const isRecordApprovalLocked = useMemo(() => {
+    if (!activeExistingRecord) return false;
+    if (!activeExistingRecord.isLocked && activeExistingRecord.approvalStatus !== 'approved') {
+      return false;
+    }
+    return !isSuperAdmin && !hasPermission('pm.week_lock', 'manage') && !hasPermission('pm.submissions', 'approve');
+  }, [activeExistingRecord, isSuperAdmin, hasPermission]);
+
+  const isLocked = isPeriodContextLocked || isRecordApprovalLocked;
 
   // Target User (scoped by permissions)
   const targetUser = useMemo(() => {
@@ -566,7 +788,7 @@ export const WeeklyDataEntryModal: React.FC = () => {
     [targetUser, targetTeamCode, targetTeamId, teams, profiles]
   );
 
-  // Dynamically load active KPIs configured for targetUser's Team & Profile
+  // Dynamically load active positive & negative KPIs configured for targetUser's Team & Profile
   const applicableKPIs = useMemo(() => {
     if (!targetUser) return [];
     return getKPIsForUser(
@@ -580,6 +802,37 @@ export const WeeklyDataEntryModal: React.FC = () => {
       teams
     );
   }, [kpis, targetUser, targetTeamCode, targetTeamId, targetProfile, teams]);
+
+  const applicableNegativeKPIs = useMemo(() => {
+    if (!targetUser) return [];
+    return getNegativeKPIsForUser(
+      kpis,
+      {
+        team: targetTeamCode,
+        teamId: targetTeamId,
+        department: targetUser.department,
+        profileCode: targetProfile,
+      },
+      teams
+    );
+  }, [kpis, targetUser, targetTeamCode, targetTeamId, targetProfile, teams]);
+
+  const getNegInputValue = useCallback(
+    (kpi: KPIConfig): string => {
+      if (negativeValues[kpi.key] !== undefined) return negativeValues[kpi.key];
+      if (negativeValues[kpi.id] !== undefined) return negativeValues[kpi.id];
+      return '';
+    },
+    [negativeValues]
+  );
+
+  const handleNegativeMetricChange = useCallback((kpi: KPIConfig, val: string) => {
+    setNegativeValues((prev) => ({
+      ...prev,
+      [kpi.key]: val,
+      [kpi.id]: val,
+    }));
+  }, []);
 
   // Helper to read raw string value for a KPI
   const getMetricInputValue = useCallback(
@@ -614,24 +867,39 @@ export const WeeklyDataEntryModal: React.FC = () => {
     ]
   );
 
-  // Live Score Calculation over applicableKPIs with team/profile targets & scoring methods
+  // Live Score Calculation over applicableKPIs + Negative KPI penalty deduction
   const liveCalculations = useMemo(() => {
-    let totalScore = 0;
+    let positiveScore = 0;
     const details: Record<string, { ach: number; score: number; target: number; weight: number }> = {};
+
+    const activeMonthForTarget =
+      entryType === 'daily'
+        ? dailyWeekInfo.month
+        : entryType === 'monthly'
+        ? entryMonth
+        : currentPeriod?.month || selectedMonth;
+    const activeYearForTarget =
+      entryType === 'daily'
+        ? dailyWeekInfo.year
+        : entryType === 'monthly'
+        ? entryYear
+        : currentPeriod?.year || selectedYear;
 
     applicableKPIs.forEach((kpi) => {
       const isRatingMetric = Boolean(kpi.isRating || kpi.scoringMethod === 'rating_scale');
       const rawStr = getMetricInputValue(kpi);
       const val = sanitizeNumber(rawStr, isRatingMetric && (kpi.max || 5) <= 5);
       const effectiveTarget = getEffectiveKPITarget(kpi, {
-        month: currentPeriod?.month || selectedMonth,
-        year: currentPeriod?.year || selectedYear,
-        periodId: selectedPeriodId || undefined,
-        weekName: currentPeriod?.weekName,
+        month: activeMonthForTarget,
+        year: activeYearForTarget,
+        periodId: entryType === 'weekly' ? selectedPeriodId || undefined : 'all',
+        periodType: entryType,
+        entryDate: entryType === 'daily' ? entryDate : undefined,
+        weekName: entryType === 'weekly' ? currentPeriod?.weekName : undefined,
         team: targetTeamCode,
         teamId: targetTeamId,
         profileCode: targetProfile,
-        isWeekly: true,
+        isWeekly: entryType === 'weekly',
       });
 
       const { capped } = calculateAchievementPercentage(
@@ -642,7 +910,7 @@ export const WeeklyDataEntryModal: React.FC = () => {
         kpi.max
       );
       const score = calculateKPIScore(capped, kpi.weight);
-      totalScore += score;
+      positiveScore += score;
       details[kpi.id] = {
         ach: capped,
         score,
@@ -651,14 +919,44 @@ export const WeeklyDataEntryModal: React.FC = () => {
       };
     });
 
+    const cleanPosScore = Math.round(positiveScore * 100) / 100;
+    const negMetrics: Record<string, number> = {};
+    applicableNegativeKPIs.forEach((nkpi) => {
+      negMetrics[nkpi.key] = sanitizeNumber(getNegInputValue(nkpi));
+    });
+
+    const negComputed = buildNegativeKpiSnapshot(negMetrics, applicableNegativeKPIs, cleanPosScore);
+    const finalScore = Math.max(
+      0,
+      Math.min(cleanPosScore, Math.round((cleanPosScore - negComputed.totalPenalty) * 100) / 100)
+    );
+    const dec = settings.scoreDecimalPlaces ?? 2;
+
     return {
-      totalScore,
-      totalScoreDisplay: totalScore.toFixed(settings.scoreDecimalPlaces || 2),
+      positiveScore: cleanPosScore,
+      positiveScoreDisplay: cleanPosScore.toFixed(dec),
+      cancellationPenalty: negComputed.cancellationPenalty,
+      reviewPenalty: negComputed.reviewPenalty,
+      otherPenalty: negComputed.otherPenalty,
+      totalPenalty: negComputed.totalPenalty,
+      negativeSnapshot: negComputed.snapshot as NegativeKPISnapshotEntry[],
+      negativeBreakdown: negComputed.breakdown as NegativeKPIScoreBreakdown[],
+      negativeMetrics: negMetrics,
+      finalScore,
+      totalScore: finalScore,
+      totalScoreDisplay: finalScore.toFixed(dec),
       details,
     };
   }, [
     applicableKPIs,
+    applicableNegativeKPIs,
     getMetricInputValue,
+    getNegInputValue,
+    entryType,
+    entryDate,
+    entryMonth,
+    entryYear,
+    dailyWeekInfo,
     currentPeriod,
     selectedMonth,
     selectedYear,
@@ -698,14 +996,20 @@ export const WeeklyDataEntryModal: React.FC = () => {
     e.preventDefault();
     setValidationError(null);
 
-    if (unlockedPeriods.length === 0) {
-      setValidationError('No unlocked weeks are currently available for performance submission.');
+    if (entryType === 'daily' && !entryDate) {
+      setValidationError('Please select a valid performance date.');
       return;
     }
 
-    if (!selectedPeriodId) {
-      setValidationError('Please select an unlocked performance period/week.');
-      return;
+    if (entryType === 'weekly') {
+      if (unlockedPeriods.length === 0) {
+        setValidationError('No unlocked weeks are currently available for performance submission.');
+        return;
+      }
+      if (!selectedPeriodId || !currentPeriod) {
+        setValidationError('Please select an unlocked performance period/week.');
+        return;
+      }
     }
 
     if (!targetUser) {
@@ -714,7 +1018,15 @@ export const WeeklyDataEntryModal: React.FC = () => {
     }
 
     if (isLocked) {
-      setValidationError('This week is locked and performance submission is no longer allowed.');
+      setValidationError(
+        isRecordApprovalLocked
+          ? 'This performance submission is approved or locked and can no longer be edited.'
+          : entryType === 'daily'
+          ? 'This date or its parent period is locked and performance submission is not allowed.'
+          : entryType === 'monthly'
+          ? 'This month is locked and performance submission is not allowed.'
+          : 'This week is locked and performance submission is no longer allowed.'
+      );
       return;
     }
 
@@ -775,6 +1087,48 @@ export const WeeklyDataEntryModal: React.FC = () => {
       return sanitizeNumber(metricValues[key], isRating);
     };
 
+    const resolvedPeriodId =
+      entryType === 'daily'
+        ? `daily_${entryDate}`
+        : entryType === 'monthly'
+        ? `monthly_${entryYear}_${entryMonth.toLowerCase()}`
+        : selectedPeriodId;
+
+    const resolvedMonth =
+      entryType === 'daily'
+        ? dailyWeekInfo.month
+        : entryType === 'monthly'
+        ? entryMonth
+        : currentPeriod?.month || selectedMonth;
+
+    const resolvedYear =
+      entryType === 'daily'
+        ? dailyWeekInfo.year
+        : entryType === 'monthly'
+        ? entryYear
+        : currentPeriod?.year || selectedYear;
+
+    const resolvedWeekName =
+      entryType === 'daily'
+        ? `Daily (${formatISODateShort(entryDate)})`
+        : entryType === 'monthly'
+        ? 'Full Month'
+        : currentPeriod?.weekName || 'Week 1';
+
+    const resolvedStartDate =
+      entryType === 'daily'
+        ? entryDate
+        : entryType === 'monthly'
+        ? monthlyRangeInfo.startDate
+        : currentPeriod?.startDate;
+
+    const resolvedEndDate =
+      entryType === 'daily'
+        ? entryDate
+        : entryType === 'monthly'
+        ? monthlyRangeInfo.endDate
+        : currentPeriod?.endDate;
+
     const targetRecordId = activeExistingRecord?.id || editingRecord?.id;
     const record: PerformanceRecord = {
       id: targetRecordId || `rec_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
@@ -785,10 +1139,14 @@ export const WeeklyDataEntryModal: React.FC = () => {
       department: targetUser.department || resolvedTeam?.name || targetTeamCode,
       profileCode:
         targetProfile || activeExistingRecord?.profileCode || editingRecord?.profileCode || '',
-      periodId: selectedPeriodId,
-      month: currentPeriod?.month || selectedMonth,
-      year: currentPeriod?.year || selectedYear,
-      weekName: currentPeriod?.weekName || 'Week 1',
+      entryType,
+      ...(entryType === 'daily' ? { entryDate } : {}),
+      ...(resolvedStartDate ? { startDate: resolvedStartDate } : {}),
+      ...(resolvedEndDate ? { endDate: resolvedEndDate } : {}),
+      periodId: resolvedPeriodId,
+      month: resolvedMonth,
+      year: resolvedYear,
+      weekName: resolvedWeekName,
       projectClosed: getLegacyNumber('projectClosed'),
       revenueGenerated: getLegacyNumber('revenueGenerated'),
       upsells: getLegacyNumber('upsells'),
@@ -797,6 +1155,14 @@ export const WeeklyDataEntryModal: React.FC = () => {
       repeatClients: getLegacyNumber('repeatClients'),
       metrics: metricsPayload,
       kpiSnapshot: snapshot,
+      negativeMetrics: liveCalculations.negativeMetrics,
+      negativeKpiSnapshot: liveCalculations.negativeSnapshot,
+      positiveScore: liveCalculations.positiveScore,
+      cancellationPenalty: liveCalculations.cancellationPenalty,
+      reviewPenalty: liveCalculations.reviewPenalty,
+      otherPenalty: liveCalculations.otherPenalty,
+      totalPenalty: liveCalculations.totalPenalty,
+      finalScore: liveCalculations.finalScore,
       notes: notes.trim(),
       submittedBy: currentUser?.userId || currentUser?.email || 'member',
       createdAt: activeExistingRecord?.createdAt || editingRecord?.createdAt || new Date().toISOString(),
@@ -834,7 +1200,9 @@ export const WeeklyDataEntryModal: React.FC = () => {
             </div>
             <div>
               <h2 className="text-lg font-bold text-white">
-                {activeExistingRecord ? 'Edit Weekly Performance' : 'Log Weekly Performance'}
+                {activeExistingRecord
+                  ? `Edit ${entryType === 'daily' ? 'Daily' : entryType === 'monthly' ? 'Monthly' : 'Weekly'} Performance`
+                  : `Log ${entryType === 'daily' ? 'Daily' : entryType === 'monthly' ? 'Monthly' : 'Weekly'} Performance`}
               </h2>
               <p className="text-xs text-slate-300 mt-0.5">
                 {resolvedTeam?.name || targetTeamCode} · {targetProfile} Profile KPIs (Empty values default to 0)
@@ -861,17 +1229,65 @@ export const WeeklyDataEntryModal: React.FC = () => {
               </div>
             )}
 
-            {unlockedPeriods.length === 0 ? (
+            {/* Period Type Selector (Daily / Weekly / Monthly) */}
+            <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                  Performance Period Type
+                </span>
+                {editingRecord && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-800 text-slate-400">
+                    Period Type Locked on Edit
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { id: 'daily', label: 'Daily', sub: 'Specific Date', icon: Calendar },
+                  { id: 'weekly', label: 'Weekly', sub: 'Mon – Sun', icon: CalendarDays },
+                  { id: 'monthly', label: 'Monthly', sub: 'Full Month', icon: CalendarRange },
+                ] as const).map((opt) => {
+                  const Icon = opt.icon;
+                  const active = entryType === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={Boolean(editingRecord)}
+                      onClick={() => handleEntryTypeChange(opt.id)}
+                      className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-left transition-all ${
+                        active
+                          ? 'bg-orange-500/20 border-orange-500 text-white shadow-sm'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                      } ${editingRecord ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}`}
+                    >
+                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-orange-400' : 'text-slate-500'}`} />
+                      <div className="min-w-0">
+                        <span className="block text-xs font-black leading-tight">{opt.label}</span>
+                        <span className="block text-[10px] text-slate-400 leading-tight truncate">{opt.sub}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {isLocked && (
               <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-semibold">
                 <Lock className="w-4 h-4 shrink-0 text-amber-300" />
-                <span>No unlocked weeks are currently available for performance submission.</span>
+                <span>
+                  {isRecordApprovalLocked
+                    ? 'This submission is approved or locked and can no longer be edited.'
+                    : entryType === 'daily'
+                    ? 'This date or its parent period is locked and daily performance submission is disabled.'
+                    : entryType === 'monthly'
+                    ? 'This month is locked and monthly performance submission is disabled.'
+                    : unlockedPeriods.length === 0
+                    ? 'No unlocked weeks are currently available for weekly submission (switch to Daily or Monthly if open).'
+                    : 'This week is locked and performance submission is no longer allowed.'}
+                </span>
               </div>
-            ) : isLocked ? (
-              <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-semibold">
-                <Lock className="w-4 h-4 shrink-0 text-amber-300" />
-                <span>This week is locked and performance submission is no longer allowed.</span>
-              </div>
-            ) : null}
+            )}
 
             {/* Optional Team Filter when authorized to submit for multiple teams */}
             {canSelectOtherUsers && activeTeams.length > 1 && (
@@ -923,7 +1339,7 @@ export const WeeklyDataEntryModal: React.FC = () => {
                     value={selectedUserId}
                     onChange={(e) => handleUserChange(e.target.value)}
                     aria-label="Select Team Member"
-                    disabled={unlockedPeriods.length === 0}
+                    disabled={entryType === 'weekly' && unlockedPeriods.length === 0}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white focus:outline-none focus:ring-1 focus:ring-orange-500 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {filteredSelectableUsers.map((user) => {
@@ -946,45 +1362,100 @@ export const WeeklyDataEntryModal: React.FC = () => {
                 )}
               </div>
 
-              {/* Performance Period / Week Selection */}
-              <div>
-                <label className="block text-xs font-bold text-slate-200 uppercase tracking-wider mb-1.5">
-                  Performance Period / Week
-                </label>
-                {unlockedPeriods.length === 0 ? (
-                  <div className="w-full bg-slate-950 border border-amber-500/40 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-amber-300 flex items-center gap-2">
-                    <Lock className="w-4 h-4 shrink-0 text-amber-400" />
-                    <span>No unlocked weeks are currently available for performance submission.</span>
-                  </div>
-                ) : (
-                  <select
-                    value={selectedPeriodId || ''}
-                    onChange={(e) => handlePeriodChange(e.target.value)}
-                    aria-label="Select Performance Period"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white focus:outline-none focus:ring-1 focus:ring-orange-500 cursor-pointer"
-                  >
-                    {unlockedPeriods.map((p) => {
-                      const hasData = records.some((r) => {
-                        const rUid = String(r.userId || '').trim().toLowerCase();
-                        const userMatches =
-                          (targetUser?.uid && rUid === targetUser.uid.toLowerCase()) ||
-                          (targetUser?.userId && rUid === targetUser.userId.toLowerCase());
-                        const periodMatches =
-                          String(r.periodId || '').toLowerCase() === p.id.toLowerCase() ||
-                          (r.month?.toLowerCase() === p.month.toLowerCase() &&
-                            Number(r.year) === Number(p.year) &&
-                            r.weekName?.toLowerCase() === p.weekName.toLowerCase());
-                        return userMatches && periodMatches;
-                      });
-                      return (
-                        <option key={p.id} value={p.id}>
-                          {formatPeriodLabel(p, hasData)}
+              {/* Dynamic Period Selector */}
+              {entryType === 'daily' ? (
+                <div>
+                  <label className="block text-xs font-bold text-slate-200 uppercase tracking-wider mb-1.5">
+                    Performance Date
+                  </label>
+                  <input
+                    type="date"
+                    value={entryDate}
+                    onChange={(e) => handleDailyDateChange(e.target.value)}
+                    aria-label="Select Performance Date"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white focus:outline-none focus:ring-1 focus:ring-orange-500"
+                  />
+                  <p className="text-[10px] text-slate-400 mt-1.5 flex items-center justify-between">
+                    <span>Selected: <strong className="text-slate-200">{formatISODateShort(entryDate)}</strong></span>
+                    <span>Week: {dailyWeekInfo.dateRangeLabel}</span>
+                  </p>
+                </div>
+              ) : entryType === 'monthly' ? (
+                <div>
+                  <label className="block text-xs font-bold text-slate-200 uppercase tracking-wider mb-1.5">
+                    Performance Month &amp; Year
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={entryMonth}
+                      onChange={(e) => handleMonthlySelectionChange(e.target.value, entryYear)}
+                      aria-label="Select Performance Month"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-white focus:outline-none focus:ring-1 focus:ring-orange-500 cursor-pointer"
+                    >
+                      {MONTH_NAMES.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
                         </option>
-                      );
-                    })}
-                  </select>
-                )}
-              </div>
+                      ))}
+                    </select>
+                    <select
+                      value={entryYear}
+                      onChange={(e) => handleMonthlySelectionChange(entryMonth, Number(e.target.value))}
+                      aria-label="Select Performance Year"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-white focus:outline-none focus:ring-1 focus:ring-orange-500 cursor-pointer"
+                    >
+                      {yearOptions.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-[10px] text-slate-400 mt-1.5">
+                    Range: <strong className="text-slate-200">{monthlyRangeInfo.label}</strong> ({monthlyRangeInfo.daysInMonth} days)
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-bold text-slate-200 uppercase tracking-wider mb-1.5">
+                    Performance Period / Week (Mon–Sun)
+                  </label>
+                  {unlockedPeriods.length === 0 ? (
+                    <div className="w-full bg-slate-950 border border-amber-500/40 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-amber-300 flex items-center gap-2">
+                      <Lock className="w-4 h-4 shrink-0 text-amber-400" />
+                      <span>No unlocked weeks currently available.</span>
+                    </div>
+                  ) : (
+                    <select
+                      value={selectedPeriodId || ''}
+                      onChange={(e) => handlePeriodChange(e.target.value)}
+                      aria-label="Select Performance Period"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white focus:outline-none focus:ring-1 focus:ring-orange-500 cursor-pointer"
+                    >
+                      {unlockedPeriods.map((p) => {
+                        const hasData = records.some((r) => {
+                          if (normalizePMEntryType(r.entryType) !== 'weekly') return false;
+                          const rUid = String(r.userId || '').trim().toLowerCase();
+                          const userMatches =
+                            (targetUser?.uid && rUid === targetUser.uid.toLowerCase()) ||
+                            (targetUser?.userId && rUid === targetUser.userId.toLowerCase());
+                          const periodMatches =
+                            String(r.periodId || '').toLowerCase() === p.id.toLowerCase() ||
+                            (r.month?.toLowerCase() === p.month.toLowerCase() &&
+                              Number(r.year) === Number(p.year) &&
+                              r.weekName?.toLowerCase() === p.weekName.toLowerCase());
+                          return userMatches && periodMatches;
+                        });
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {formatPeriodLabel(p, hasData)}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Active Employee Team/Profile & KPI Scope Summary */}
@@ -998,7 +1469,7 @@ export const WeeklyDataEntryModal: React.FC = () => {
                   <span className="text-orange-300 font-bold">{targetProfile} Profile</span>
                 </div>
                 <span className="text-[11px] text-slate-400 font-medium tabular-nums">
-                  {applicableKPIs.length} active KPI{applicableKPIs.length === 1 ? '' : 's'} loaded
+                  {applicableKPIs.length} active KPI{applicableKPIs.length === 1 ? '' : 's'} ({entryType} targets)
                 </span>
               </div>
             )}
@@ -1019,7 +1490,13 @@ export const WeeklyDataEntryModal: React.FC = () => {
                         </span>
                       </div>
                       <p className="text-xs text-emerald-200/85 mt-1">
-                        Existing weekly performance data for <strong className="text-white">{activeExistingRecord.userName}</strong> ({currentPeriod?.weekName || activeExistingRecord.weekName}) is loaded below. You can edit any values and click &quot;Edit Performance&quot; to update this record without creating duplicates.
+                        Existing {entryType} performance data for <strong className="text-white">{activeExistingRecord.userName}</strong> (
+                        {entryType === 'daily'
+                          ? formatISODateShort(entryDate)
+                          : entryType === 'monthly'
+                          ? `${entryMonth} ${entryYear}`
+                          : currentPeriod?.weekName || activeExistingRecord.weekName}
+                        ) is loaded below. Submitting updates this record cleanly without creating duplicates.
                       </p>
                     </div>
                   </div>
@@ -1031,7 +1508,7 @@ export const WeeklyDataEntryModal: React.FC = () => {
             ) : isCheckingRecord ? (
               <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-slate-400 flex items-center gap-2 text-xs">
                 <Clock className="w-4 h-4 text-orange-400 animate-spin" />
-                <span>Checking database for existing weekly performance...</span>
+                <span>Checking database for existing {entryType} performance...</span>
               </div>
             ) : (
               <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-slate-300">
@@ -1039,7 +1516,13 @@ export const WeeklyDataEntryModal: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <Sparkles className="w-4 h-4 text-orange-400" />
                     <span className="text-xs font-medium text-slate-300">
-                      No existing record found for this week — ready for new entry.
+                      No existing {entryType} record found for{' '}
+                      {entryType === 'daily'
+                        ? formatISODateShort(entryDate)
+                        : entryType === 'monthly'
+                        ? `${entryMonth} ${entryYear}`
+                        : currentPeriod?.weekName || 'this week'}{' '}
+                      — ready for new entry.
                     </span>
                   </div>
                   <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-md bg-slate-800 text-slate-400">
@@ -1144,6 +1627,73 @@ export const WeeklyDataEntryModal: React.FC = () => {
               </div>
             )}
 
+            {/* Negative KPIs (Penalty Deductions) */}
+            {applicableNegativeKPIs.length > 0 && (
+              <div className="p-4 rounded-2xl bg-rose-950/35 border border-rose-500/35 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 text-rose-400" />
+                    <span className="text-xs font-black text-rose-200 uppercase tracking-wider">
+                      Negative KPIs (Penalty Deductions)
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-bold text-rose-300 tabular-nums">
+                    Total Deduction: -{liveCalculations.totalPenalty.toFixed(2)} pts
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {applicableNegativeKPIs.map((nkpi) => {
+                    const calcType = nkpi.calculationType || 'per_occurrence';
+                    const pts = sanitizeNumber(nkpi.penaltyPoints);
+                    const cap = sanitizeNumber(nkpi.maxPenalty);
+                    const cat = inferNegativeCategory(nkpi);
+                    const rawVal = getNegInputValue(nkpi);
+                    const matchedSnap = liveCalculations.negativeSnapshot.find((s) => s.kpiId === nkpi.id);
+                    const deducted = matchedSnap?.penaltyDeducted ?? 0;
+
+                    return (
+                      <div key={nkpi.id} className="p-3 rounded-xl bg-slate-950/90 border border-rose-500/25 space-y-1.5">
+                        <label className="flex items-center justify-between gap-2 text-xs font-bold text-rose-100">
+                          <span className="flex items-center gap-1.5 truncate">
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                            <span className="truncate">{nkpi.name}</span>
+                          </span>
+                          <span className="text-[10px] font-mono text-rose-300 shrink-0 tabular-nums">
+                            {calcType === 'fixed_deduction'
+                              ? `-${pts} fixed`
+                              : calcType === 'percentage'
+                              ? `-${pts}%`
+                              : `-${pts} pts/${cat === 'cancellation' ? 'cancel' : 'each'}`}
+                            {cap > 0 ? ` (max ${cap})` : ''}
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          disabled={isLocked}
+                          placeholder={`Count (${nkpi.unit || '0'})`}
+                          value={rawVal}
+                          onChange={(e) => handleNegativeMetricChange(nkpi, e.target.value)}
+                          className="w-full bg-slate-900 border border-rose-500/35 rounded-lg px-3 py-1.5 text-sm font-bold text-rose-200 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-rose-500 tabular-nums"
+                        />
+                        <div className="flex items-center justify-between text-[10px] tabular-nums">
+                          <span className="text-slate-400">{nkpi.unit || 'occurrences'}</span>
+                          <span className={deducted > 0 ? 'font-bold text-rose-400' : 'text-slate-500'}>
+                            {deducted > 0 ? `-${deducted.toFixed(2)} pts penalty` : '0 pts penalty'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-slate-400">
+                  Note: 4-Star &amp; 5-Star reviews carry 0 penalty points. Penalties deduct automatically and Final Score never goes below 0.
+                </p>
+              </div>
+            )}
+
             {/* Notes / Highlights */}
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-200 uppercase tracking-wider">
@@ -1160,24 +1710,51 @@ export const WeeklyDataEntryModal: React.FC = () => {
             </div>
 
             {/* Live Preview Score Estimation Box */}
-            <div className="p-4 rounded-2xl bg-gradient-to-r from-orange-950/50 via-slate-950 to-amber-950/50 border border-orange-500/40 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <Sparkles className="w-5 h-5 text-orange-300" />
-                <div>
-                  <span className="text-xs font-bold text-white block">
-                    Estimated Weekly Score Preview
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-orange-950/50 via-slate-950 to-amber-950/50 border border-orange-500/40 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <Sparkles className="w-5 h-5 text-orange-300" />
+                  <div>
+                    <span className="text-xs font-bold text-white block">
+                      Final {entryType === 'daily' ? 'Daily' : entryType === 'monthly' ? 'Monthly' : 'Weekly'} Performance Score Preview
+                    </span>
+                    <span className="text-[10px] text-slate-300 font-medium">
+                      {resolvedTeam?.name || targetTeamCode} ({targetProfile}) Positive Score − Negative Penalties
+                    </span>
+                  </div>
+                </div>
+
+                <div className="text-right tabular-nums">
+                  <span className="text-2xl font-black text-amber-300">
+                    {liveCalculations.totalScoreDisplay}
                   </span>
-                  <span className="text-[10px] text-slate-300 font-medium">
-                    Calculated using {resolvedTeam?.name || targetTeamCode} ({targetProfile}) KPI weights &amp; targets
-                  </span>
+                  <span className="text-xs font-bold text-slate-400"> / 100</span>
                 </div>
               </div>
 
-              <div className="text-right tabular-nums">
-                <span className="text-2xl font-black text-amber-300">
-                  {liveCalculations.totalScoreDisplay}
-                </span>
-                <span className="text-xs font-bold text-slate-400"> / 100</span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums pt-2 border-t border-slate-800">
+                <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+                  <span className="text-slate-400 block text-[10px]">Positive KPI Score</span>
+                  <span className="font-bold text-emerald-300">{liveCalculations.positiveScoreDisplay}</span>
+                </div>
+                <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+                  <span className="text-slate-400 block text-[10px]">Cancellation Penalty</span>
+                  <span className={liveCalculations.cancellationPenalty > 0 ? 'font-bold text-rose-400' : 'font-bold text-slate-400'}>
+                    -{liveCalculations.cancellationPenalty.toFixed(2)}
+                  </span>
+                </div>
+                <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+                  <span className="text-slate-400 block text-[10px]">Review Penalty</span>
+                  <span className={liveCalculations.reviewPenalty > 0 ? 'font-bold text-rose-400' : 'font-bold text-slate-400'}>
+                    -{liveCalculations.reviewPenalty.toFixed(2)}
+                  </span>
+                </div>
+                <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+                  <span className="text-slate-400 block text-[10px]">Total Penalty</span>
+                  <span className={liveCalculations.totalPenalty > 0 ? 'font-bold text-rose-300' : 'font-bold text-slate-400'}>
+                    -{liveCalculations.totalPenalty.toFixed(2)}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -1193,9 +1770,9 @@ export const WeeklyDataEntryModal: React.FC = () => {
             </button>
             <button
               type="submit"
-              disabled={unlockedPeriods.length === 0 || isLocked || isSubmitting || applicableKPIs.length === 0}
+              disabled={isLocked || isSubmitting || applicableKPIs.length === 0}
               className={`inline-flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-black transition-all shadow-lg ${
-                unlockedPeriods.length === 0 || isLocked || isSubmitting || applicableKPIs.length === 0
+                isLocked || isSubmitting || applicableKPIs.length === 0
                   ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
                   : activeExistingRecord
                   ? 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 shadow-emerald-500/30 cursor-pointer'
@@ -1203,8 +1780,8 @@ export const WeeklyDataEntryModal: React.FC = () => {
               }`}
             >
               <Save className="w-4 h-4" />
-              {unlockedPeriods.length === 0
-                ? 'Submissions Unavailable'
+              {isLocked
+                ? 'Submissions Locked'
                 : isSubmitting
                 ? 'Saving...'
                 : activeExistingRecord

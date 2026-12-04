@@ -38,10 +38,22 @@ import {
 } from 'lucide-react';
 import { usePermissions } from '../../context/PermissionContext';
 import { EditProfileModal } from './EditProfileModal';
+import {
+  MONTH_NAMES,
+  getMonthDateRange,
+  getMondayToSundayWeekRange,
+  getTodayISODate,
+  normalizePMEntryType,
+} from '../../utils/monthUtils';
+import { PMPeriodType } from '../../types';
 
 export const Header: React.FC = () => {
   const { currentUser, logout, switchUser, allUsers, isSuperAdmin, isAdmin, isTeamMember, isViewer, pendingCount } = useAuth();
   const {
+    selectedPeriodType,
+    setSelectedPeriodType,
+    selectedDate,
+    setSelectedDate,
     selectedMonth,
     setSelectedMonth,
     selectedYear,
@@ -51,6 +63,7 @@ export const Header: React.FC = () => {
     availableMonths,
     availableYears,
     periods,
+    isEntryLocked,
     openWinnerModal,
     activeTab,
     setActiveTab,
@@ -94,8 +107,45 @@ export const Header: React.FC = () => {
     };
   }, []);
 
-  const currentPeriod = periods.find((p) => p.id === selectedPeriodId);
-  const isCurrentLocked = currentPeriod?.status === 'locked';
+  const weeklyPeriods = periods.filter(
+    (p) =>
+      p.month === selectedMonth &&
+      p.year === selectedYear &&
+      normalizePMEntryType(p.periodType) === 'weekly'
+  );
+  const currentPeriod = weeklyPeriods.find((p) => p.id === selectedPeriodId);
+  const isCurrentLocked =
+    activeModule === 'pm' &&
+    (selectedPeriodType === 'daily'
+      ? selectedDate !== 'all' &&
+        isEntryLocked({
+          entryType: 'daily',
+          month: selectedMonth,
+          year: selectedYear,
+          entryDate: selectedDate,
+        })
+      : selectedPeriodType === 'monthly'
+      ? isEntryLocked({
+          entryType: 'monthly',
+          month: selectedMonth,
+          year: selectedYear,
+        })
+      : currentPeriod?.status === 'locked');
+
+  const monthSelectOptions = MONTH_NAMES.filter(
+    (m) => availableMonths.includes(m) || m.toLowerCase() === selectedMonth.toLowerCase()
+  );
+  const yearSelectOptions = Array.from(new Set([...availableYears, selectedYear])).sort((a, b) => b - a);
+  const activeMonthRange = getMonthDateRange(selectedMonth, selectedYear);
+
+  const handleDailyDateChange = (nextDate: string) => {
+    setSelectedDate(nextDate || getTodayISODate());
+    if (nextDate && nextDate !== 'all') {
+      const info = getMondayToSundayWeekRange(nextDate);
+      setSelectedMonth(info.month);
+      setSelectedYear(info.year);
+    }
+  };
 
   const getRoleDisplayName = (roleId?: string) => {
     if (!roleId) return 'Member';
@@ -271,58 +321,146 @@ export const Header: React.FC = () => {
             )}
           </div>
 
-          {/* Period Selector Controls (Month, Year, Week) */}
-          <div className="hidden lg:flex items-center gap-2 bg-[#f5f5f5] border border-[#e2ebd9] rounded-xl p-1.5 shadow-inner">
-            <div className="flex items-center gap-1 px-2 text-xs font-bold text-[#555555]">
-              <Calendar className="w-3.5 h-3.5 text-[#598327]" />
-              <span>Period:</span>
-            </div>
-
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              aria-label="Select Performance Month"
-              className="bg-white text-xs font-semibold text-[#101010] rounded-lg px-2.5 py-1.5 border border-[#e2ebd9] hover:border-[#8cc540] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer shadow-xs"
-            >
-              {availableMonths.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(Number(e.target.value))}
-              aria-label="Select Performance Year"
-              className="bg-white text-xs font-semibold text-[#101010] rounded-lg px-2.5 py-1.5 border border-[#e2ebd9] hover:border-[#8cc540] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer shadow-xs"
-            >
-              {availableYears.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-
-            {activeModule === 'pm' && (
-              <select
-                value={selectedPeriodId}
-                onChange={(e) => setSelectedPeriodId(e.target.value)}
-                aria-label="Select Performance Week"
-                className="bg-[#f3f8ef] text-xs font-bold text-[#2d4317] rounded-lg px-2.5 py-1.5 border border-[#8cc540]/40 hover:border-[#8cc540] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer shadow-xs"
-              >
-                <option value="all">Entire Month (All Weeks)</option>
-                {periods
-                  .filter((p) => p.month === selectedMonth && p.year === selectedYear)
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.weekName} {p.status === 'locked' ? '🔒 (Locked)' : ''}
-                    </option>
-                  ))}
-              </select>
+          {/* Period Selector Controls (Daily / Weekly / Monthly) */}
+          <div className="hidden lg:flex items-center gap-1.5 bg-[#f5f5f5] border border-[#e2ebd9] rounded-xl p-1 shadow-inner">
+            {activeModule === 'pm' ? (
+              <div className="flex items-center bg-white border border-[#e2ebd9] rounded-lg p-0.5">
+                {(['daily', 'weekly', 'monthly'] as PMPeriodType[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      setSelectedPeriodType(mode);
+                      if (mode === 'daily' && !selectedDate) {
+                        setSelectedDate(getTodayISODate());
+                      }
+                    }}
+                    className={`px-2 py-1 rounded-md text-[11px] font-black capitalize transition-all cursor-pointer ${
+                      selectedPeriodType === mode
+                        ? 'bg-[#101010] text-[#8cc540] shadow-xs'
+                        : 'text-[#666666] hover:text-[#101010]'
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1 px-2 text-xs font-bold text-[#555555]">
+                <Calendar className="w-3.5 h-3.5 text-[#598327]" />
+                <span>Period:</span>
+              </div>
             )}
 
-            {activeModule === 'pm' && isCurrentLocked && (
+            {activeModule === 'pm' && selectedPeriodType === 'daily' ? (
+              <>
+                {selectedDate !== 'all' ? (
+                  <>
+                    <input
+                      type="date"
+                      value={selectedDate}
+                      onChange={(e) => handleDailyDateChange(e.target.value)}
+                      aria-label="Select Performance Date"
+                      className="bg-white text-xs font-bold text-[#101010] rounded-lg px-2 py-1 border border-[#e2ebd9] hover:border-[#8cc540] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer shadow-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDate('all')}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white text-[#436320] border border-[#e2ebd9] hover:border-[#8cc540] cursor-pointer whitespace-nowrap"
+                      title="Show all daily submissions in the selected month"
+                    >
+                      All Days
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <select
+                      value={selectedMonth}
+                      onChange={(e) => setSelectedMonth(e.target.value)}
+                      aria-label="Select Performance Month"
+                      className="bg-white text-xs font-semibold text-[#101010] rounded-lg px-2 py-1 border border-[#e2ebd9] hover:border-[#8cc540] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer shadow-xs"
+                    >
+                      {monthSelectOptions.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={selectedYear}
+                      onChange={(e) => setSelectedYear(Number(e.target.value))}
+                      aria-label="Select Performance Year"
+                      className="bg-white text-xs font-semibold text-[#101010] rounded-lg px-2 py-1 border border-[#e2ebd9] hover:border-[#8cc540] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer shadow-xs"
+                    >
+                      {yearSelectOptions.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleDailyDateChange(getTodayISODate())}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-black bg-[#f3f8ef] text-[#2d4317] border border-[#8cc540]/40 hover:border-[#8cc540] cursor-pointer whitespace-nowrap"
+                    >
+                      Pick Date
+                    </button>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <select
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(e.target.value)}
+                  aria-label="Select Performance Month"
+                  className="bg-white text-xs font-semibold text-[#101010] rounded-lg px-2.5 py-1.5 border border-[#e2ebd9] hover:border-[#8cc540] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer shadow-xs"
+                >
+                  {monthSelectOptions.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(Number(e.target.value))}
+                  aria-label="Select Performance Year"
+                  className="bg-white text-xs font-semibold text-[#101010] rounded-lg px-2.5 py-1.5 border border-[#e2ebd9] hover:border-[#8cc540] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer shadow-xs"
+                >
+                  {yearSelectOptions.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+
+                {activeModule === 'pm' && selectedPeriodType === 'weekly' && (
+                  <select
+                    value={selectedPeriodId}
+                    onChange={(e) => setSelectedPeriodId(e.target.value)}
+                    aria-label="Select Performance Week"
+                    className="bg-[#f3f8ef] text-xs font-bold text-[#2d4317] rounded-lg px-2.5 py-1.5 border border-[#8cc540]/40 hover:border-[#8cc540] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer shadow-xs"
+                  >
+                    <option value="all">Entire Month (All Weeks)</option>
+                    {weeklyPeriods.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.weekName} {p.status === 'locked' ? '🔒 (Locked)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {activeModule === 'pm' && selectedPeriodType === 'monthly' && (
+                  <span className="text-[11px] font-bold text-[#2d4317] bg-[#f3f8ef] border border-[#8cc540]/40 rounded-lg px-2 py-1 whitespace-nowrap">
+                    {activeMonthRange.daysInMonth}d Cycle
+                  </span>
+                )}
+              </>
+            )}
+
+            {isCurrentLocked && (
               <span className="flex items-center gap-1 text-[11px] px-2 py-1 bg-amber-50 text-amber-800 border border-amber-200 rounded-lg font-bold">
                 <Lock className="w-3 h-3 text-amber-600" /> Locked
               </span>
@@ -709,7 +847,7 @@ export const Header: React.FC = () => {
                   }`}
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  Monthly R&R Report
+                  R&amp;R Report
                 </button>
               )}
 
@@ -1133,48 +1271,123 @@ export const Header: React.FC = () => {
             )}
 
             {/* Mobile Period Selectors */}
-            <div className="grid grid-cols-3 gap-2 pb-3 border-b border-[#e2ebd9]">
-              <select
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value)}
-                aria-label="Select Month for Mobile"
-                className="bg-[#f5f5f5] text-xs text-[#101010] font-semibold rounded-lg p-2 border border-[#e2ebd9]"
-              >
-                {availableMonths.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={selectedYear}
-                onChange={(e) => setSelectedYear(Number(e.target.value))}
-                aria-label="Select Year for Mobile"
-                className="bg-[#f5f5f5] text-xs text-[#101010] font-semibold rounded-lg p-2 border border-[#e2ebd9]"
-              >
-                {availableYears.map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={selectedPeriodId}
-                onChange={(e) => setSelectedPeriodId(e.target.value)}
-                aria-label="Select Week for Mobile"
-                className="bg-[#f3f8ef] text-xs text-[#2d4317] font-bold rounded-lg p-2 border border-[#8cc540]/40"
-              >
-                <option value="all">All Weeks</option>
-                {periods
-                  .filter((p) => p.month === selectedMonth && p.year === selectedYear)
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.weekName}
-                    </option>
+            <div className="space-y-2 pb-3 border-b border-[#e2ebd9]">
+              {activeModule === 'pm' && (
+                <div className="flex items-center bg-[#f0f4ec] p-1 rounded-xl border border-[#e2ebd9] gap-1">
+                  {(['daily', 'weekly', 'monthly'] as PMPeriodType[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        setSelectedPeriodType(mode);
+                        if (mode === 'daily' && !selectedDate) {
+                          setSelectedDate(getTodayISODate());
+                        }
+                      }}
+                      className={`flex-1 py-1.5 rounded-lg text-xs font-black capitalize transition-all cursor-pointer ${
+                        selectedPeriodType === mode
+                          ? 'bg-[#101010] text-[#8cc540] shadow-xs'
+                          : 'text-[#666666]'
+                      }`}
+                    >
+                      {mode}
+                    </button>
                   ))}
-              </select>
+                </div>
+              )}
+
+              {activeModule === 'pm' && selectedPeriodType === 'daily' ? (
+                <div className="grid grid-cols-2 gap-2">
+                  {selectedDate !== 'all' ? (
+                    <>
+                      <input
+                        type="date"
+                        value={selectedDate}
+                        onChange={(e) => handleDailyDateChange(e.target.value)}
+                        aria-label="Select Date for Mobile"
+                        className="bg-[#f5f5f5] text-xs text-[#101010] font-semibold rounded-lg p-2 border border-[#e2ebd9]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDate('all')}
+                        className="bg-[#f3f8ef] text-xs text-[#2d4317] font-bold rounded-lg p-2 border border-[#8cc540]/40"
+                      >
+                        All Days in Month
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <select
+                        value={selectedMonth}
+                        onChange={(e) => setSelectedMonth(e.target.value)}
+                        aria-label="Select Month for Mobile"
+                        className="bg-[#f5f5f5] text-xs text-[#101010] font-semibold rounded-lg p-2 border border-[#e2ebd9]"
+                      >
+                        {monthSelectOptions.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => handleDailyDateChange(getTodayISODate())}
+                        className="bg-[#f3f8ef] text-xs text-[#2d4317] font-bold rounded-lg p-2 border border-[#8cc540]/40"
+                      >
+                        Pick Specific Date
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  <select
+                    value={selectedMonth}
+                    onChange={(e) => setSelectedMonth(e.target.value)}
+                    aria-label="Select Month for Mobile"
+                    className="bg-[#f5f5f5] text-xs text-[#101010] font-semibold rounded-lg p-2 border border-[#e2ebd9]"
+                  >
+                    {monthSelectOptions.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={selectedYear}
+                    onChange={(e) => setSelectedYear(Number(e.target.value))}
+                    aria-label="Select Year for Mobile"
+                    className="bg-[#f5f5f5] text-xs text-[#101010] font-semibold rounded-lg p-2 border border-[#e2ebd9]"
+                  >
+                    {yearSelectOptions.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
+                  </select>
+
+                  {activeModule === 'pm' && selectedPeriodType === 'weekly' ? (
+                    <select
+                      value={selectedPeriodId}
+                      onChange={(e) => setSelectedPeriodId(e.target.value)}
+                      aria-label="Select Week for Mobile"
+                      className="bg-[#f3f8ef] text-xs text-[#2d4317] font-bold rounded-lg p-2 border border-[#8cc540]/40"
+                    >
+                      <option value="all">All Weeks</option>
+                      {weeklyPeriods.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.weekName}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="bg-[#f3f8ef] text-xs text-[#2d4317] font-bold rounded-lg p-2 border border-[#8cc540]/40 text-center flex items-center justify-center">
+                      Monthly
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {activeModule === 'pm' ? (

@@ -36,6 +36,8 @@ export const MultiModulePerformanceCard: React.FC<MultiModulePerformanceCardProp
     getMemberSummary,
     selectedMonth,
     selectedYear,
+    selectedPeriodType,
+    selectedDate,
     setActiveModule,
     setActiveTab,
   } = useApp();
@@ -245,7 +247,15 @@ export const MultiModulePerformanceCard: React.FC<MultiModulePerformanceCardProp
               <span className="text-3xl sm:text-4xl font-black text-[#101010]">
                 {salesScoreDisplay}
               </span>
-              <span className="text-xs font-bold text-[#666666] ml-2">Sales Score</span>
+              <span className="text-xs font-bold text-[#666666] ml-2">Final Sales Score</span>
+              {salesItem && (salesItem.totalPenalty ?? 0) > 0 && (
+                <div className="text-[11px] font-bold text-[#555555] mt-0.5 tabular-nums">
+                  Pos: {(salesItem.positivePerformanceScore ?? salesItem.totalPerformanceScore).toFixed(2)} ·{' '}
+                  <span className="text-rose-600">
+                    Pen: -{(salesItem.totalPenalty ?? 0).toFixed(2)}
+                  </span>
+                </div>
+              )}
             </div>
             <span className="text-xs font-bold px-2.5 py-1 rounded-xl bg-white text-[#436320] border border-[#e2ebd9] shadow-xs">
               {salesItem?.performanceBand || 'Active Member'}
@@ -296,10 +306,11 @@ export const MultiModulePerformanceCard: React.FC<MultiModulePerformanceCardProp
               </div>
               <div>
                 <span className="text-xs font-black text-[#101010] uppercase tracking-wider block">
-                  Project Management
+                  Project Management · {selectedPeriodType}
                 </span>
                 <span className="text-[10px] text-[#666666] font-medium">
                   {targetUser?.team || targetUser?.department || 'Operations'} • {targetUser?.profileCode || 'PR'}
+                  {selectedPeriodType === 'daily' && selectedDate && selectedDate !== 'all' ? ` • ${selectedDate}` : ''}
                 </span>
               </div>
             </div>
@@ -320,7 +331,15 @@ export const MultiModulePerformanceCard: React.FC<MultiModulePerformanceCardProp
               <span className="text-3xl sm:text-4xl font-black text-[#101010]">
                 {pmScoreDisplay}
               </span>
-              <span className="text-xs font-bold text-[#666666] ml-2">PM Score</span>
+              <span className="text-xs font-bold text-[#666666] ml-2">Final PM Score</span>
+              {pmSummary && (pmSummary.totalPenalty ?? 0) > 0 && (
+                <div className="text-[11px] font-bold text-[#555555] mt-0.5 tabular-nums">
+                  Pos: {pmSummary.positiveScoreDisplay} ·{' '}
+                  <span className="text-rose-600">
+                    Pen: -{(pmSummary.totalPenalty ?? 0).toFixed(2)}
+                  </span>
+                </div>
+              )}
             </div>
             <span className="text-xs font-bold px-2.5 py-1 rounded-xl bg-white text-blue-700 border border-[#e2ebd9] shadow-xs">
               {pmSummary?.performanceBand || 'Active Member'}

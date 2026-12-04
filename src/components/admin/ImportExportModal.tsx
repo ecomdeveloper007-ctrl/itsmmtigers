@@ -83,6 +83,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
       'User ID',
       'Team',
       'Profile',
+      'Period Type',
+      'Entry Date',
       'Month',
       'Year',
       'Week',
@@ -107,6 +109,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
           sampleUser.userId,
           sampleUser.team || teams[0]?.code || '',
           sampleUser.profileCode || profiles[0]?.code || '',
+          'weekly',
+          '',
           'September',
           '2026',
           'Week 1',
@@ -295,7 +299,14 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
                         className="flex items-center justify-between text-xs p-2 rounded-lg bg-slate-900 border border-slate-800 text-slate-200"
                       >
                         <span className="font-bold text-white">
-                          {rec.userName} <span className="text-orange-300 font-medium">({rec.weekName} {rec.month})</span>
+                          {rec.userName}{' '}
+                          <span className="text-orange-300 font-medium">
+                            ({rec.entryType === 'daily'
+                              ? rec.entryDate || rec.startDate
+                              : rec.entryType === 'monthly'
+                              ? `${rec.month} ${rec.year}`
+                              : `${rec.weekName} ${rec.month}`})
+                          </span>
                         </span>
                         <div className="flex gap-3 text-[11px] font-medium">
                           <span className="text-emerald-300 font-bold">Rev: ${rec.revenueGenerated}</span>

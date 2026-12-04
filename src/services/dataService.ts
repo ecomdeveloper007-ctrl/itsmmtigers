@@ -26,9 +26,13 @@ import {
   UserStatus,
   TeamDefinition,
   ProfileDefinitionConfig,
+  PMPeriodType,
+  RecordApprovalStatus,
 } from '../types';
+import { normalizePMEntryType } from '../utils/monthUtils';
 import {
   DEFAULT_KPIS,
+  DEFAULT_NEGATIVE_KPIS,
   DEFAULT_SETTINGS,
   sanitizeNumber,
   resolveTeamsList,
@@ -36,6 +40,8 @@ import {
   resolveUserTeam,
   resolveUserTeamId,
   calculateLeaderboard,
+  mergeDefaultNegativeKPIs,
+  isNegativeKPI,
 } from './calculationService';
 import { PermissionService } from './permissionService';
 import { isUserSuperAdmin } from '../utils/salesAuthUtils';
@@ -1249,7 +1255,8 @@ export class DataService {
     try {
       const snap = await getDocs(collection(db, 'kpiSettings'));
       if (!snap.empty) {
-        const kpis = snap.docs.map((d) => d.data() as KPIConfig).sort((a, b) => a.order - b.order);
+        const raw = snap.docs.map((d) => d.data() as KPIConfig).sort((a, b) => a.order - b.order);
+        const kpis = mergeDefaultNegativeKPIs(raw);
         saveToStorage(LS_KEYS.KPIS, kpis);
         return kpis;
       }
@@ -1259,7 +1266,7 @@ export class DataService {
       }
       console.warn('Firestore getKPIs error:', e);
     }
-    return getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS);
+    return mergeDefaultNegativeKPIs(getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS));
   }
 
   public static async saveKPIs(
@@ -1273,13 +1280,21 @@ export class DataService {
 
     const normalized = kpis.map((k, idx) => {
       const status = k.status || (k.active ? 'active' : 'inactive');
-      return {
+      const rawObj: Record<string, any> = {
         ...k,
+        kpiType: k.kpiType || 'positive',
         status,
         active: status === 'active',
         order: k.order ?? idx + 1,
         updatedAt: new Date().toISOString(),
       };
+      // Strip undefined values so Firestore setDoc never rejects optional fields
+      Object.keys(rawObj).forEach((key) => {
+        if (rawObj[key] === undefined) {
+          delete rawObj[key];
+        }
+      });
+      return rawObj as KPIConfig;
     });
 
     try {
@@ -1378,10 +1393,17 @@ export class DataService {
     }
 
     const isManuallyAdded = period.isManual ?? !INITIAL_PERIOD_IDS.has(period.id.toLowerCase());
-    const cleanPeriod: PerformancePeriod = {
+    const rawPeriod: Record<string, any> = {
       ...period,
+      periodType: normalizePMEntryType(period.periodType),
       isManual: isManuallyAdded,
     };
+    Object.keys(rawPeriod).forEach((k) => {
+      if (rawPeriod[k] === undefined) {
+        delete rawPeriod[k];
+      }
+    });
+    const cleanPeriod = rawPeriod as PerformancePeriod;
 
     const deleted = getFromStorage<string[]>(LS_KEYS.DELETED_PERIODS, []);
     const filteredDeleted = deleted.filter((id) => id.toLowerCase() !== cleanPeriod.id.toLowerCase());
@@ -1544,6 +1566,12 @@ export class DataService {
           )
         : undefined;
 
+      const sanitizedNegMetrics: Record<string, number> | undefined = raw.negativeMetrics
+        ? Object.fromEntries(
+            Object.entries(raw.negativeMetrics).map(([k, v]) => [k, sanitizeNumber(v)])
+          )
+        : undefined;
+
       const item: PerformanceRecord = {
         id: recId,
         userId: raw.userId || '',
@@ -1552,6 +1580,10 @@ export class DataService {
         teamName: raw.teamName,
         department: raw.department,
         profileCode: raw.profileCode,
+        ...(raw.entryType ? { entryType: normalizePMEntryType(raw.entryType) } : {}),
+        ...(raw.entryDate ? { entryDate: String(raw.entryDate).trim() } : {}),
+        ...(raw.startDate ? { startDate: String(raw.startDate).trim() } : {}),
+        ...(raw.endDate ? { endDate: String(raw.endDate).trim() } : {}),
         periodId: raw.periodId || '',
         month: raw.month || 'August',
         year: raw.year || 2026,
@@ -1564,6 +1596,18 @@ export class DataService {
         repeatClients: sanitizeNumber(raw.repeatClients),
         ...(sanitizedMetrics ? { metrics: sanitizedMetrics } : {}),
         ...(raw.kpiSnapshot ? { kpiSnapshot: raw.kpiSnapshot } : {}),
+        ...(sanitizedNegMetrics ? { negativeMetrics: sanitizedNegMetrics } : {}),
+        ...(raw.negativeKpiSnapshot ? { negativeKpiSnapshot: raw.negativeKpiSnapshot } : {}),
+        ...(raw.positiveScore !== undefined ? { positiveScore: sanitizeNumber(raw.positiveScore) } : {}),
+        ...(raw.cancellationPenalty !== undefined ? { cancellationPenalty: sanitizeNumber(raw.cancellationPenalty) } : {}),
+        ...(raw.reviewPenalty !== undefined ? { reviewPenalty: sanitizeNumber(raw.reviewPenalty) } : {}),
+        ...(raw.otherPenalty !== undefined ? { otherPenalty: sanitizeNumber(raw.otherPenalty) } : {}),
+        ...(raw.totalPenalty !== undefined ? { totalPenalty: sanitizeNumber(raw.totalPenalty) } : {}),
+        ...(raw.finalScore !== undefined ? { finalScore: sanitizeNumber(raw.finalScore) } : {}),
+        ...(raw.approvalStatus ? { approvalStatus: raw.approvalStatus } : {}),
+        ...(raw.approvedBy ? { approvedBy: raw.approvedBy } : {}),
+        ...(raw.approvedAt ? { approvedAt: raw.approvedAt } : {}),
+        ...(raw.isLocked !== undefined ? { isLocked: Boolean(raw.isLocked) } : {}),
         notes: raw.notes || '',
         submittedBy: raw.submittedBy || 'system',
         createdAt: raw.createdAt || new Date().toISOString(),
@@ -1643,7 +1687,15 @@ export class DataService {
   public static async findExistingRecord(
     userIds: string | string[],
     periodId: string,
-    periodContext?: { month?: string; year?: number; weekName?: string; startDate?: string; endDate?: string },
+    periodContext?: {
+      entryType?: PMPeriodType;
+      entryDate?: string;
+      month?: string;
+      year?: number;
+      weekName?: string;
+      startDate?: string;
+      endDate?: string;
+    },
     userName?: string,
     profileCode?: string
   ): Promise<PerformanceRecord | null> {
@@ -1653,6 +1705,8 @@ export class DataService {
     const cleanPeriodId = String(periodId || '').trim().toLowerCase();
     const cleanUserName = String(userName || '').trim().toLowerCase();
     const cleanProfileCode = String(profileCode || '').trim().toUpperCase();
+    const targetEntryType = normalizePMEntryType(periodContext?.entryType);
+    const cleanEntryDate = String(periodContext?.entryDate || '').trim();
 
     if (ids.length === 0 && !cleanUserName) return null;
     if (!cleanPeriodId && !periodContext) return null;
@@ -1664,13 +1718,38 @@ export class DataService {
       const recIdLower = String(r.id).trim().toLowerCase();
       if (deletedSet.has(recIdLower)) return false;
 
+      // Enforce strict separation between Daily, Weekly, and Monthly records
+      const recEntryType = normalizePMEntryType(r.entryType);
+      if (recEntryType !== targetEntryType) return false;
+
       // User match: match user ID, or match userName if provided
       const rUserId = String(r.userId || '').trim().toLowerCase();
       const rUserName = String(r.userName || '').trim().toLowerCase();
       const userMatches = ids.includes(rUserId) || (Boolean(cleanUserName && rUserName) && rUserName === cleanUserName);
       if (!userMatches) return false;
 
-      // Period match: match by periodId or by (month, year, weekName)
+      // Profile code check (if specified and present on both)
+      if (cleanProfileCode && r.profileCode) {
+        if (r.profileCode.trim().toUpperCase() !== cleanProfileCode) return false;
+      }
+
+      if (targetEntryType === 'daily') {
+        const recDate = String(r.entryDate || r.startDate || '').trim();
+        return Boolean(cleanEntryDate && recDate && recDate === cleanEntryDate);
+      }
+
+      if (targetEntryType === 'monthly') {
+        return Boolean(
+          periodContext?.month &&
+            periodContext?.year &&
+            r.month &&
+            r.year &&
+            r.month.toLowerCase() === periodContext.month.toLowerCase() &&
+            Number(r.year) === Number(periodContext.year)
+        );
+      }
+
+      // Weekly Period match: match by periodId or by (month, year, weekName)
       const rPeriodId = String(r.periodId || '').trim().toLowerCase();
       const periodIdMatches = Boolean(cleanPeriodId && rPeriodId && rPeriodId === cleanPeriodId);
       const periodContextMatches = Boolean(
@@ -1685,14 +1764,7 @@ export class DataService {
         r.weekName.toLowerCase() === periodContext.weekName.toLowerCase()
       );
 
-      if (!periodIdMatches && !periodContextMatches) return false;
-
-      // Profile code check (if specified and present on both)
-      if (cleanProfileCode && r.profileCode) {
-        if (r.profileCode.trim().toUpperCase() !== cleanProfileCode) return false;
-      }
-
-      return true;
+      return periodIdMatches || periodContextMatches;
     };
 
     // 1. Check local storage cache first for instantaneous response
@@ -1718,6 +1790,10 @@ export class DataService {
               teamName: cloudRecord.teamName,
               department: cloudRecord.department,
               profileCode: cloudRecord.profileCode,
+              ...(cloudRecord.entryType ? { entryType: normalizePMEntryType(cloudRecord.entryType) } : {}),
+              ...(cloudRecord.entryDate ? { entryDate: cloudRecord.entryDate } : {}),
+              ...(cloudRecord.startDate ? { startDate: cloudRecord.startDate } : {}),
+              ...(cloudRecord.endDate ? { endDate: cloudRecord.endDate } : {}),
               periodId: cloudRecord.periodId || periodId,
               month: cloudRecord.month || periodContext?.month || 'August',
               year: cloudRecord.year || periodContext?.year || 2026,
@@ -1730,6 +1806,18 @@ export class DataService {
               repeatClients: sanitizeNumber(cloudRecord.repeatClients),
               ...(cloudRecord.metrics ? { metrics: cloudRecord.metrics } : {}),
               ...(cloudRecord.kpiSnapshot ? { kpiSnapshot: cloudRecord.kpiSnapshot } : {}),
+              ...(cloudRecord.negativeMetrics ? { negativeMetrics: cloudRecord.negativeMetrics } : {}),
+              ...(cloudRecord.negativeKpiSnapshot ? { negativeKpiSnapshot: cloudRecord.negativeKpiSnapshot } : {}),
+              ...(cloudRecord.positiveScore !== undefined ? { positiveScore: sanitizeNumber(cloudRecord.positiveScore) } : {}),
+              ...(cloudRecord.cancellationPenalty !== undefined ? { cancellationPenalty: sanitizeNumber(cloudRecord.cancellationPenalty) } : {}),
+              ...(cloudRecord.reviewPenalty !== undefined ? { reviewPenalty: sanitizeNumber(cloudRecord.reviewPenalty) } : {}),
+              ...(cloudRecord.otherPenalty !== undefined ? { otherPenalty: sanitizeNumber(cloudRecord.otherPenalty) } : {}),
+              ...(cloudRecord.totalPenalty !== undefined ? { totalPenalty: sanitizeNumber(cloudRecord.totalPenalty) } : {}),
+              ...(cloudRecord.finalScore !== undefined ? { finalScore: sanitizeNumber(cloudRecord.finalScore) } : {}),
+              ...(cloudRecord.approvalStatus ? { approvalStatus: cloudRecord.approvalStatus } : {}),
+              ...(cloudRecord.approvedBy ? { approvedBy: cloudRecord.approvedBy } : {}),
+              ...(cloudRecord.approvedAt ? { approvedAt: cloudRecord.approvedAt } : {}),
+              ...(cloudRecord.isLocked !== undefined ? { isLocked: Boolean(cloudRecord.isLocked) } : {}),
               notes: cloudRecord.notes || '',
               submittedBy: cloudRecord.submittedBy || 'system',
               createdAt: cloudRecord.createdAt || new Date().toISOString(),
@@ -1835,29 +1923,104 @@ export class DataService {
     const canonicalTeamObj = resolvedTeams.find((t) => t.id === canonicalTeamId);
     const canonicalProfile = dbTargetUser?.profileCode || record.profileCode;
 
-    // 0b. Backend Week Lock Validation
+    // 0b. Backend Period Lock Validation (Daily, Weekly, Monthly)
+    const entryType = normalizePMEntryType(record.entryType);
     const periods = await this.getPeriods();
-    const targetPeriod = periods.find(
-      (p) =>
-        (record.periodId && p.id.toLowerCase() === record.periodId.toLowerCase()) ||
-        (p.month?.toLowerCase() === record.month?.toLowerCase() &&
-          Number(p.year) === Number(record.year) &&
-          p.weekName?.toLowerCase() === record.weekName?.toLowerCase())
-    );
+    const isLockedByPeriod = (() => {
+      if (entryType === 'daily') {
+        const dStr = String(record.entryDate || record.startDate || '').trim();
+        const explicitDaily = periods.find(
+          (p) =>
+            normalizePMEntryType(p.periodType) === 'daily' &&
+            ((dStr && (p.entryDate === dStr || p.startDate === dStr)) ||
+              (record.periodId && p.id.toLowerCase() === record.periodId.toLowerCase()))
+        );
+        if (explicitDaily?.status === 'locked') return true;
+        const containingWeek = periods.find(
+          (p) =>
+            normalizePMEntryType(p.periodType) === 'weekly' &&
+            p.status === 'locked' &&
+            dStr &&
+            p.startDate &&
+            p.endDate &&
+            dStr >= p.startDate &&
+            dStr <= p.endDate
+        );
+        if (containingWeek) return true;
+        const containingMonth = periods.find(
+          (p) =>
+            normalizePMEntryType(p.periodType) === 'monthly' &&
+            p.status === 'locked' &&
+            p.month?.toLowerCase() === record.month?.toLowerCase() &&
+            Number(p.year) === Number(record.year)
+        );
+        return Boolean(containingMonth);
+      }
 
-    if (targetPeriod && targetPeriod.status === 'locked') {
-      throw new Error('This week is locked and performance submission is no longer allowed.');
+      if (entryType === 'monthly') {
+        const lockedMonthly = periods.find(
+          (p) =>
+            normalizePMEntryType(p.periodType) === 'monthly' &&
+            p.status === 'locked' &&
+            ((record.periodId && p.id.toLowerCase() === record.periodId.toLowerCase()) ||
+              (p.month?.toLowerCase() === record.month?.toLowerCase() &&
+                Number(p.year) === Number(record.year)))
+        );
+        return Boolean(lockedMonthly);
+      }
+
+      const targetWeek = periods.find(
+        (p) =>
+          normalizePMEntryType(p.periodType) === 'weekly' &&
+          ((record.periodId && p.id.toLowerCase() === record.periodId.toLowerCase()) ||
+            (p.month?.toLowerCase() === record.month?.toLowerCase() &&
+              Number(p.year) === Number(record.year) &&
+              p.weekName?.toLowerCase() === record.weekName?.toLowerCase()))
+      );
+      return targetWeek?.status === 'locked';
+    })();
+
+    if (isLockedByPeriod) {
+      throw new Error(
+        entryType === 'daily'
+          ? 'This date or its parent period is locked and daily submission is no longer allowed.'
+          : entryType === 'monthly'
+          ? 'This month is locked and monthly performance submission is no longer allowed.'
+          : 'This week is locked and performance submission is no longer allowed.'
+      );
     }
 
-    // 1. Backend Duplicate Prevention Check
+    // 1. Backend Duplicate Prevention Check (isolated per employee + entryType + date/week/month)
     const candidateUserIds = [record.userId, actor.id].filter(Boolean);
     const existingMatch = await this.findExistingRecord(
       candidateUserIds,
       record.periodId,
-      { month: record.month, year: record.year, weekName: record.weekName },
+      {
+        entryType,
+        entryDate: record.entryDate,
+        month: record.month,
+        year: record.year,
+        weekName: record.weekName,
+      },
       record.userName,
       canonicalProfile
     );
+
+    if (
+      existingMatch &&
+      (existingMatch.isLocked || existingMatch.approvalStatus === 'approved') &&
+      actor.id !== 'csv_import' &&
+      actor.id !== 'system'
+    ) {
+      const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
+      const canOverrideLock =
+        isUserSuperAdmin(authActor) ||
+        PermissionService.checkUserPermission(authActor, 'pm.week_lock', 'manage', roles) ||
+        PermissionService.checkUserPermission(authActor, 'pm.submissions', 'approve', roles);
+      if (!canOverrideLock) {
+        throw new Error('This performance submission is approved or locked and can no longer be modified.');
+      }
+    }
 
     let targetId: string;
     let isUpdate = false;
@@ -1881,9 +2044,16 @@ export class DataService {
         )
       : undefined;
 
-    const cleanRecord: PerformanceRecord = {
+    const sanitizedNegativeMetrics: Record<string, number> | undefined = record.negativeMetrics
+      ? Object.fromEntries(
+          Object.entries(record.negativeMetrics).map(([k, v]) => [k, sanitizeNumber(v)])
+        )
+      : undefined;
+
+    const rawCleanRecord: Record<string, any> = {
       ...record,
       id: targetId,
+      entryType,
       userId: dbTargetUser?.uid || record.userId,
       userName: dbTargetUser?.name || record.userName,
       teamId: canonicalTeamId || record.teamId,
@@ -1896,10 +2066,21 @@ export class DataService {
       clientRating: sanitizeNumber(record.clientRating, true),
       followupsCompleted: sanitizeNumber(record.followupsCompleted),
       repeatClients: sanitizeNumber(record.repeatClients),
+      approvalStatus: record.approvalStatus || existingMatch?.approvalStatus || 'pending',
+      isLocked: record.isLocked !== undefined ? Boolean(record.isLocked) : Boolean(existingMatch?.isLocked),
       ...(sanitizedMetrics ? { metrics: sanitizedMetrics } : {}),
+      ...(sanitizedNegativeMetrics ? { negativeMetrics: sanitizedNegativeMetrics } : {}),
       updatedAt: new Date().toISOString(),
       createdAt: originalCreatedAt,
     };
+
+    // Strip any undefined properties before persisting to Firestore
+    Object.keys(rawCleanRecord).forEach((k) => {
+      if (rawCleanRecord[k] === undefined) {
+        delete rawCleanRecord[k];
+      }
+    });
+    const cleanRecord = rawCleanRecord as PerformanceRecord;
 
     const currentRecords = getFromStorage<PerformanceRecord[]>(LS_KEYS.RECORDS, []);
     const targetIdLower = targetId.toLowerCase();
@@ -1943,6 +2124,108 @@ export class DataService {
     }
 
     return { record: cleanRecord, isUpdate };
+  }
+
+  public static async updateRecordApprovalAndLock(
+    recordId: string,
+    updates: { approvalStatus?: RecordApprovalStatus; isLocked?: boolean },
+    actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
+  ): Promise<PerformanceRecord | null> {
+    const [{ user: authActor, roles }, settings, users, allRecords] = await Promise.all([
+      PermissionService.resolveAuthoritativeActor(actor),
+      this.getSettings(),
+      this.getUsers(),
+      this.getRecords(),
+    ]);
+    const resolvedTeams = resolveTeamsList(settings.teams, users);
+    const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, users);
+
+    const canApprove =
+      isUserSuperAdmin(authActor) ||
+      PermissionService.checkUserPermission(authActor, 'pm.submissions', 'approve', roles) ||
+      PermissionService.checkUserPermission(authActor, 'pm.week_lock', 'edit', roles) ||
+      PermissionService.checkUserPermission(authActor, 'pm.week_lock', 'manage', roles);
+
+    if (!canApprove) {
+      throw new Error('403 Forbidden: You do not have permission to approve or lock performance records.');
+    }
+
+    const existing = allRecords.find(
+      (r) => String(r.id).trim().toLowerCase() === String(recordId).trim().toLowerCase()
+    );
+    if (!existing) return null;
+
+    if (!isUserSuperAdmin(authActor)) {
+      const owner = users.find((u) => u.uid === existing.userId || u.userId === existing.userId);
+      const inScope = PermissionService.canAccessTargetEntity(
+        authActor,
+        {
+          teamId: existing.teamId || owner?.teamId,
+          team: existing.teamName || owner?.team,
+          department: existing.department || owner?.department,
+          profileCode: existing.profileCode || owner?.profileCode,
+          assignedTeams: owner?.assignedTeams,
+          assignedProfiles: owner?.assignedProfiles,
+        },
+        roles,
+        resolvedTeams,
+        resolvedProfiles
+      );
+      if (!inScope) {
+        throw new Error('403 Forbidden: Cannot modify records outside your assigned scope.');
+      }
+    }
+
+    const now = new Date().toISOString();
+    const updatedRecord: PerformanceRecord = {
+      ...existing,
+      ...(updates.approvalStatus !== undefined ? { approvalStatus: updates.approvalStatus } : {}),
+      ...(updates.approvalStatus === 'approved'
+        ? { approvedBy: authActor.name, approvedAt: now }
+        : {}),
+      ...(updates.isLocked !== undefined ? { isLocked: updates.isLocked } : {}),
+      updatedAt: now,
+    };
+
+    const rawClean: Record<string, any> = { ...updatedRecord };
+    Object.keys(rawClean).forEach((k) => {
+      if (rawClean[k] === undefined) delete rawClean[k];
+    });
+
+    try {
+      await setDoc(doc(db, 'performanceRecords', updatedRecord.id), rawClean, { merge: true });
+    } catch (e) {
+      console.warn('Firestore updateRecordApprovalAndLock error:', e);
+    }
+
+    const currentRecords = getFromStorage<PerformanceRecord[]>(LS_KEYS.RECORDS, []);
+    const merged = this.consolidateRecords([
+      ...currentRecords.filter((r) => r.id.toLowerCase() !== updatedRecord.id.toLowerCase()),
+      updatedRecord,
+    ]);
+    saveToStorage(LS_KEYS.RECORDS, merged);
+
+    try {
+      await this.logAudit({
+        userId: authActor.uid,
+        userName: authActor.name,
+        userRole: authActor.role,
+        action: updates.approvalStatus
+          ? `Performance Record ${updates.approvalStatus === 'approved' ? 'Approved' : updates.approvalStatus === 'rejected' ? 'Rejected' : 'Set Pending'}`
+          : updates.isLocked
+          ? 'Performance Record Locked'
+          : 'Performance Record Unlocked',
+        entityType: 'performance',
+        entityId: updatedRecord.id,
+        details: `Updated status for ${updatedRecord.userName} (${updatedRecord.entryType || 'weekly'} - ${updatedRecord.entryDate || updatedRecord.weekName} ${updatedRecord.month} ${updatedRecord.year})`,
+        oldValue: existing,
+        newValue: updatedRecord,
+      });
+    } catch (err) {
+      console.warn('Audit log error on updateRecordApprovalAndLock:', err);
+    }
+
+    return updatedRecord;
   }
 
   public static async deleteRecord(
@@ -2257,8 +2540,12 @@ export class DataService {
       'followupsCompleted',
       'repeatClients',
     ]);
-    const customKpis = (kpis || []).filter(
-      (k) => !standardKeys.has(k.key) && k.status !== 'archived'
+    const mergedKpis = mergeDefaultNegativeKPIs(kpis || []);
+    const customPositiveKpis = mergedKpis.filter(
+      (k) => !standardKeys.has(k.key) && !isNegativeKPI(k) && k.status !== 'archived'
+    );
+    const negativeKpis = mergedKpis.filter(
+      (k) => isNegativeKPI(k) && k.status !== 'archived'
     );
 
     const headers = [
@@ -2267,6 +2554,8 @@ export class DataService {
       'User ID',
       'Team',
       'Profile',
+      'Period Type',
+      'Entry Date',
       'Month',
       'Year',
       'Week',
@@ -2276,7 +2565,13 @@ export class DataService {
       'Client Rating',
       'Follow-up Completed',
       'Repeat Clients',
-      ...customKpis.map((k) => `${k.name} (${k.key})`),
+      ...customPositiveKpis.map((k) => `${k.name} (${k.key})`),
+      ...negativeKpis.map((k) => `${k.name} (${k.key})`),
+      'Positive Score',
+      'Cancellation Penalty',
+      'Negative Review Penalty',
+      'Total Penalty',
+      'Final Score',
       'Notes',
       'Submitted At',
     ];
@@ -2285,16 +2580,28 @@ export class DataService {
       const matchedUser = users.find((u) => u.uid === rec.userId || u.userId === rec.userId);
       const teamLabel = rec.teamName || matchedUser?.team || '';
       const profileLabel = rec.profileCode || matchedUser?.profileCode || '';
-      const customVals = customKpis.map((k) => {
+      const entryTypeLabel = normalizePMEntryType(rec.entryType);
+      const customVals = customPositiveKpis.map((k) => {
         const v = rec.metrics?.[k.key] ?? rec.metrics?.[k.id] ?? 0;
         return sanitizeNumber(v);
       });
+      const negVals = negativeKpis.map((k) => {
+        const v = rec.negativeMetrics?.[k.key] ?? rec.negativeMetrics?.[k.id] ?? 0;
+        return sanitizeNumber(v);
+      });
+      const cancelPen = sanitizeNumber(rec.cancellationPenalty);
+      const revPen = sanitizeNumber(rec.reviewPenalty);
+      const totPen = sanitizeNumber(rec.totalPenalty);
+      const posScore = rec.positiveScore !== undefined ? sanitizeNumber(rec.positiveScore) : '';
+      const finScore = rec.finalScore !== undefined ? sanitizeNumber(rec.finalScore) : '';
       return [
         `"${rec.id}"`,
         `"${rec.userName}"`,
         `"${rec.userId}"`,
         `"${teamLabel}"`,
         `"${profileLabel}"`,
+        `"${entryTypeLabel}"`,
+        `"${rec.entryDate || ''}"`,
         `"${rec.month}"`,
         rec.year,
         `"${rec.weekName}"`,
@@ -2305,6 +2612,12 @@ export class DataService {
         rec.followupsCompleted,
         rec.repeatClients,
         ...customVals,
+        ...negVals,
+        posScore,
+        cancelPen,
+        revPen,
+        totPen,
+        finScore,
         `"${(rec.notes || '').replace(/"/g, '""')}"`,
         `"${rec.createdAt}"`,
       ];
@@ -2390,6 +2703,7 @@ export class DataService {
 
     const hasTeamProfileCols =
       isStandardHeader && rawHeaders.includes('team') && rawHeaders.includes('profile');
+    const hasPeriodTypeCol = isStandardHeader && rawHeaders.includes('period type');
 
     const colMap = {
       recordId: findColIndex(['record id'], 0),
@@ -2397,6 +2711,8 @@ export class DataService {
       userId: findColIndex(['user id', 'userid'], 2),
       team: hasTeamProfileCols ? findColIndex(['team'], -1) : -1,
       profile: hasTeamProfileCols ? findColIndex(['profile'], -1) : -1,
+      periodType: hasPeriodTypeCol ? findColIndex(['period type'], -1) : -1,
+      entryDate: findColIndex(['entry date'], -1),
       month: findColIndex(['month'], hasTeamProfileCols ? 5 : 3),
       year: findColIndex(['year'], hasTeamProfileCols ? 6 : 4),
       week: findColIndex(['week'], hasTeamProfileCols ? 7 : 5),
@@ -2417,15 +2733,25 @@ export class DataService {
       'followupsCompleted',
       'repeatClients',
     ]);
-    const customKpis = (kpis || []).filter((k) => !standardKeys.has(k.key) && k.status !== 'archived');
+    const mergedAllKpis = mergeDefaultNegativeKPIs(kpis || []);
+    const customKpis = mergedAllKpis.filter((k) => !standardKeys.has(k.key) && !isNegativeKPI(k) && k.status !== 'archived');
+    const negKpisForCsv = mergedAllKpis.filter((k) => isNegativeKPI(k) && k.status !== 'archived');
     const customKpiCols: { kpi: KPIConfig; idx: number }[] = [];
+    const negKpiCols: { kpi: KPIConfig; idx: number }[] = [];
     if (isStandardHeader) {
       rawHeaders.forEach((h, idx) => {
-        const matchedKpi = customKpis.find(
+        const matchedPos = customKpis.find(
           (k) => h.includes(`(${k.key.toLowerCase()})`) || h === k.name.toLowerCase() || h === k.key.toLowerCase()
         );
-        if (matchedKpi) {
-          customKpiCols.push({ kpi: matchedKpi, idx });
+        if (matchedPos) {
+          customKpiCols.push({ kpi: matchedPos, idx });
+          return;
+        }
+        const matchedNeg = negKpisForCsv.find(
+          (k) => h.includes(`(${k.key.toLowerCase()})`) || h === k.name.toLowerCase() || h === k.key.toLowerCase()
+        );
+        if (matchedNeg) {
+          negKpiCols.push({ kpi: matchedNeg, idx });
         }
       });
     }
@@ -2454,9 +2780,11 @@ export class DataService {
       const userId = getCol(colMap.userId >= 0 ? colMap.userId : 2);
       const csvTeam = getCol(colMap.team);
       const csvProfile = getCol(colMap.profile);
+      const csvEntryType = normalizePMEntryType(getCol(colMap.periodType));
+      const csvEntryDate = getCol(colMap.entryDate);
       const month = getCol(colMap.month >= 0 ? colMap.month : 3, 'September');
       const year = Number(getCol(colMap.year >= 0 ? colMap.year : 4)) || 2026;
-      const weekName = getCol(colMap.week >= 0 ? colMap.week : 5, 'Week 1');
+      const weekName = getCol(colMap.week >= 0 ? colMap.week : 5, csvEntryType === 'monthly' ? 'Full Month' : 'Week 1');
       const projectsRaw = getCol(colMap.projects);
       const revenueRaw = getCol(colMap.revenue);
       const upsellsRaw = getCol(colMap.upsells);
@@ -2501,12 +2829,18 @@ export class DataService {
 
       const matchedPeriod = periods.find(
         (p) =>
+          normalizePMEntryType(p.periodType) === csvEntryType &&
           p.month.toLowerCase() === month.toLowerCase() &&
           p.year === year &&
           p.weekName.toLowerCase() === weekName.toLowerCase()
       );
 
-      const periodId = matchedPeriod?.id || `period_${year}_${month.toLowerCase()}_w1`;
+      const periodId =
+        csvEntryType === 'daily' && csvEntryDate
+          ? `daily_${csvEntryDate}`
+          : csvEntryType === 'monthly'
+          ? `monthly_${year}_${month.toLowerCase()}`
+          : matchedPeriod?.id || `period_${year}_${month.toLowerCase()}_w1`;
 
       if (
         projectsRaw === '' ||
@@ -2538,6 +2872,11 @@ export class DataService {
         metrics[kpi.key] = sanitizeNumber(getCol(idx));
       }
 
+      const negativeMetrics: Record<string, number> = {};
+      for (const { kpi, idx } of negKpiCols) {
+        negativeMetrics[kpi.key] = sanitizeNumber(getCol(idx));
+      }
+
       const finalId = recId && recId.startsWith('rec_') ? recId : `rec_imp_${Date.now()}_${i}`;
 
       if (existingIds.has(finalId)) {
@@ -2562,6 +2901,8 @@ export class DataService {
         teamName: effectiveTeamName,
         department: matchedUser.department || effectiveTeamName,
         profileCode: effectiveProfile,
+        entryType: csvEntryType,
+        ...(csvEntryType === 'daily' && csvEntryDate ? { entryDate: csvEntryDate, startDate: csvEntryDate, endDate: csvEntryDate } : {}),
         periodId,
         month,
         year,
@@ -2573,6 +2914,7 @@ export class DataService {
         followupsCompleted: followups,
         repeatClients: repeat,
         metrics,
+        ...(Object.keys(negativeMetrics).length > 0 ? { negativeMetrics } : {}),
         notes,
         submittedBy: 'csv_import',
         createdAt: new Date().toISOString(),
@@ -2698,13 +3040,14 @@ export class DataService {
         collection(db, 'kpiSettings'),
         (snapshot) => {
           if (!snapshot.empty) {
-            const kpis = snapshot.docs
+            const raw = snapshot.docs
               .map((d) => d.data() as KPIConfig)
               .sort((a, b) => a.order - b.order);
+            const kpis = mergeDefaultNegativeKPIs(raw);
             saveToStorage(LS_KEYS.KPIS, kpis);
             callback(kpis);
           } else {
-            const cached = getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS);
+            const cached = mergeDefaultNegativeKPIs(getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS));
             callback(cached);
           }
         },
@@ -2713,7 +3056,7 @@ export class DataService {
             handleFirestoreError(error, OperationType.LIST, 'kpiSettings');
           }
           console.warn('Real-time KPIs subscription warning:', error);
-          const cached = getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS);
+          const cached = mergeDefaultNegativeKPIs(getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS));
           callback(cached);
         }
       );
@@ -2913,7 +3256,7 @@ export class DataService {
   public static async getAuthorizedTeamLeaderboard(
     actor: { uid?: string; userId?: string; email?: string; name?: string; role?: string },
     requestedTeamId: string,
-    options: { month?: string; year?: number; periodId?: string } = {}
+    options: { month?: string; year?: number; periodId?: string; periodType?: PMPeriodType; date?: string } = {}
   ) {
     const { user: authActor, roles } = await PermissionService.resolveAuthoritativeActor(actor);
     const [settings, users, records, kpis] = await Promise.all([
@@ -2966,7 +3309,9 @@ export class DataService {
       options.periodId || 'all',
       requestedTeamId,
       teams,
-      profiles
+      profiles,
+      options.periodType || 'weekly',
+      options.date
     );
   }
 

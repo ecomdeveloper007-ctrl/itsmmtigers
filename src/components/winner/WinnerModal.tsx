@@ -4,6 +4,8 @@ import { usePermissions } from '../../context/PermissionContext';
 import confetti from 'canvas-confetti';
 import { SalesWinnerSection } from './SalesWinnerSection';
 import { getKPIsForUser } from '../../services/calculationService';
+import { formatISODateShort, getMonthDateRange, normalizePMEntryType } from '../../utils/monthUtils';
+import { PMPeriodType } from '../../types';
 import {
   Trophy,
   Crown,
@@ -29,8 +31,13 @@ export const WinnerModal: React.FC = () => {
     leaderboardData,
     teamLeaderboards,
     teams,
+    periods,
     selectedMonth,
     selectedYear,
+    selectedPeriodType,
+    setSelectedPeriodType,
+    selectedDate,
+    selectedPeriodId,
     settings,
     kpis,
   } = useApp();
@@ -231,14 +238,72 @@ export const WinnerModal: React.FC = () => {
                   <Sparkles className="w-3.5 h-3.5" />
                 </div>
 
-                <h1 className="text-2xl sm:text-4xl font-black text-[#101010] uppercase tracking-tight">
-                  {selectedDivTeam
-                    ? `${selectedDivTeam.name} Champion`
-                    : 'Winner of the Month'}
-                </h1>
-                <p className="text-sm text-[#666666] font-semibold">
-                  Performance Period: <strong className="text-[#101010]">{selectedMonth} {selectedYear}</strong>
-                </p>
+                {(() => {
+                  const wkObj =
+                    selectedPeriodId && selectedPeriodId !== 'all'
+                      ? periods.find(
+                          (p) => p.id === selectedPeriodId && normalizePMEntryType(p.periodType) === 'weekly'
+                        )
+                      : undefined;
+                  const monthRange = getMonthDateRange(selectedMonth, selectedYear);
+                  const headlineTitle = selectedDivTeam
+                    ? `${selectedDivTeam.name} ${
+                        selectedPeriodType === 'daily'
+                          ? 'Daily'
+                          : selectedPeriodType === 'monthly'
+                          ? 'Monthly'
+                          : 'Weekly'
+                      } Champion`
+                    : selectedPeriodType === 'daily'
+                    ? 'Winner of the Day'
+                    : selectedPeriodType === 'monthly'
+                    ? 'Winner of the Month'
+                    : wkObj
+                    ? 'Winner of the Week'
+                    : 'Winner of the Month';
+
+                  const periodSummaryText =
+                    selectedPeriodType === 'daily'
+                      ? selectedDate && selectedDate !== 'all'
+                        ? `Daily Entry — ${formatISODateShort(selectedDate)}`
+                        : `Daily Entries — All Days (${selectedMonth} ${selectedYear})`
+                      : selectedPeriodType === 'monthly'
+                      ? `Monthly Cycle — ${selectedMonth} ${selectedYear} (${monthRange.label})`
+                      : wkObj
+                      ? `${wkObj.weekName} — ${selectedMonth} ${selectedYear}`
+                      : `Weekly Consolidated — ${selectedMonth} ${selectedYear}`;
+
+                  return (
+                    <>
+                      <h1 className="text-2xl sm:text-4xl font-black text-[#101010] uppercase tracking-tight">
+                        {headlineTitle}
+                      </h1>
+                      <p className="text-sm text-[#666666] font-semibold">
+                        Performance Period: <strong className="text-[#101010]">{periodSummaryText}</strong>
+                      </p>
+                    </>
+                  );
+                })()}
+
+                {/* Cadence Switcher (Daily / Weekly / Monthly) */}
+                <div className="flex items-center justify-center pt-1 print:hidden">
+                  <div className="inline-flex items-center p-1 rounded-xl bg-[#f0f4ec] border border-[#e2ebd9] gap-1">
+                    {(['daily', 'weekly', 'monthly'] as PMPeriodType[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setSelectedPeriodType(mode)}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-black capitalize transition-all cursor-pointer ${
+                          selectedPeriodType === mode
+                            ? 'bg-[#101010] text-[#8cc540] shadow-xs'
+                            : 'text-[#666666] hover:text-[#101010]'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
                 {/* Dynamic Division Switching Buttons */}
                 {(canViewAllTeamLeaderboards || activeTeams.length > 1) && (
@@ -325,7 +390,7 @@ export const WinnerModal: React.FC = () => {
                           Top Weighted Achievement across configured division KPIs
                         </p>
 
-                        <div className="pt-3 flex flex-wrap items-center justify-center sm:justify-start gap-4 tabular-nums">
+                        <div className="pt-3 flex flex-wrap items-center justify-center sm:justify-start gap-3 tabular-nums">
                           <div className="px-4 py-2 rounded-xl bg-white border border-[#e2ebd9] shadow-sm">
                             <span className="text-[11px] font-black text-[#666666] uppercase tracking-wider block">
                               Final Score
@@ -340,7 +405,33 @@ export const WinnerModal: React.FC = () => {
 
                           <div className="px-4 py-2 rounded-xl bg-[#f3f8ef] border border-[#8cc540]/40 shadow-sm">
                             <span className="text-[11px] font-black text-[#436320] uppercase tracking-wider block">
-                              Overall Achievement
+                              Positive Score
+                            </span>
+                            <div className="flex items-baseline gap-1">
+                              <span className="text-2xl sm:text-3xl font-black text-[#436320]">
+                                {winner.positiveScoreDisplay ?? winner.finalScoreDisplay}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="px-4 py-2 rounded-xl bg-rose-50 border border-rose-200 shadow-sm">
+                            <span className="text-[11px] font-black text-rose-800 uppercase tracking-wider block">
+                              Penalties
+                            </span>
+                            <div className="flex items-baseline gap-1">
+                              <span className="text-xl sm:text-2xl font-black text-rose-700">
+                                -{(winner.totalPenalty ?? 0).toFixed(2)}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-rose-700 font-bold block">
+                              Cancel: -{(winner.cancellationPenalty ?? 0).toFixed(2)} · Review: -
+                              {(winner.reviewPenalty ?? 0).toFixed(2)}
+                            </span>
+                          </div>
+
+                          <div className="px-4 py-2 rounded-xl bg-[#f3f8ef] border border-[#8cc540]/40 shadow-sm">
+                            <span className="text-[11px] font-black text-[#436320] uppercase tracking-wider block">
+                              Achievement
                             </span>
                             <div className="flex items-baseline gap-1">
                               <span className="text-2xl sm:text-3xl font-black text-[#436320]">
@@ -447,6 +538,14 @@ export const WinnerModal: React.FC = () => {
                               </span>
                               <span className="text-xs text-[#888888] font-bold">/ 100</span>
                             </div>
+                            <p className="text-[10px] font-semibold text-[#555555] tabular-nums mt-0.5">
+                              Pos: {top3[1].positiveScoreDisplay ?? top3[1].finalScoreDisplay} ·{' '}
+                              <span className="text-rose-700 font-bold">
+                                Pen: -{(top3[1].totalPenalty ?? 0).toFixed(2)} (C:-
+                                {(top3[1].cancellationPenalty ?? 0).toFixed(2)} R:-
+                                {(top3[1].reviewPenalty ?? 0).toFixed(2)})
+                              </span>
+                            </p>
                           </div>
                         </div>
 
@@ -497,6 +596,14 @@ export const WinnerModal: React.FC = () => {
                               </span>
                               <span className="text-xs text-[#888888] font-bold">/ 100</span>
                             </div>
+                            <p className="text-[10px] font-semibold text-[#555555] tabular-nums mt-0.5">
+                              Pos: {top3[2].positiveScoreDisplay ?? top3[2].finalScoreDisplay} ·{' '}
+                              <span className="text-rose-700 font-bold">
+                                Pen: -{(top3[2].totalPenalty ?? 0).toFixed(2)} (C:-
+                                {(top3[2].cancellationPenalty ?? 0).toFixed(2)} R:-
+                                {(top3[2].reviewPenalty ?? 0).toFixed(2)})
+                              </span>
+                            </p>
                           </div>
                         </div>
 
@@ -537,7 +644,15 @@ export const WinnerModal: React.FC = () => {
                               <span className="font-black text-[#666666] w-6">#{item.rank}</span>
                               <span className="font-bold text-[#101010]">{item.userName}</span>
                             </div>
-                            <div className="flex items-center gap-4">
+                            <div className="flex items-center gap-3">
+                              <span className="text-[#666666] font-medium hidden sm:inline">
+                                Pos: {item.positiveScoreDisplay ?? item.finalScoreDisplay}
+                              </span>
+                              {(item.totalPenalty ?? 0) > 0 && (
+                                <span className="text-rose-600 font-bold">
+                                  -{(item.totalPenalty ?? 0).toFixed(2)} pen
+                                </span>
+                              )}
                               <span className="text-[#666666] font-medium">
                                 {sym}
                                 {(item.revenueGenerated ?? 0).toLocaleString()}

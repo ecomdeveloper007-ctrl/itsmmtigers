@@ -75,12 +75,16 @@ export const SalesReportsView: React.FC = () => {
     }
     let csv = '';
     if (reportType === 'leaderboard') {
-      csv = `Rank,Employee,Department,Profile,Reachouts,Conversions,Order Value,Followups,Conversion Rate,Score\n`;
+      csv = `Rank,Employee,Department,Profile,Reachouts,Conversions,Order Value,Followups,Conversion Rate,Positive Score,Cancellation Penalty,Negative Review Penalty,Total Penalty,Final Score\n`;
       items.forEach((i) => {
         const reachouts = i.reachouts ?? i.totalReachout ?? 0;
         const conversions = i.conversions ?? i.orderConvert ?? 0;
         const followups = i.followups ?? i.followupSent ?? 0;
-        csv += `${i.rank},"${i.employeeName}","${i.department}","${i.profileCode}",${reachouts},${conversions},${i.orderValue || 0},${followups},${i.conversionRate}%,${i.totalPerformanceScore}\n`;
+        const posScore = i.positivePerformanceScore ?? i.totalPerformanceScore;
+        const cancelPen = i.cancellationPenalty ?? 0;
+        const revPen = i.reviewPenalty ?? 0;
+        const totPen = i.totalPenalty ?? 0;
+        csv += `${i.rank},"${i.employeeName}","${i.department}","${i.profileCode}",${reachouts},${conversions},${i.orderValue || 0},${followups},${i.conversionRate}%,${posScore},${cancelPen},${revPen},${totPen},${i.totalPerformanceScore}\n`;
       });
     } else if (reportType === 'department') {
       csv = `Department,Employees,Reachouts,Conversions,Order Value,Followups,Conversion Rate,Avg Score\n`;
@@ -225,7 +229,11 @@ export const SalesReportsView: React.FC = () => {
                   <th className="p-3 text-right">Conversions</th>
                   <th className="p-3 text-right">Order Value</th>
                   <th className="p-3 text-right">Conv. Rate</th>
-                  <th className="p-3 text-right">Score</th>
+                  <th className="p-3 text-right">Pos. Score</th>
+                  <th className="p-3 text-right">Cancel Pen.</th>
+                  <th className="p-3 text-right">Review Pen.</th>
+                  <th className="p-3 text-right">Total Pen.</th>
+                  <th className="p-3 text-right">Final Score</th>
                   <th className="p-3 text-center">Status</th>
                 </tr>
               </thead>
@@ -240,6 +248,18 @@ export const SalesReportsView: React.FC = () => {
                     <td className="p-3 text-right font-bold text-[#101010] tabular-nums">{i.conversions ?? i.orderConvert ?? 0}</td>
                     <td className="p-3 text-right font-bold text-amber-800 tabular-nums">{currSymbol}{(i.orderValue || 0).toLocaleString()}</td>
                     <td className="p-3 text-right font-black text-emerald-700 tabular-nums">{i.conversionRate}%</td>
+                    <td className="p-3 text-right font-bold text-[#436320] tabular-nums">
+                      {(i.positivePerformanceScore ?? i.totalPerformanceScore).toFixed(2)}
+                    </td>
+                    <td className="p-3 text-right font-semibold text-rose-600 tabular-nums">
+                      {(i.cancellationPenalty ?? 0) > 0 ? `-${(i.cancellationPenalty ?? 0).toFixed(2)}` : '0.00'}
+                    </td>
+                    <td className="p-3 text-right font-semibold text-rose-600 tabular-nums">
+                      {(i.reviewPenalty ?? 0) > 0 ? `-${(i.reviewPenalty ?? 0).toFixed(2)}` : '0.00'}
+                    </td>
+                    <td className="p-3 text-right font-bold text-rose-700 tabular-nums">
+                      {(i.totalPenalty ?? 0) > 0 ? `-${(i.totalPenalty ?? 0).toFixed(2)}` : '0.00'}
+                    </td>
                     <td className="p-3 text-right font-black text-base text-[#101010] tabular-nums">{i.totalPerformanceScore}</td>
                     <td className="p-3 text-center font-bold">
                       <span className={i.rewardEligibility === 'Eligible' ? 'text-emerald-700' : 'text-amber-600'}>

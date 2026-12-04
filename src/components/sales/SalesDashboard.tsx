@@ -124,6 +124,26 @@ export const SalesDashboard: React.FC = () => {
     myRecords.length > 0
       ? Math.round((myRecords.reduce((acc, r) => acc + (r.totalPerformanceScore || 0), 0) / myRecords.length) * 10) / 10
       : 0;
+  const myAvgPositiveScore =
+    myRecords.length > 0
+      ? Math.round(
+          (myRecords.reduce(
+            (acc, r) => acc + (r.positivePerformanceScore ?? r.totalPerformanceScore ?? 0),
+            0
+          ) /
+            myRecords.length) *
+            10
+        ) / 10
+      : 0;
+  const myTotalPenalty = Number(
+    myRecords.reduce((acc, r) => acc + (r.totalPenalty ?? 0), 0).toFixed(2)
+  );
+  const myCancellationPenalty = Number(
+    myRecords.reduce((acc, r) => acc + (r.cancellationPenalty ?? 0), 0).toFixed(2)
+  );
+  const myReviewPenalty = Number(
+    myRecords.reduce((acc, r) => acc + (r.reviewPenalty ?? 0), 0).toFixed(2)
+  );
 
   const summary = salesDashboardSummary;
   const items = salesLeaderboardData.items;
@@ -455,28 +475,40 @@ export const SalesDashboard: React.FC = () => {
                 <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight mt-2">
                   {winner.employeeName}
                 </h2>
-                <div className="flex flex-wrap items-center gap-2.5 mt-1.5">
+                <div className="flex flex-wrap items-center gap-2.5 mt-1.5 tabular-nums">
                   <span className="px-2 py-0.5 rounded text-xs font-black bg-[#8cc540] text-[#101010]">
                     {winner.profileCode}
                   </span>
                   <span className="text-xs font-bold text-white/90">
-                    Performance Score: <span className="text-[#8cc540] font-black text-sm">{winner.totalPerformanceScore}%</span>
+                    Final Score: <span className="text-[#8cc540] font-black text-sm">{winner.totalPerformanceScore}%</span>
                   </span>
+                  <span className="text-xs font-bold text-emerald-300">
+                    Pos: {(winner.positivePerformanceScore ?? winner.totalPerformanceScore).toFixed(2)}
+                  </span>
+                  {(winner.totalPenalty ?? 0) > 0 && (
+                    <span className="text-xs font-bold text-rose-300">
+                      Pen: -{(winner.totalPenalty ?? 0).toFixed(2)} (C:-{(winner.cancellationPenalty ?? 0).toFixed(1)} · R:-
+                      {(winner.reviewPenalty ?? 0).toFixed(1)})
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-white/70 mt-1 max-w-lg">
-                  Calculated automatically from existing performance score (50% Conversion, 20% Follow-ups, 30% Order Value).
+                  Calculated automatically from positive KPIs (50% Conversion, 20% Follow-ups, 30% Order Value) minus negative KPI penalties.
                 </p>
               </div>
             </div>
 
             {/* Winner Score & Metrics Matrix */}
-            <div className="flex flex-wrap items-center gap-3 sm:gap-4 bg-black/40 backdrop-blur-md p-4 rounded-2xl border border-white/15">
+            <div className="flex flex-wrap items-center gap-3 sm:gap-4 bg-black/40 backdrop-blur-md p-4 rounded-2xl border border-white/15 tabular-nums">
               <div className="text-center px-2">
-                <span className="text-[10px] uppercase font-bold tracking-wider text-white/60 block">Performance Score</span>
+                <span className="text-[10px] uppercase font-bold tracking-wider text-white/60 block">Final Score</span>
                 <span className="text-2xl sm:text-3xl font-black text-[#8cc540]">
                   {winner.totalPerformanceScore}%
                 </span>
-                <span className="text-[10px] text-white/60 block">Overall Score</span>
+                <span className="text-[10px] text-white/60 block">
+                  Pos {(winner.positivePerformanceScore ?? winner.totalPerformanceScore).toFixed(1)} · Pen -
+                  {(winner.totalPenalty ?? 0).toFixed(1)}
+                </span>
               </div>
 
               <div className="h-10 w-px bg-white/15" />
@@ -694,16 +726,20 @@ export const SalesDashboard: React.FC = () => {
           </div>
 
           {/* 6. My Performance Score */}
-          <div className="p-4 rounded-2xl bg-[#f3f8ef] border border-[#8cc540]/50 shadow-xs space-y-1">
+          <div className="p-4 rounded-2xl bg-[#f3f8ef] border border-[#8cc540]/50 shadow-xs space-y-1 tabular-nums">
             <div className="flex items-center justify-between text-[#436320]">
-              <span className="text-[10px] font-black uppercase tracking-wider">My Total Score</span>
+              <span className="text-[10px] font-black uppercase tracking-wider">My Final Score</span>
               <Award className="w-4 h-4" />
             </div>
             <div className="text-2xl font-black text-[#101010]">
               {myAvgScore} <span className="text-xs text-[#598327]">/100</span>
             </div>
             <div className="text-[10px] text-[#598327] font-bold">
-              {myAvgScore >= 90 ? 'Platinum Tier' : myAvgScore >= 80 ? 'Gold Tier' : myAvgScore >= 70 ? 'Silver Tier' : 'Developing'}
+              Pos: {myAvgPositiveScore} ·{' '}
+              <span className={myTotalPenalty > 0 ? 'text-rose-700' : 'text-[#598327]'}>
+                Pen: -{myTotalPenalty.toFixed(2)} (C:-{myCancellationPenalty.toFixed(1)} R:-
+                {myReviewPenalty.toFixed(1)})
+              </span>
             </div>
           </div>
         </div>
@@ -763,7 +799,9 @@ export const SalesDashboard: React.FC = () => {
                 <th className="p-3.5 text-right">Conv. Rate (50%)</th>
                 <th className="p-3.5 text-right">Follow-ups (20%)</th>
                 <th className="p-3.5 text-right">Order Value (30%)</th>
-                <th className="p-3.5 text-right">Performance Score</th>
+                <th className="p-3.5 text-right">Pos. Score</th>
+                <th className="p-3.5 text-right">Penalties</th>
+                <th className="p-3.5 text-right">Final Score</th>
                 <th className="p-3.5 text-center">Winner / Status</th>
               </tr>
             </thead>
@@ -868,8 +906,30 @@ export const SalesDashboard: React.FC = () => {
                         {currSymbol}{(item.orderValue || 0).toLocaleString()}
                       </td>
 
+                      {/* Positive Score */}
+                      <td className="p-3.5 text-right font-bold text-[#436320] tabular-nums">
+                        {(item.positivePerformanceScore ?? item.totalPerformanceScore).toFixed(2)}
+                      </td>
+
+                      {/* Negative Penalties */}
+                      <td className="p-3.5 text-right tabular-nums">
+                        {(item.totalPenalty ?? 0) > 0 ? (
+                          <div>
+                            <div className="font-black text-rose-600">
+                              -{(item.totalPenalty ?? 0).toFixed(2)}
+                            </div>
+                            <div className="text-[10px] text-[#666666]">
+                              C:-{(item.cancellationPenalty ?? 0).toFixed(1)} · R:-
+                              {(item.reviewPenalty ?? 0).toFixed(1)}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[#888888] font-medium">0.00</span>
+                        )}
+                      </td>
+
                       {/* Performance Score */}
-                      <td className="p-3.5 text-right font-black text-base text-[#101010]">
+                      <td className="p-3.5 text-right font-black text-base text-[#101010] tabular-nums">
                         {item.totalPerformanceScore}%
                       </td>
 
@@ -894,7 +954,7 @@ export const SalesDashboard: React.FC = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan={10} className="p-8 text-center text-xs text-[#777777]">
+                  <td colSpan={12} className="p-8 text-center text-xs text-[#777777]">
                     No sales performers match the current filter criteria.
                   </td>
                 </tr>

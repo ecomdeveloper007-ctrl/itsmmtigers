@@ -65,6 +65,7 @@ export const TeamDashboardSwitcher: React.FC = () => {
     teams,
     teamLeaderboards,
     settings,
+    selectedPeriodType,
   } = useApp();
   const { filterLeaderboardTeams, canViewAllTeamLeaderboards } = usePermissions();
 
@@ -95,6 +96,10 @@ export const TeamDashboardSwitcher: React.FC = () => {
           <div>
             <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-wider text-[#436320]">
               <span>Team-Wise Dashboard</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#598327]">
+                {selectedPeriodType} View
+              </span>
               <span aria-hidden="true">·</span>
               <span className="text-[#598327]">
                 {showSwitcher ? 'Division Filter' : 'Assigned Team Scope'}

@@ -12,6 +12,18 @@ import {
   SalesEmployeeHistoryComparison,
   SalesMonthlyAggregation,
 } from '../types/sales';
+import {
+  KPIConfig,
+  NegativeKPISnapshotEntry,
+  NegativeKPIScoreBreakdown,
+} from '../types';
+import {
+  DEFAULT_NEGATIVE_KPIS,
+  buildNegativeKpiSnapshot,
+  extractRecordNegativePenalties,
+  getNegativeKPIsForUser,
+  inferNegativeCategory,
+} from './calculationService';
 
 /**
  * Default configurable reward slabs per profile (INR Currency)
@@ -350,12 +362,21 @@ export function computeCompleteSalesRecord(
     orderConvert?: number;
     repeatOrders?: number;
     followupSent?: number;
+    negativeMetrics?: Record<string, number>;
+    negativeKpiSnapshot?: NegativeKPISnapshotEntry[];
+    positivePerformanceScore?: number;
+    cancellationPenalty?: number;
+    reviewPenalty?: number;
+    otherPenalty?: number;
+    totalPenalty?: number;
     managerRemarks?: string;
     submittedBy?: string;
     createdAt?: string;
     updatedAt?: string;
   },
-  settings: SalesRewardSettings
+  settings: SalesRewardSettings,
+  negativeKPIs?: KPIConfig[],
+  options?: { preserveNegativeSnapshot?: boolean }
 ): SalesPerformanceRecord {
   const profileCode = raw.profileCode;
   const config = getProfileSettings(settings, profileCode);
@@ -377,7 +398,52 @@ export function computeCompleteSalesRecord(
     { reachouts, conversions, followups, orderValue },
     config
   );
-  const rewardInfo = calculateReward(scoreBreakdown.totalPerformanceScore, config);
+  const positiveScore = scoreBreakdown.totalPerformanceScore;
+
+  // Negative KPI deduction handling with strict snapshot preservation when requested
+  let cancellationPenalty = 0;
+  let reviewPenalty = 0;
+  let otherPenalty = 0;
+  let totalPenalty = 0;
+  let negativeMetrics: Record<string, number> | undefined;
+  let negativeKpiSnapshot: NegativeKPISnapshotEntry[] | undefined;
+
+  if (options?.preserveNegativeSnapshot && Array.isArray(raw.negativeKpiSnapshot)) {
+    const extracted = extractRecordNegativePenalties(raw, negativeKPIs || DEFAULT_NEGATIVE_KPIS, positiveScore);
+    cancellationPenalty = extracted.cancellationPenalty;
+    reviewPenalty = extracted.reviewPenalty;
+    otherPenalty = extracted.otherPenalty;
+    totalPenalty = extracted.totalPenalty;
+    negativeMetrics = Object.keys(extracted.metrics).length > 0 ? extracted.metrics : raw.negativeMetrics;
+    negativeKpiSnapshot = extracted.snapshot;
+  } else if (raw.negativeMetrics && Object.keys(raw.negativeMetrics).length > 0) {
+    const cleanNegMetrics: Record<string, number> = {};
+    Object.entries(raw.negativeMetrics).forEach(([k, v]) => {
+      cleanNegMetrics[k] = sanitizeSalesNumber(v);
+    });
+    const scopedNegKpis =
+      negativeKPIs && negativeKPIs.length > 0
+        ? getNegativeKPIsForUser(negativeKPIs, { team: department, department, profileCode })
+        : getNegativeKPIsForUser(DEFAULT_NEGATIVE_KPIS, { team: department, department, profileCode });
+    const built = buildNegativeKpiSnapshot(cleanNegMetrics, scopedNegKpis.length > 0 ? scopedNegKpis : DEFAULT_NEGATIVE_KPIS, positiveScore);
+    cancellationPenalty = built.cancellationPenalty;
+    reviewPenalty = built.reviewPenalty;
+    otherPenalty = built.otherPenalty;
+    totalPenalty = built.totalPenalty;
+    negativeMetrics = cleanNegMetrics;
+    negativeKpiSnapshot = built.snapshot;
+  } else if (Array.isArray(raw.negativeKpiSnapshot)) {
+    const extracted = extractRecordNegativePenalties(raw, negativeKPIs || DEFAULT_NEGATIVE_KPIS, positiveScore);
+    cancellationPenalty = extracted.cancellationPenalty;
+    reviewPenalty = extracted.reviewPenalty;
+    otherPenalty = extracted.otherPenalty;
+    totalPenalty = extracted.totalPenalty;
+    negativeMetrics = extracted.metrics;
+    negativeKpiSnapshot = extracted.snapshot;
+  }
+
+  const finalScore = Math.max(0, Math.min(positiveScore, Number((positiveScore - totalPenalty).toFixed(2))));
+  const rewardInfo = calculateReward(finalScore, config);
 
   const now = new Date().toISOString();
   const id = raw.id || (entryType === 'daily' && entryDate
@@ -413,7 +479,16 @@ export function computeCompleteSalesRecord(
     followupScore: scoreBreakdown.followupScore,
     orderValueScore: scoreBreakdown.orderValueScore,
     reachoutScore: 0, // 0% Weight!
-    totalPerformanceScore: scoreBreakdown.totalPerformanceScore,
+    positivePerformanceScore: positiveScore,
+    totalPerformanceScore: finalScore,
+    ...(negativeMetrics ? { negativeMetrics } : {}),
+    ...(negativeKpiSnapshot ? { negativeKpiSnapshot } : {}),
+    ...(totalPenalty > 0 || negativeKpiSnapshot ? {
+      cancellationPenalty,
+      reviewPenalty,
+      otherPenalty,
+      totalPenalty,
+    } : {}),
     rewardEligibility: rewardInfo.rewardEligibility,
     ineligibilityReason: rewardInfo.ineligibilityReason || '',
     rewardLevel: rewardInfo.rewardLevel || 'None',
@@ -455,6 +530,81 @@ export function getMonthAndYearFromDate(dateStr: string): { month: string; year:
  * by aggregating underlying daily records into their corresponding weekly record so that
  * no double-counting occurs.
  */
+function mergeNegativeSnapshotsFromRecords(recs: {
+  negativeMetrics?: Record<string, number>;
+  negativeKpiSnapshot?: NegativeKPISnapshotEntry[];
+  positivePerformanceScore?: number;
+  totalPerformanceScore?: number;
+  cancellationPenalty?: number;
+  reviewPenalty?: number;
+  otherPenalty?: number;
+  totalPenalty?: number;
+}[]): {
+  negativeMetrics?: Record<string, number>;
+  negativeKpiSnapshot?: NegativeKPISnapshotEntry[];
+  cancellationPenalty: number;
+  reviewPenalty: number;
+  otherPenalty: number;
+  totalPenalty: number;
+  negativeBreakdown: NegativeKPIScoreBreakdown[];
+} {
+  let cancellationPenalty = 0;
+  let reviewPenalty = 0;
+  let otherPenalty = 0;
+  const mergedMetrics: Record<string, number> = {};
+  const snapMap = new Map<string, NegativeKPISnapshotEntry>();
+
+  for (const r of recs) {
+    const ext = extractRecordNegativePenalties(r, DEFAULT_NEGATIVE_KPIS, r.positivePerformanceScore ?? r.totalPerformanceScore ?? 100);
+    cancellationPenalty += ext.cancellationPenalty;
+    reviewPenalty += ext.reviewPenalty;
+    otherPenalty += ext.otherPenalty;
+
+    Object.entries(ext.metrics).forEach(([k, v]) => {
+      mergedMetrics[k] = (mergedMetrics[k] || 0) + sanitizeSalesNumber(v);
+    });
+
+    ext.snapshot.forEach((s) => {
+      const key = s.kpiId || s.key;
+      const prev = snapMap.get(key);
+      if (prev) {
+        prev.count += sanitizeSalesNumber(s.count);
+        prev.penaltyDeducted = Math.round((prev.penaltyDeducted + sanitizeSalesNumber(s.penaltyDeducted)) * 100) / 100;
+      } else {
+        snapMap.set(key, { ...s });
+      }
+    });
+  }
+
+  cancellationPenalty = Math.round(cancellationPenalty * 100) / 100;
+  reviewPenalty = Math.round(reviewPenalty * 100) / 100;
+  otherPenalty = Math.round(otherPenalty * 100) / 100;
+  const totalPenalty = Math.round((cancellationPenalty + reviewPenalty + otherPenalty) * 100) / 100;
+  const snapshot = Array.from(snapMap.values());
+
+  const negativeBreakdown: NegativeKPIScoreBreakdown[] = snapshot.map((s) => ({
+    kpiId: s.kpiId,
+    kpiKey: s.key,
+    kpiName: s.name,
+    category: s.category || inferNegativeCategory({ key: s.key, name: s.name }),
+    calculationType: s.calculationType || 'per_occurrence',
+    count: sanitizeSalesNumber(s.count),
+    penaltyPoints: sanitizeSalesNumber(s.penaltyPoints),
+    ...(s.maxPenalty ? { maxPenalty: s.maxPenalty } : {}),
+    penaltyDeducted: sanitizeSalesNumber(s.penaltyDeducted),
+  }));
+
+  return {
+    negativeMetrics: Object.keys(mergedMetrics).length > 0 ? mergedMetrics : undefined,
+    negativeKpiSnapshot: snapshot.length > 0 ? snapshot : undefined,
+    cancellationPenalty,
+    reviewPenalty,
+    otherPenalty,
+    totalPenalty,
+    negativeBreakdown,
+  };
+}
+
 export function normalizeAndAggregateRecords(
   records: SalesPerformanceRecord[],
   settings: SalesRewardSettings
@@ -489,6 +639,8 @@ export function normalizeAndAggregateRecords(
         totalOrderValue += d.orderValue ?? 0;
       }
 
+      const negMerged = mergeNegativeSnapshotsFromRecords(dailyRecs);
+
       const consolidated = computeCompleteSalesRecord(
         {
           id: `aggregated_${first.employeeId}_${first.profileCode}_${first.week.replace(/\s+/g, '_')}_${first.month}_${first.year}`,
@@ -503,9 +655,17 @@ export function normalizeAndAggregateRecords(
           conversions: totalConversions,
           followups: totalFollowups,
           orderValue: totalOrderValue,
+          negativeMetrics: negMerged.negativeMetrics,
+          negativeKpiSnapshot: negMerged.negativeKpiSnapshot,
+          cancellationPenalty: negMerged.cancellationPenalty,
+          reviewPenalty: negMerged.reviewPenalty,
+          otherPenalty: negMerged.otherPenalty,
+          totalPenalty: negMerged.totalPenalty,
           managerRemarks: `Aggregated from ${dailyRecs.length} daily performance ${dailyRecs.length === 1 ? 'entry' : 'entries'}.`,
         },
-        settings
+        settings,
+        undefined,
+        { preserveNegativeSnapshot: true }
       );
       consolidated.entryType = 'weekly';
       result.push(consolidated);
@@ -622,7 +782,15 @@ export function aggregateMonthlyRecords(
   const monthlyFollowupScore = calculateMetricScore(totalFollowups, (config.followupTarget || 100) * weeksCount, config.followupWeight ?? 20);
   const monthlyOrderValueScore = calculateMetricScore(totalOrderValue, (config.orderValueTarget || 100000) * weeksCount, config.orderValueWeight ?? 30);
 
-  const monthlyPerformanceScore = Math.min(100, Number((monthlyConversionScore + monthlyFollowupScore + monthlyOrderValueScore).toFixed(2)));
+  const positiveMonthlyPerformanceScore = Math.min(100, Number((monthlyConversionScore + monthlyFollowupScore + monthlyOrderValueScore).toFixed(2)));
+  const negMerged = mergeNegativeSnapshotsFromRecords(empProfileWeekly);
+  const monthlyPerformanceScore = Math.max(
+    0,
+    Math.min(
+      positiveMonthlyPerformanceScore,
+      Number((positiveMonthlyPerformanceScore - negMerged.totalPenalty).toFixed(2))
+    )
+  );
   const rewardInfo = calculateReward(monthlyPerformanceScore, config);
 
   return {
@@ -640,6 +808,11 @@ export function aggregateMonthlyRecords(
     totalFollowups,
     totalOrderValue,
     avgWeeklyScore,
+    positiveMonthlyPerformanceScore,
+    cancellationPenalty: negMerged.cancellationPenalty,
+    reviewPenalty: negMerged.reviewPenalty,
+    otherPenalty: negMerged.otherPenalty,
+    totalPenalty: negMerged.totalPenalty,
     monthlyPerformanceScore,
     rewardLevel: rewardInfo.rewardLevel,
     rewardAmount: rewardInfo.rewardAmount,
@@ -771,7 +944,9 @@ export function calculateSalesLeaderboard(
       const convScore = calculateMetricScore(convRate, config.conversionTarget || 10, config.conversionWeight ?? 50);
       const folScore = calculateMetricScore(totFollowups, (config.followupTarget || 100) * weeksCount, config.followupWeight ?? 20);
       const ordScore = calculateMetricScore(totOrderVal, (config.orderValueTarget || 100000) * weeksCount, config.orderValueWeight ?? 30);
-      const totScore = Math.min(100, Number((convScore + folScore + ordScore).toFixed(2)));
+      const posScore = Math.min(100, Number((convScore + folScore + ordScore).toFixed(2)));
+      const negMerged = mergeNegativeSnapshotsFromRecords(groupRecs);
+      const totScore = Math.max(0, Math.min(posScore, Number((posScore - negMerged.totalPenalty).toFixed(2))));
 
       const monthlyRec: SalesPerformanceRecord = {
         ...first,
@@ -787,7 +962,14 @@ export function calculateSalesLeaderboard(
         followupScore: folScore,
         orderValueScore: ordScore,
         reachoutScore: 0,
+        positivePerformanceScore: posScore,
         totalPerformanceScore: totScore,
+        ...(negMerged.negativeMetrics ? { negativeMetrics: negMerged.negativeMetrics } : {}),
+        ...(negMerged.negativeKpiSnapshot ? { negativeKpiSnapshot: negMerged.negativeKpiSnapshot } : {}),
+        cancellationPenalty: negMerged.cancellationPenalty,
+        reviewPenalty: negMerged.reviewPenalty,
+        otherPenalty: negMerged.otherPenalty,
+        totalPenalty: negMerged.totalPenalty,
         rewardEligibility: totReachouts >= ((config.reachoutBenchmark || 200) * weeksCount) * 0.5 ? 'Eligible' : 'Not Eligible',
         rewardLevel: calculateReward(totScore, config).rewardLevel,
         rewardAmount: calculateReward(totScore, config).rewardAmount,
@@ -815,6 +997,9 @@ export function calculateSalesLeaderboard(
     items = profileSpecificRecs.map((rec) => {
       const emp = empMap.get(rec.employeeId);
       const config = getProfileSettings(settings, rec.profileCode);
+      const negInfo = mergeNegativeSnapshotsFromRecords([rec]);
+      const positiveScore = rec.positivePerformanceScore ?? Number(Math.min(100, rec.conversionScore + rec.followupScore + rec.orderValueScore).toFixed(2));
+      const finalScore = rec.totalPerformanceScore;
 
       const conversionAchievementPct = config.conversionTarget > 0 ? Number(((rec.conversionRate / config.conversionTarget) * 100).toFixed(1)) : 0;
       const followupAchievementPct = config.followupTarget > 0 ? Number((((rec.followups ?? rec.followupSent ?? 0) / config.followupTarget) * 100).toFixed(1)) : 0;
@@ -822,13 +1007,19 @@ export function calculateSalesLeaderboard(
       const reachoutBenchmarkPct = (config.reachoutBenchmark || 200) > 0 ? Number((((rec.reachouts ?? rec.totalReachout ?? 0) / (config.reachoutBenchmark || 200)) * 100).toFixed(1)) : 0;
 
       let performanceBand: 'Platinum Tier' | 'Gold Tier' | 'Silver Tier' | 'Bronze Tier' | 'Developing' = 'Developing';
-      if (rec.totalPerformanceScore >= 90) performanceBand = 'Platinum Tier';
-      else if (rec.totalPerformanceScore >= 80) performanceBand = 'Gold Tier';
-      else if (rec.totalPerformanceScore >= 70) performanceBand = 'Silver Tier';
-      else if (rec.totalPerformanceScore >= 60) performanceBand = 'Bronze Tier';
+      if (finalScore >= 90) performanceBand = 'Platinum Tier';
+      else if (finalScore >= 80) performanceBand = 'Gold Tier';
+      else if (finalScore >= 70) performanceBand = 'Silver Tier';
+      else if (finalScore >= 60) performanceBand = 'Bronze Tier';
 
       return {
         ...rec,
+        positivePerformanceScore: positiveScore,
+        cancellationPenalty: negInfo.cancellationPenalty,
+        reviewPenalty: negInfo.reviewPenalty,
+        otherPenalty: negInfo.otherPenalty,
+        totalPenalty: negInfo.totalPenalty,
+        negativeBreakdown: negInfo.negativeBreakdown,
         rank: 0,
         avatarUrl: emp?.avatarUrl,
         assignedProfiles: emp?.assignedProfiles || (emp?.profileCode ? [emp.profileCode] : [rec.profileCode]),
@@ -857,6 +1048,7 @@ export function calculateSalesLeaderboard(
       let totalFollowups = 0;
       let totalOrderValue = 0;
       let scoreSum = 0;
+      let positiveScoreSum = 0;
       let totalRewardAmount = 0;
 
       const profileCodesUsed = Array.from(new Set(empRecs.map((r) => r.profileCode)));
@@ -867,12 +1059,16 @@ export function calculateSalesLeaderboard(
         totalFollowups += r.followups ?? r.followupSent ?? 0;
         totalOrderValue += r.orderValue ?? 0;
         scoreSum += r.totalPerformanceScore;
+        const recPos = r.positivePerformanceScore ?? Math.min(100, r.conversionScore + r.followupScore + r.orderValueScore);
+        positiveScoreSum += recPos;
         totalRewardAmount += r.rewardAmount ?? 0;
       }
 
       const conversionRate = calculateConversionRate(totalConversions, totalReachouts);
+      const negMerged = mergeNegativeSnapshotsFromRecords(empRecs);
       // Average score across profiles to maintain target integrity
       const avgPerformanceScore = Number((scoreSum / empRecs.length).toFixed(2));
+      const avgPositiveScore = Number((positiveScoreSum / empRecs.length).toFixed(2));
 
       let performanceBand: 'Platinum Tier' | 'Gold Tier' | 'Silver Tier' | 'Bronze Tier' | 'Developing' = 'Developing';
       if (avgPerformanceScore >= 90) performanceBand = 'Platinum Tier';
@@ -889,6 +1085,12 @@ export function calculateSalesLeaderboard(
         conversionRate,
         followups: totalFollowups,
         orderValue: totalOrderValue,
+        positivePerformanceScore: avgPositiveScore,
+        cancellationPenalty: empRecs.length === 1 ? negMerged.cancellationPenalty : Number((negMerged.cancellationPenalty / empRecs.length).toFixed(2)),
+        reviewPenalty: empRecs.length === 1 ? negMerged.reviewPenalty : Number((negMerged.reviewPenalty / empRecs.length).toFixed(2)),
+        otherPenalty: empRecs.length === 1 ? negMerged.otherPenalty : Number((negMerged.otherPenalty / empRecs.length).toFixed(2)),
+        totalPenalty: empRecs.length === 1 ? negMerged.totalPenalty : Number((negMerged.totalPenalty / empRecs.length).toFixed(2)),
+        negativeBreakdown: negMerged.negativeBreakdown,
         totalPerformanceScore: avgPerformanceScore,
         rewardAmount: totalRewardAmount,
         rank: 0,
@@ -1017,6 +1219,11 @@ export function calculateSalesDashboardSummary(
   let totalFollowups = 0;
   let totalOrderValue = 0;
   let totalScoreSum = 0;
+  let totalPositiveScoreSum = 0;
+  let totalCancellationPenalty = 0;
+  let totalReviewPenalty = 0;
+  let totalOtherPenalty = 0;
+  let totalPenalty = 0;
   let totalRewards = 0;
   let eligibleCount = 0;
 
@@ -1029,6 +1236,11 @@ export function calculateSalesDashboardSummary(
     totalFollowups += item.followups ?? item.followupSent ?? 0;
     totalOrderValue += item.orderValue ?? 0;
     totalScoreSum += item.totalPerformanceScore;
+    totalPositiveScoreSum += item.positivePerformanceScore ?? item.totalPerformanceScore;
+    totalCancellationPenalty += item.cancellationPenalty ?? 0;
+    totalReviewPenalty += item.reviewPenalty ?? 0;
+    totalOtherPenalty += item.otherPenalty ?? 0;
+    totalPenalty += item.totalPenalty ?? 0;
     totalRewards += item.rewardAmount ?? 0;
     if (item.rewardEligibility === 'Eligible' && (item.rewardAmount ?? 0) > 0) {
       eligibleCount++;
@@ -1037,6 +1249,7 @@ export function calculateSalesDashboardSummary(
 
   const overallConversionRate = totalReachouts > 0 ? Number(((totalConversions / totalReachouts) * 100).toFixed(2)) : 0;
   const avgScore = items.length > 0 ? Number((totalScoreSum / items.length).toFixed(2)) : 0;
+  const avgPositiveScore = items.length > 0 ? Number((totalPositiveScoreSum / items.length).toFixed(2)) : 0;
 
   const activeEmployees = employees.filter((e) => e.status === 'active');
   const itEmployeesCount = activeEmployees.filter((e) => e.department === 'IT').length;
@@ -1064,6 +1277,11 @@ export function calculateSalesDashboardSummary(
     totalFollowups,
     totalOrderValue,
     avgScore,
+    avgPositiveScore,
+    totalCancellationPenalty: Number(totalCancellationPenalty.toFixed(2)),
+    totalReviewPenalty: Number(totalReviewPenalty.toFixed(2)),
+    totalOtherPenalty: Number(totalOtherPenalty.toFixed(2)),
+    totalPenalty: Number(totalPenalty.toFixed(2)),
     totalRewards,
     eligibleCount,
     topSalesPerformer,

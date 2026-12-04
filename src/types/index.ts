@@ -224,22 +224,36 @@ export type KPIScoringMethod =
 
 export type KPIStatus = 'active' | 'inactive' | 'archived';
 
+export type KPIType = 'positive' | 'negative';
+
+export type NegativeKPICalculationType = 'per_occurrence' | 'fixed_deduction' | 'percentage';
+
+export type NegativeKPICategory = 'cancellation' | 'review' | 'other';
+
 export interface KPIConfig {
   id: string;
   name: string;
   key: string;
-  weight: number; // e.g. 20 for 20%
+  kpiType?: KPIType; // defaults to 'positive'
+  negativeCategory?: NegativeKPICategory; // 'cancellation' | 'review' | 'other'
+  calculationType?: NegativeKPICalculationType; // 'per_occurrence' | 'fixed_deduction' | 'percentage'
+  penaltyPoints?: number; // points deducted per occurrence, fixed amount, or percentage
+  maxPenalty?: number; // optional cap (>0 caps penalty deduction per submission)
+  weight: number; // e.g. 20 for 20% (positive KPIs only; 0 for negative KPIs)
   defaultTarget: number; // default monthly target
   weeklyTarget?: number; // default weekly target (e.g. defaultTarget / 4)
+  dailyTarget?: number; // optional explicit daily target
   itMonthlyTarget?: number; // target for IT team
   smmMonthlyTarget?: number; // target for SMM team
   itWeeklyTarget?: number; // weekly target for IT team
   smmWeeklyTarget?: number; // weekly target for SMM team
   teamTargets?: Record<string, number>; // dynamic team monthly targets keyed by team id/code lowercase
   teamWeeklyTargets?: Record<string, number>; // dynamic team weekly targets keyed by team id/code lowercase
+  teamDailyTargets?: Record<string, number>; // dynamic team daily targets keyed by team id/code lowercase
   profileTargets?: Record<string, number>; // profile monthly targets keyed by profileCode uppercase
   profileWeeklyTargets?: Record<string, number>; // profile weekly targets keyed by profileCode uppercase
-  unit: string; // e.g. 'projects', '$', 'rating', 'clients', 'upsells'
+  profileDailyTargets?: Record<string, number>; // profile daily targets keyed by profileCode uppercase
+  unit: string; // e.g. 'projects', '$', 'rating', 'clients', 'upsells', 'orders', 'reviews'
   isCurrency?: boolean;
   isRating?: boolean;
   min: number;
@@ -251,24 +265,30 @@ export interface KPIConfig {
   scoringMethod?: KPIScoringMethod;
   description?: string;
   order: number;
-  periodTargets?: Record<string, number>; // key: "month_August_2026" or "period_2026-08-w1" or "week_August_2026_Week 1"
+  periodTargets?: Record<string, number>; // key: "month_August_2026", "period_2026-08-w1", "daily_2026-12-04", etc.
   createdAt?: string;
   updatedAt?: string;
   archivedAt?: string;
 }
 
+export type PMPeriodType = 'daily' | 'weekly' | 'monthly';
+
+export type RecordApprovalStatus = 'pending' | 'approved' | 'rejected';
+
 export type PeriodStatus = 'active' | 'locked' | 'completed';
 
 export interface PerformancePeriod {
-  id: string; // e.g., '2026-08-w1' or generated
+  id: string; // e.g., '2026-08-w1', 'daily_2026-12-04', 'monthly_2026_december'
+  periodType?: PMPeriodType; // defaults to 'weekly' for historical records
+  entryDate?: string; // YYYY-MM-DD when periodType === 'daily'
   month: string; // e.g., 'August'
   year: number; // e.g., 2026
-  weekName: string; // e.g., 'Week 1', 'Week 2', 'Week 3', 'Week 4'
-  weekNumber: number; // 1, 2, 3, 4, 5...
+  weekName: string; // e.g., 'Week 1', or 'Daily (04 Dec 2026)', or 'Full Month'
+  weekNumber: number; // 1, 2, 3, 4, 5... (0 for monthly/daily locks)
   startDate: string;
   endDate: string;
   status: PeriodStatus;
-  isManual?: boolean; // flag indicating if the week was manually added
+  isManual?: boolean; // flag indicating if the period was manually added
   createdAt: string;
 }
 
@@ -284,6 +304,31 @@ export interface KPISnapshotEntry {
   score: number;
 }
 
+export interface NegativeKPISnapshotEntry {
+  kpiId: string;
+  key: string;
+  name: string;
+  category: NegativeKPICategory;
+  calculationType: NegativeKPICalculationType;
+  count: number;
+  penaltyPoints: number;
+  maxPenalty?: number;
+  penaltyDeducted: number;
+}
+
+export interface NegativeKPIScoreBreakdown {
+  kpiId: string;
+  kpiKey: string;
+  kpiName: string;
+  category: NegativeKPICategory;
+  calculationType: NegativeKPICalculationType;
+  count: number;
+  penaltyPoints: number;
+  maxPenalty?: number;
+  penaltyDeducted: number;
+  unit?: string;
+}
+
 export interface PerformanceRecord {
   id: string;
   userId: string;
@@ -292,6 +337,10 @@ export interface PerformanceRecord {
   teamName?: string;
   department?: string;
   profileCode?: ProfileCode;
+  entryType?: PMPeriodType; // defaults to 'weekly' for existing historical records
+  entryDate?: string; // YYYY-MM-DD (required for Daily entries)
+  startDate?: string; // YYYY-MM-DD start boundary of the entry period
+  endDate?: string; // YYYY-MM-DD end boundary of the entry period
   periodId: string;
   month: string;
   year: number;
@@ -303,7 +352,19 @@ export interface PerformanceRecord {
   followupsCompleted: number;
   repeatClients: number;
   metrics?: Record<string, number>; // dynamic KPI values keyed by kpi.key / kpi.id
-  kpiSnapshot?: KPISnapshotEntry[]; // preserved historical KPI targets & weights
+  kpiSnapshot?: KPISnapshotEntry[]; // preserved historical positive KPI targets & weights
+  negativeMetrics?: Record<string, number>; // counts keyed by negative kpi.key / kpi.id
+  negativeKpiSnapshot?: NegativeKPISnapshotEntry[]; // preserved historical negative KPI penalty rules & deductions
+  positiveScore?: number; // exact positive KPI score before negative deductions
+  cancellationPenalty?: number;
+  reviewPenalty?: number;
+  otherPenalty?: number;
+  totalPenalty?: number;
+  finalScore?: number; // max(0, positiveScore - totalPenalty)
+  approvalStatus?: RecordApprovalStatus;
+  approvedBy?: string;
+  approvedAt?: string;
+  isLocked?: boolean;
   notes?: string;
   submittedBy: string;
   createdAt: string;
@@ -338,6 +399,8 @@ export interface MemberPerformanceSummary {
   month: string;
   year: number;
   periodId?: string; // If filtered by specific week
+  periodType?: PMPeriodType;
+  entryDate?: string;
   // Aggregated totals
   projectClosed: number;
   revenueGenerated: number;
@@ -349,9 +412,18 @@ export interface MemberPerformanceSummary {
   applicableKpiIds?: string[];
   // Submissions count
   weeksSubmitted: number;
+  entriesSubmitted?: number;
   // Calculated metrics
   breakdown: Record<string, KPIScoreBreakdown>;
-  finalScore: number; // Exact float
+  positiveScore: number;
+  positiveScoreDisplay: string;
+  cancellationPenalty: number;
+  reviewPenalty: number;
+  otherPenalty: number;
+  totalPenalty: number;
+  negativeMetricsTotals?: Record<string, number>;
+  negativeBreakdown?: NegativeKPIScoreBreakdown[];
+  finalScore: number; // Exact float (bounded [0, positiveScore])
   finalScoreDisplay: string; // e.g., "68.02"
   achievementPercentage: number; // Overall average achievement %
   rank: number;
@@ -429,6 +501,8 @@ export interface LeaderboardData {
   month: string;
   year: number;
   periodFilter: string; // 'all' or periodId
+  periodType?: PMPeriodType;
+  dateFilter?: string;
   teamFilter: TeamType;
   rankings: MemberPerformanceSummary[];
   winner?: MemberPerformanceSummary;

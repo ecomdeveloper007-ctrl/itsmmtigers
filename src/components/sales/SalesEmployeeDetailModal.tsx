@@ -356,7 +356,7 @@ export const SalesEmployeeDetailModal: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-2 text-center text-xs">
+                  <div className="grid grid-cols-4 gap-2 text-center text-xs tabular-nums">
                     <div className="bg-white p-2 rounded-xl border border-[#e2ebd9]">
                       <span className="text-[10px] text-slate-500 block">Reachouts</span>
                       <span className="font-bold text-slate-800">{rec.reachouts ?? rec.totalReachout}</span>
@@ -374,6 +374,42 @@ export const SalesEmployeeDetailModal: React.FC = () => {
                       <span className="font-bold text-amber-900 tabular-nums">{currSymbol}{(rec.orderValue || 0).toLocaleString()}</span>
                     </div>
                   </div>
+
+                  <div className="grid grid-cols-4 gap-2 text-center text-[11px] tabular-nums">
+                    <div className="bg-[#f3f8ef] p-1.5 rounded-lg border border-[#8cc540]/30">
+                      <span className="text-[9px] text-[#598327] font-bold uppercase block">Positive</span>
+                      <span className="font-black text-[#436320]">
+                        {(rec.positivePerformanceScore ?? rec.totalPerformanceScore).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="bg-rose-50/70 p-1.5 rounded-lg border border-rose-200">
+                      <span className="text-[9px] text-rose-700 font-bold uppercase block">Cancel Pen</span>
+                      <span className="font-bold text-rose-700">-{(rec.cancellationPenalty ?? 0).toFixed(2)}</span>
+                    </div>
+                    <div className="bg-rose-50/70 p-1.5 rounded-lg border border-rose-200">
+                      <span className="text-[9px] text-rose-700 font-bold uppercase block">Review Pen</span>
+                      <span className="font-bold text-rose-700">-{(rec.reviewPenalty ?? 0).toFixed(2)}</span>
+                    </div>
+                    <div className="bg-rose-100/70 p-1.5 rounded-lg border border-rose-300">
+                      <span className="text-[9px] text-rose-800 font-bold uppercase block">Total Pen</span>
+                      <span className="font-black text-rose-800">-{(rec.totalPenalty ?? 0).toFixed(2)}</span>
+                    </div>
+                  </div>
+
+                  {rec.negativeKpiSnapshot && rec.negativeKpiSnapshot.some((s) => (s.count ?? 0) > 0) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {rec.negativeKpiSnapshot
+                        .filter((s) => (s.count ?? 0) > 0)
+                        .map((s) => (
+                          <span
+                            key={s.kpiId || s.key}
+                            className="text-[10px] px-2 py-0.5 rounded bg-rose-50 text-rose-700 font-bold border border-rose-200 tabular-nums"
+                          >
+                            {s.name}: {s.count} (-{s.penaltyDeducted.toFixed(2)})
+                          </span>
+                        ))}
+                    </div>
+                  )}
 
                   {rec.managerRemarks && (
                     <p className="text-xs text-slate-600 italic bg-white p-2 rounded-lg border border-[#e2ebd9]">
