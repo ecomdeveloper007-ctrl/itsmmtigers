@@ -253,7 +253,7 @@ export const Header: React.FC = () => {
             <div className="flex items-center gap-2 cursor-pointer py-1" onClick={() => { setActiveTab('dashboard'); setActiveModule('pm'); }}>
               <img
                 src="https://framerusercontent.com/images/mRMK3iRhUP61hmrTIjXC0oPQ0U.webp?width=451&height=125"
-                alt="IT SMM Tigers"
+                alt="Coozmoo Digital Solutions"
                 className="h-8 sm:h-9 w-auto object-contain"
               />
               <span className="hidden xl:inline-block text-[10px] px-2 py-0.5 rounded-full bg-[#f3f8ef] text-[#436320] font-black border border-[#8cc540]/30 uppercase tracking-wider">
