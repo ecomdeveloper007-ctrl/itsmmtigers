@@ -89,7 +89,7 @@ interface AppContextType {
   targetPeriodIdForEntry: string | null;
 
   // Actions
-  savePerformanceRecord: (record: PerformanceRecord) => Promise<boolean>;
+  savePerformanceRecord: (record: PerformanceRecord, options?: { applyLatestNegativeRules?: boolean }) => Promise<boolean>;
   deletePerformanceRecord: (recordId: string) => Promise<boolean>;
   updateRecordStatus: (recordId: string, updates: { approvalStatus?: RecordApprovalStatus; isLocked?: boolean }) => Promise<boolean>;
   purgeAllPerformanceRecords: () => Promise<boolean>;
@@ -623,7 +623,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setTargetPeriodIdForEntry(null);
   };
 
-  const savePerformanceRecord = async (record: PerformanceRecord): Promise<boolean> => {
+  const savePerformanceRecord = async (
+    record: PerformanceRecord,
+    options?: { applyLatestNegativeRules?: boolean }
+  ): Promise<boolean> => {
     if (!actorPayload || !currentUser) return false;
     if (
       isEntryLocked({
@@ -652,7 +655,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return false;
     }
     try {
-      const result = await DataService.saveRecord(record, actorPayload);
+      const result = await DataService.saveRecord(record, actorPayload, options);
 
       // Update state
       const updated = await DataService.getRecords();

@@ -33,6 +33,7 @@ interface PermissionContextType {
   enforcePermission: (sectionId: string, action: PermissionAction) => void;
   canManageTeamsAndProfiles: () => boolean;
   canManageKPIConfigs: () => boolean;
+  canConfigureNegativeKPIs: () => boolean;
   getManagedTeams: (teams: TeamDefinition[]) => TeamDefinition[];
   isTeamManagerFor: (
     target: { teamId?: string; team?: string; department?: string; managerId?: string } | string | null | undefined,
@@ -234,6 +235,10 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
     return PermissionService.canManageKPIConfigs(currentUser, roles);
   }, [currentUser, roles]);
 
+  const canConfigureNegativeKPIs = useCallback((): boolean => {
+    return PermissionService.canConfigureNegativeKPIs(currentUser);
+  }, [currentUser]);
+
   const getManagedTeams = useCallback(
     (teamsList: TeamDefinition[]): TeamDefinition[] => {
       return PermissionService.getManagedTeams(currentUser, teamsList);
@@ -367,6 +372,7 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
         enforcePermission,
         canManageTeamsAndProfiles,
         canManageKPIConfigs,
+        canConfigureNegativeKPIs,
         getManagedTeams,
         isTeamManagerFor,
         canManageEmployeeInScope,

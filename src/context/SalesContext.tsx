@@ -114,7 +114,10 @@ interface SalesContextType {
   // Actions
   saveSalesEmployee: (employee: SalesEmployee) => Promise<boolean>;
   deleteSalesEmployee: (empId: string) => Promise<boolean>;
-  saveSalesPerformanceRecord: (record: SalesPerformanceRecord) => Promise<{ success: boolean; message?: string }>;
+  saveSalesPerformanceRecord: (
+    record: SalesPerformanceRecord,
+    options?: { applyLatestNegativeRules?: boolean }
+  ) => Promise<{ success: boolean; message?: string }>;
   deleteSalesPerformanceRecord: (recordId: string) => Promise<boolean>;
   saveSalesRewardSettings: (settings: SalesRewardSettings) => Promise<boolean>;
   resetSalesRewardSettings: () => Promise<boolean>;
@@ -659,7 +662,8 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const saveSalesPerformanceRecord = async (
-    record: SalesPerformanceRecord
+    record: SalesPerformanceRecord,
+    options?: { applyLatestNegativeRules?: boolean }
   ): Promise<{ success: boolean; message?: string }> => {
     try {
       // If current user is not in salesEmployees yet, sync them automatically
@@ -690,27 +694,52 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         }
       }
 
+      const existingMatch = salesRecords.find(
+        (r) =>
+          r.id === record.id ||
+          (record.entryType === 'daily'
+            ? r.entryType === 'daily' &&
+              r.employeeId === record.employeeId &&
+              r.profileCode === record.profileCode &&
+              r.entryDate === record.entryDate
+            : r.entryType !== 'daily' &&
+              r.employeeId === record.employeeId &&
+              r.profileCode === record.profileCode &&
+              r.week === record.week &&
+              r.month === record.month &&
+              Number(r.year) === Number(record.year))
+      );
+      const applyLatest = Boolean(options?.applyLatestNegativeRules && isUserSuperAdmin(currentUser));
+      const useFrozenSnapshot = Boolean(existingMatch && !applyLatest && Array.isArray(existingMatch.negativeKpiSnapshot));
+
+      const effectiveInput = useFrozenSnapshot && Array.isArray(existingMatch?.negativeKpiSnapshot)
+        ? {
+            ...record,
+            negativeKpiSnapshot: existingMatch!.negativeKpiSnapshot,
+          }
+        : record;
+
       const computed = computeCompleteSalesRecord(
         {
-          ...record,
+          ...effectiveInput,
           submittedBy: currentUser?.name || 'Team Member',
         },
         salesSettings,
-        kpis
+        kpis,
+        useFrozenSnapshot ? { preserveNegativeSnapshot: true } : undefined
       );
 
       // Optimistically update local state so team member sees their record instantly
+      const savedRecord = await SalesDataService.saveRecord(computed, actor, options);
       setSalesRecords((prev) => {
-        const idx = prev.findIndex((r) => r.id === computed.id);
+        const idx = prev.findIndex((r) => r.id === savedRecord.id);
         if (idx >= 0) {
           const next = [...prev];
-          next[idx] = computed;
+          next[idx] = savedRecord;
           return next;
         }
-        return [computed, ...prev];
+        return [savedRecord, ...prev];
       });
-
-      await SalesDataService.saveRecord(computed, actor);
       const updated = await SalesDataService.getRecords();
       setSalesRecords(updated);
       refreshAuditLogs();

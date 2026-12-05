@@ -1546,6 +1546,16 @@ export class PermissionService {
     );
   }
 
+  /**
+   * Only Super Admin may configure negative KPIs, penalty points, calculation types, or maximum caps.
+   */
+  public static canConfigureNegativeKPIs(
+    user: { uid?: string; userId?: string; email?: string; role?: string; isSuperAdmin?: boolean; permissionOverride?: any } | null | undefined
+  ): boolean {
+    if (!user) return false;
+    return isUserSuperAdmin(user);
+  }
+
   public static getManagedTeams(
     actor: { uid?: string; userId?: string; email?: string; id?: string } | null | undefined,
     teams: TeamDefinition[] = []

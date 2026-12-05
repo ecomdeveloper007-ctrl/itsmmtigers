@@ -41,6 +41,7 @@ import { KPIConfig } from '../../types';
 import {
   getNegativeKPIsForUser,
   buildNegativeKpiSnapshot,
+  snapshotToKPIConfigs,
   inferNegativeCategory,
   sanitizeNumber,
 } from '../../services/calculationService';
@@ -82,6 +83,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
   const [followups, setFollowups] = useState<number | ''>('');
   const [orderValue, setOrderValue] = useState<number | ''>('');
   const [negativeValues, setNegativeValues] = useState<Record<string, string>>({});
+  const [applyLatestNegativeRules, setApplyLatestNegativeRules] = useState<boolean>(false);
   const [managerRemarks, setManagerRemarks] = useState<string>('');
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -224,6 +226,36 @@ export const SalesPerformanceEntryModal: React.FC = () => {
     }
   }, [selectedEmp, profileCode, entryType, entryDate, week, month, year, salesRecords, editingSalesRecord]);
 
+  const activeExistingSalesRecord = editingSalesRecord || existingDuplicateRecord;
+  const hasFrozenSalesSnapshot = Boolean(
+    activeExistingSalesRecord && Array.isArray(activeExistingSalesRecord.negativeKpiSnapshot)
+  );
+  const isLegacyPreNegativeSalesRecord = Boolean(
+    activeExistingSalesRecord &&
+      activeExistingSalesRecord.negativeKpiSnapshot === undefined &&
+      activeExistingSalesRecord.totalPenalty === undefined &&
+      !activeExistingSalesRecord.negativeMetrics
+  );
+
+  const effectiveNegativeKPIs = useMemo(() => {
+    if (activeExistingSalesRecord && !(isSuperAdmin && applyLatestNegativeRules)) {
+      if (Array.isArray(activeExistingSalesRecord.negativeKpiSnapshot)) {
+        return snapshotToKPIConfigs(activeExistingSalesRecord.negativeKpiSnapshot, kpis);
+      }
+      if (isLegacyPreNegativeSalesRecord) {
+        return [];
+      }
+    }
+    return applicableNegativeKPIs;
+  }, [
+    activeExistingSalesRecord,
+    isSuperAdmin,
+    applyLatestNegativeRules,
+    isLegacyPreNegativeSalesRecord,
+    kpis,
+    applicableNegativeKPIs,
+  ]);
+
   // When entryDate changes in daily mode, sync week, month, and year automatically
   const handleDateChange = (newDate: string) => {
     setEntryDate(newDate);
@@ -300,8 +332,12 @@ export const SalesPerformanceEntryModal: React.FC = () => {
       setFollowups('');
       setOrderValue('');
       setNegativeValues({});
+      setApplyLatestNegativeRules(false);
       setManagerRemarks('');
       setFormError('');
+    }
+    if (editingSalesRecord) {
+      setApplyLatestNegativeRules(false);
     }
     setIsConfirmingDelete(false);
   }, [
@@ -345,6 +381,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
       });
     }
     setNegativeValues(nextNeg);
+    setApplyLatestNegativeRules(false);
     setManagerRemarks(existingDuplicateRecord.managerRemarks || '');
     setFormError('');
   };
@@ -383,13 +420,13 @@ export const SalesPerformanceEntryModal: React.FC = () => {
   );
 
   const liveNegMetrics: Record<string, number> = {};
-  applicableNegativeKPIs.forEach((nkpi: KPIConfig) => {
+  effectiveNegativeKPIs.forEach((nkpi: KPIConfig) => {
     const raw = negativeValues[nkpi.key] ?? negativeValues[nkpi.id] ?? '';
     liveNegMetrics[nkpi.key] = sanitizeNumber(raw);
   });
   const liveNegative = buildNegativeKpiSnapshot(
     liveNegMetrics,
-    applicableNegativeKPIs,
+    effectiveNegativeKPIs,
     liveScores.totalPerformanceScore
   );
   const liveFinalScore = Math.max(
@@ -473,12 +510,16 @@ export const SalesPerformanceEntryModal: React.FC = () => {
         followupScore: liveScores.followupScore,
         orderValueScore: liveScores.orderValueScore,
         positivePerformanceScore: liveScores.totalPerformanceScore,
-        negativeMetrics: liveNegMetrics,
-        negativeKpiSnapshot: liveNegative.snapshot,
-        cancellationPenalty: liveNegative.cancellationPenalty,
-        reviewPenalty: liveNegative.reviewPenalty,
-        otherPenalty: liveNegative.otherPenalty,
-        totalPenalty: liveNegative.totalPenalty,
+        ...(effectiveNegativeKPIs.length > 0 || hasFrozenSalesSnapshot || (isSuperAdmin && applyLatestNegativeRules)
+          ? {
+              negativeMetrics: liveNegMetrics,
+              negativeKpiSnapshot: liveNegative.snapshot,
+              cancellationPenalty: liveNegative.cancellationPenalty,
+              reviewPenalty: liveNegative.reviewPenalty,
+              otherPenalty: liveNegative.otherPenalty,
+              totalPenalty: liveNegative.totalPenalty,
+            }
+          : {}),
         totalPerformanceScore: liveFinalScore,
         rewardEligibility: liveReward.rewardEligibility,
         ineligibilityReason: liveReward.ineligibilityReason || '',
@@ -489,7 +530,9 @@ export const SalesPerformanceEntryModal: React.FC = () => {
         updatedAt: new Date().toISOString(),
       };
 
-      const res = await saveSalesPerformanceRecord(record);
+      const res = await saveSalesPerformanceRecord(record, {
+        applyLatestNegativeRules: Boolean(isSuperAdmin && applyLatestNegativeRules),
+      });
       if (res.success) {
         closeSalesEntryModal();
       } else {
@@ -839,66 +882,91 @@ export const SalesPerformanceEntryModal: React.FC = () => {
           </div>
 
           {/* Negative KPI Inputs (Penalty Deductions) */}
-          {applicableNegativeKPIs.length > 0 && (
+          {(effectiveNegativeKPIs.length > 0 || (isSuperAdmin && isLegacyPreNegativeSalesRecord && applicableNegativeKPIs.length > 0)) && (
             <div className="p-4 rounded-2xl bg-rose-50/60 border border-rose-200 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-black text-rose-950 flex items-center gap-1.5">
-                  <ShieldAlert className="w-4 h-4 text-rose-600" />
-                  Negative KPIs (Penalty Deductions)
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-black text-rose-950 flex items-center gap-1.5">
+                    <ShieldAlert className="w-4 h-4 text-rose-600" />
+                    Negative KPIs (Penalty Deductions)
+                  </span>
+                  {activeExistingSalesRecord && (hasFrozenSalesSnapshot || isLegacyPreNegativeSalesRecord) && !applyLatestNegativeRules && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                      Record Rules Locked
+                    </span>
+                  )}
+                </div>
                 <span className="text-[11px] font-black text-rose-700 tabular-nums">
                   Total Penalty: -{liveNegative.totalPenalty.toFixed(2)} pts
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {applicableNegativeKPIs.map((nkpi) => {
-                  const rawVal = negativeValues[nkpi.key] ?? negativeValues[nkpi.id] ?? '';
-                  const calcType = nkpi.calculationType || 'per_occurrence';
-                  const pts = sanitizeNumber(nkpi.penaltyPoints);
-                  const cap = sanitizeNumber(nkpi.maxPenalty);
-                  const cat = inferNegativeCategory(nkpi);
-                  const snap = liveNegative.snapshot.find((s) => s.kpiId === nkpi.id);
-                  const deducted = snap?.penaltyDeducted ?? 0;
+              {isSuperAdmin && activeExistingSalesRecord && (hasFrozenSalesSnapshot || isLegacyPreNegativeSalesRecord) && (
+                <label className="flex items-center gap-2 text-[11px] font-semibold text-amber-900 bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={applyLatestNegativeRules}
+                    onChange={(e) => setApplyLatestNegativeRules(e.target.checked)}
+                    className="rounded border-amber-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  <span>Super Admin Correction: Recalculate using latest Negative KPI rules</span>
+                </label>
+              )}
 
-                  return (
-                    <div key={nkpi.id} className="p-3 rounded-xl bg-white border border-rose-200/80 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="text-xs font-bold text-rose-950 truncate">{nkpi.name}</label>
-                        <span className="text-[10px] font-mono font-bold text-rose-700 shrink-0 tabular-nums">
-                          {calcType === 'fixed_deduction'
-                            ? `-${pts} fixed`
-                            : calcType === 'percentage'
-                            ? `-${pts}%`
-                            : `-${pts} pts/${cat === 'cancellation' ? 'cancel' : 'each'}`}
-                          {cap > 0 ? ` (cap ${cap})` : ''}
-                        </span>
+              {effectiveNegativeKPIs.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {effectiveNegativeKPIs.map((nkpi) => {
+                    const rawVal = negativeValues[nkpi.key] ?? negativeValues[nkpi.id] ?? '';
+                    const calcType = nkpi.calculationType || 'per_occurrence';
+                    const pts = sanitizeNumber(nkpi.penaltyPoints);
+                    const cap = sanitizeNumber(nkpi.maxPenalty);
+                    const cat = inferNegativeCategory(nkpi);
+                    const snap = liveNegative.snapshot.find((s) => s.kpiId === nkpi.id);
+                    const deducted = snap?.penaltyDeducted ?? 0;
+
+                    return (
+                      <div key={nkpi.id} className="p-3 rounded-xl bg-white border border-rose-200/80 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-bold text-rose-950 truncate">{nkpi.name}</label>
+                          <span className="text-[10px] font-mono font-bold text-rose-700 shrink-0 tabular-nums">
+                            {calcType === 'fixed_deduction'
+                              ? `-${pts} fixed`
+                              : calcType === 'percentage'
+                              ? `-${pts}%`
+                              : `-${pts} pts/${cat === 'cancellation' ? 'cancel' : 'each'}`}
+                            {cap > 0 ? ` (cap ${cap})` : ''}
+                          </span>
+                        </div>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          placeholder={`Count (${nkpi.unit || '0'})`}
+                          value={rawVal}
+                          onChange={(e) =>
+                            setNegativeValues((prev) => ({
+                              ...prev,
+                              [nkpi.key]: e.target.value,
+                              [nkpi.id]: e.target.value,
+                            }))
+                          }
+                          className="w-full bg-[#fdfafb] border border-rose-200 rounded-lg px-3 py-1.5 text-xs font-bold text-rose-950 focus:ring-2 focus:ring-rose-300 focus:outline-none tabular-nums"
+                        />
+                        <div className="flex items-center justify-between text-[10px] tabular-nums">
+                          <span className="text-[#666666]">{nkpi.unit || 'occurrences'}</span>
+                          <span className={deducted > 0 ? 'font-bold text-rose-600' : 'text-[#888888]'}>
+                            {deducted > 0 ? `-${deducted.toFixed(2)} pts deducted` : '0 pts deducted'}
+                          </span>
+                        </div>
                       </div>
-                      <input
-                        type="number"
-                        min="0"
-                        step="1"
-                        placeholder={`Count (${nkpi.unit || '0'})`}
-                        value={rawVal}
-                        onChange={(e) =>
-                          setNegativeValues((prev) => ({
-                            ...prev,
-                            [nkpi.key]: e.target.value,
-                            [nkpi.id]: e.target.value,
-                          }))
-                        }
-                        className="w-full bg-[#fdfafb] border border-rose-200 rounded-lg px-3 py-1.5 text-xs font-bold text-rose-950 focus:ring-2 focus:ring-rose-300 focus:outline-none tabular-nums"
-                      />
-                      <div className="flex items-center justify-between text-[10px] tabular-nums">
-                        <span className="text-[#666666]">{nkpi.unit || 'occurrences'}</span>
-                        <span className={deducted > 0 ? 'font-bold text-rose-600' : 'text-[#888888]'}>
-                          {deducted > 0 ? `-${deducted.toFixed(2)} pts deducted` : '0 pts deducted'}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-rose-900/80">
+                  Legacy record from before Negative KPI tracking (0 penalty). Enable the Super Admin option above only to apply current Negative KPI rules.
+                </p>
+              )}
               <p className="text-[10px] text-[#666666]">
                 4-Star &amp; 5-Star reviews carry 0 penalty points. Final Score is strictly bounded between 0 and Positive Score.
               </p>

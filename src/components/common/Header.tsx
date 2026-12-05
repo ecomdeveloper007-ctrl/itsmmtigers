@@ -48,7 +48,7 @@ import {
 import { PMPeriodType } from '../../types';
 
 export const Header: React.FC = () => {
-  const { currentUser, logout, switchUser, allUsers, isSuperAdmin, isAdmin, isTeamMember, isViewer, pendingCount } = useAuth();
+  const { currentUser, logout, isSuperAdmin, isAdmin, isTeamMember, isViewer, pendingCount } = useAuth();
   const {
     selectedPeriodType,
     setSelectedPeriodType,
@@ -243,29 +243,6 @@ export const Header: React.FC = () => {
           </button>
         )}
 
-        {/* Super Admin Switch View Tool (Strictly restricted to Super Admin) */}
-        {isSuperAdmin && (
-          <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
-            <span className="hidden sm:inline text-[11px] text-[#888888] mr-1">Switch View:</span>
-            {allUsers
-              .filter((u) => u.status === 'active')
-              .slice(0, 4)
-              .map((user) => (
-                <button
-                  key={user.uid}
-                  onClick={() => switchUser(user.uid)}
-                  className={`px-2 py-0.5 rounded-md font-medium text-xs transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                    currentUser?.uid === user.uid
-                      ? 'bg-[#8cc540] text-[#101010] font-black shadow-xs'
-                      : 'bg-[#222222] text-[#cccccc] hover:bg-[#333333] hover:text-white'
-                  }`}
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#8cc540]"></span>
-                  {user.name.split(' ')[0]} ({getRoleDisplayName(user.role)})
-                </button>
-              ))}
-          </div>
-        )}
       </div>
 
       {/* Main Header Navbar */}

@@ -23,6 +23,7 @@ import {
   extractRecordNegativePenalties,
   getNegativeKPIsForUser,
   inferNegativeCategory,
+  snapshotToKPIConfigs,
 } from './calculationService';
 
 /**
@@ -409,13 +410,28 @@ export function computeCompleteSalesRecord(
   let negativeKpiSnapshot: NegativeKPISnapshotEntry[] | undefined;
 
   if (options?.preserveNegativeSnapshot && Array.isArray(raw.negativeKpiSnapshot)) {
-    const extracted = extractRecordNegativePenalties(raw, negativeKPIs || DEFAULT_NEGATIVE_KPIS, positiveScore);
-    cancellationPenalty = extracted.cancellationPenalty;
-    reviewPenalty = extracted.reviewPenalty;
-    otherPenalty = extracted.otherPenalty;
-    totalPenalty = extracted.totalPenalty;
-    negativeMetrics = Object.keys(extracted.metrics).length > 0 ? extracted.metrics : raw.negativeMetrics;
-    negativeKpiSnapshot = extracted.snapshot;
+    if (raw.negativeMetrics && Object.keys(raw.negativeMetrics).length > 0) {
+      const frozenKpis = snapshotToKPIConfigs(raw.negativeKpiSnapshot, negativeKPIs || DEFAULT_NEGATIVE_KPIS);
+      const cleanNegMetrics: Record<string, number> = {};
+      Object.entries(raw.negativeMetrics).forEach(([k, v]) => {
+        cleanNegMetrics[k] = sanitizeSalesNumber(v);
+      });
+      const built = buildNegativeKpiSnapshot(cleanNegMetrics, frozenKpis, positiveScore);
+      cancellationPenalty = built.cancellationPenalty;
+      reviewPenalty = built.reviewPenalty;
+      otherPenalty = built.otherPenalty;
+      totalPenalty = built.totalPenalty;
+      negativeMetrics = cleanNegMetrics;
+      negativeKpiSnapshot = built.snapshot;
+    } else {
+      const extracted = extractRecordNegativePenalties(raw, negativeKPIs || DEFAULT_NEGATIVE_KPIS, positiveScore);
+      cancellationPenalty = extracted.cancellationPenalty;
+      reviewPenalty = extracted.reviewPenalty;
+      otherPenalty = extracted.otherPenalty;
+      totalPenalty = extracted.totalPenalty;
+      negativeMetrics = Object.keys(extracted.metrics).length > 0 ? extracted.metrics : raw.negativeMetrics;
+      negativeKpiSnapshot = extracted.snapshot;
+    }
   } else if (raw.negativeMetrics && Object.keys(raw.negativeMetrics).length > 0) {
     const cleanNegMetrics: Record<string, number> = {};
     Object.entries(raw.negativeMetrics).forEach(([k, v]) => {

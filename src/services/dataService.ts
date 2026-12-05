@@ -42,6 +42,10 @@ import {
   calculateLeaderboard,
   mergeDefaultNegativeKPIs,
   isNegativeKPI,
+  getNegativeKPIsForUser,
+  buildNegativeKpiSnapshot,
+  snapshotToKPIConfigs,
+  inferNegativeCategory,
 } from './calculationService';
 import { PermissionService } from './permissionService';
 import { isUserSuperAdmin } from '../utils/salesAuthUtils';
@@ -1278,11 +1282,25 @@ export class DataService {
       throw new Error('403 Forbidden: Only authorized administrators can modify KPI configurations.');
     }
 
+    const isSuper = isUserSuperAdmin(authActor);
+
     const normalized = kpis.map((k, idx) => {
       const status = k.status || (k.active ? 'active' : 'inactive');
+      const isNeg = isNegativeKPI(k);
       const rawObj: Record<string, any> = {
         ...k,
-        kpiType: k.kpiType || 'positive',
+        kpiType: isNeg ? 'negative' : 'positive',
+        ...(isNeg
+          ? {
+              negativeCategory: inferNegativeCategory(k),
+              calculationType: k.calculationType || 'per_occurrence',
+              penaltyPoints: sanitizeNumber(k.penaltyPoints),
+              maxPenalty: sanitizeNumber(k.maxPenalty),
+              weight: 0,
+              defaultTarget: 0,
+              weeklyTarget: 0,
+            }
+          : {}),
         status,
         active: status === 'active',
         order: k.order ?? idx + 1,
@@ -1296,6 +1314,38 @@ export class DataService {
       });
       return rawObj as KPIConfig;
     });
+
+    if (!isSuper) {
+      const existingKpis = await this.getKPIs();
+      const canonicalNegFingerprint = (list: KPIConfig[]) =>
+        JSON.stringify(
+          list
+            .filter((item) => isNegativeKPI(item))
+            .map((item) => {
+              const st = item.status || (item.active !== false ? 'active' : 'inactive');
+              return {
+                id: item.id,
+                key: item.key,
+                name: item.name,
+                negativeCategory: inferNegativeCategory(item),
+                calculationType: item.calculationType || 'per_occurrence',
+                penaltyPoints: sanitizeNumber(item.penaltyPoints),
+                maxPenalty: sanitizeNumber(item.maxPenalty),
+                status: st,
+                active: st === 'active',
+                assignedTeams: [...(item.assignedTeams || [])].sort(),
+                assignedProfiles: [...(item.assignedProfiles || [])].sort(),
+              };
+            })
+            .sort((a, b) => a.id.localeCompare(b.id))
+        );
+
+      if (canonicalNegFingerprint(existingKpis) !== canonicalNegFingerprint(normalized)) {
+        throw new Error(
+          '403 Forbidden: Only Super Admin can configure negative KPIs, penalty points, calculation types, or maximum caps.'
+        );
+      }
+    }
 
     try {
       for (const kpi of normalized) {
@@ -1844,9 +1894,14 @@ export class DataService {
       name: string;
       role: UserRole;
       permissionOverride?: any;
-    }
+    },
+    options?: { applyLatestNegativeRules?: boolean }
   ): Promise<{ record: PerformanceRecord; isUpdate: boolean }> {
-    const [settings, users] = await Promise.all([this.getSettings(), this.getUsers()]);
+    const [settings, users, allKpis] = await Promise.all([
+      this.getSettings(),
+      this.getUsers(),
+      this.getKPIs(),
+    ]);
     const resolvedTeams = resolveTeamsList(settings.teams, users);
     const resolvedProfiles = resolveProfilesList(settings.profiles, resolvedTeams, users);
 
@@ -1869,6 +1924,7 @@ export class DataService {
     let auditActorId = actor.id;
     let auditActorName = actor.name;
     let auditActorRole = actor.role;
+    let isSuperActor = false;
 
     // 0a. Authoritative Actor & Scope Verification
     if (actor.id !== 'csv_import' && actor.id !== 'system') {
@@ -1876,6 +1932,7 @@ export class DataService {
       auditActorId = authActor.uid;
       auditActorName = authActor.name;
       auditActorRole = authActor.role;
+      isSuperActor = isUserSuperAdmin(authActor);
 
       if (
         !PermissionService.canSubmitForEmployee(
@@ -2050,6 +2107,118 @@ export class DataService {
         )
       : undefined;
 
+    // Authoritative Negative KPI snapshot & penalty verification:
+    // - New records capture active negative KPI rules applicable to the employee/team/profile.
+    // - Updating existing records strictly preserves the record's submitted snapshot rules (or legacy 0-penalty state)
+    //   so settings changes never mutate history and re-edits never cause duplicate deductions,
+    //   unless an authorized Super Admin explicitly requests recalculation with latest rules.
+    const applyLatestRules = Boolean(options?.applyLatestNegativeRules && isSuperActor);
+    const hasFrozenSnapshot = Boolean(existingMatch && Array.isArray(existingMatch.negativeKpiSnapshot));
+    const isLegacyPreNegative = Boolean(
+      existingMatch &&
+        existingMatch.negativeKpiSnapshot === undefined &&
+        existingMatch.totalPenalty === undefined &&
+        !existingMatch.negativeMetrics
+    );
+    const hasExplicitPositiveNegInput = Boolean(
+      sanitizedNegativeMetrics && Object.values(sanitizedNegativeMetrics).some((v) => v > 0)
+    );
+    const currentNegKpis = getNegativeKPIsForUser(
+      allKpis,
+      {
+        team: canonicalTeamObj?.code || record.teamName,
+        teamId: canonicalTeamId,
+        department: dbTargetUser?.department || record.department,
+        profileCode: canonicalProfile,
+      },
+      resolvedTeams
+    );
+
+    let effectiveNegKpis: KPIConfig[] = [];
+    if (!existingMatch || applyLatestRules) {
+      effectiveNegKpis = currentNegKpis;
+    } else if (hasFrozenSnapshot) {
+      effectiveNegKpis = snapshotToKPIConfigs(existingMatch!.negativeKpiSnapshot!, allKpis);
+    } else if (!isLegacyPreNegative || hasExplicitPositiveNegInput) {
+      effectiveNegKpis = currentNegKpis;
+    }
+
+    const cleanPositiveScore =
+      record.positiveScore !== undefined
+        ? sanitizeNumber(record.positiveScore)
+        : existingMatch?.positiveScore !== undefined
+        ? sanitizeNumber(existingMatch.positiveScore)
+        : undefined;
+
+    let authoritativeNegativeFields: Record<string, any> = {};
+    if (effectiveNegKpis.length > 0 || hasFrozenSnapshot || applyLatestRules) {
+      const rawNegSource: Record<string, number> = {
+        ...(existingMatch?.negativeMetrics || {}),
+        ...(sanitizedNegativeMetrics || {}),
+      };
+      const normalizedNegMetrics: Record<string, number> = {};
+      for (const nkpi of effectiveNegKpis) {
+        const val =
+          sanitizedNegativeMetrics?.[nkpi.key] ??
+          sanitizedNegativeMetrics?.[nkpi.id] ??
+          rawNegSource[nkpi.key] ??
+          rawNegSource[nkpi.id] ??
+          0;
+        normalizedNegMetrics[nkpi.key] = sanitizeNumber(val);
+      }
+      const negComputed = buildNegativeKpiSnapshot(
+        normalizedNegMetrics,
+        effectiveNegKpis,
+        cleanPositiveScore ?? 100
+      );
+      const authoritativeFinalScore =
+        cleanPositiveScore !== undefined
+          ? Math.max(
+              0,
+              Math.min(
+                cleanPositiveScore,
+                Math.round((cleanPositiveScore - negComputed.totalPenalty) * 100) / 100
+              )
+            )
+          : record.finalScore;
+
+      authoritativeNegativeFields = {
+        negativeMetrics: normalizedNegMetrics,
+        negativeKpiSnapshot: negComputed.snapshot,
+        cancellationPenalty: negComputed.cancellationPenalty,
+        reviewPenalty: negComputed.reviewPenalty,
+        otherPenalty: negComputed.otherPenalty,
+        totalPenalty: negComputed.totalPenalty,
+        ...(cleanPositiveScore !== undefined ? { positiveScore: cleanPositiveScore } : {}),
+        ...(authoritativeFinalScore !== undefined ? { finalScore: authoritativeFinalScore } : {}),
+      };
+    } else if (existingMatch && !isLegacyPreNegative && existingMatch.totalPenalty !== undefined) {
+      const existingTot = sanitizeNumber(existingMatch.totalPenalty);
+      authoritativeNegativeFields = {
+        ...(sanitizedNegativeMetrics || existingMatch.negativeMetrics
+          ? { negativeMetrics: sanitizedNegativeMetrics || existingMatch.negativeMetrics }
+          : {}),
+        cancellationPenalty: sanitizeNumber(existingMatch.cancellationPenalty),
+        reviewPenalty: sanitizeNumber(existingMatch.reviewPenalty),
+        otherPenalty: sanitizeNumber(existingMatch.otherPenalty),
+        totalPenalty: existingTot,
+        ...(cleanPositiveScore !== undefined
+          ? {
+              positiveScore: cleanPositiveScore,
+              finalScore: Math.max(
+                0,
+                Math.min(cleanPositiveScore, Math.round((cleanPositiveScore - existingTot) * 100) / 100)
+              ),
+            }
+          : {}),
+      };
+    } else {
+      // Legacy pre-negative-KPI record edited without penalty changes
+      authoritativeNegativeFields = {
+        ...(cleanPositiveScore !== undefined ? { positiveScore: cleanPositiveScore, finalScore: cleanPositiveScore } : {}),
+      };
+    }
+
     const rawCleanRecord: Record<string, any> = {
       ...record,
       id: targetId,
@@ -2069,10 +2238,20 @@ export class DataService {
       approvalStatus: record.approvalStatus || existingMatch?.approvalStatus || 'pending',
       isLocked: record.isLocked !== undefined ? Boolean(record.isLocked) : Boolean(existingMatch?.isLocked),
       ...(sanitizedMetrics ? { metrics: sanitizedMetrics } : {}),
-      ...(sanitizedNegativeMetrics ? { negativeMetrics: sanitizedNegativeMetrics } : {}),
+      ...authoritativeNegativeFields,
       updatedAt: new Date().toISOString(),
       createdAt: originalCreatedAt,
     };
+
+    // If legacy pre-negative record was preserved cleanly without new negative fields, strip inherited undefined/stale empty fields
+    if (Object.keys(authoritativeNegativeFields).every((k) => k === 'positiveScore' || k === 'finalScore')) {
+      delete rawCleanRecord.negativeMetrics;
+      delete rawCleanRecord.negativeKpiSnapshot;
+      delete rawCleanRecord.cancellationPenalty;
+      delete rawCleanRecord.reviewPenalty;
+      delete rawCleanRecord.otherPenalty;
+      delete rawCleanRecord.totalPenalty;
+    }
 
     // Strip any undefined properties before persisting to Firestore
     Object.keys(rawCleanRecord).forEach((k) => {

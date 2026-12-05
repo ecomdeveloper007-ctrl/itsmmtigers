@@ -206,12 +206,17 @@ export const PerformanceCharts: React.FC = () => {
               return (
                 <div key={member.userId} className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs tabular-nums">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-black text-[#888888] w-5">#{member.rank}</span>
                       <span className="font-bold text-[#101010]">{member.userName}</span>
                       <span className="text-[10px] text-[#436320] font-bold">
                         · {member.performanceBand}
                       </span>
+                      {(member.totalPenalty ?? 0) > 0 && (
+                        <span className="text-[10px] font-semibold text-rose-700">
+                          (Pos {member.positiveScoreDisplay} · -{member.totalPenalty.toFixed(2)} pen)
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-baseline gap-1">
                       <span className="font-black text-[#101010] text-sm">

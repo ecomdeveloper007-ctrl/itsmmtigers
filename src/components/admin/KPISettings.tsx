@@ -93,11 +93,13 @@ export const KPISettings: React.FC = () => {
   } = useApp();
   const {
     canManageKPIConfigs,
+    canConfigureNegativeKPIs,
     filterScopedTeams,
     filterScopedProfiles,
     isScopeRestricted,
   } = usePermissions();
   const canEditKpis = canManageKPIConfigs();
+  const canEditNegativeKpis = canConfigureNegativeKPIs();
 
   const scopedTeams = React.useMemo(
     () => filterScopedTeams(teams.filter((t) => t.isActive)),
@@ -399,6 +401,11 @@ export const KPISettings: React.FC = () => {
   };
 
   const handleToggleActive = (id: string) => {
+    const target = localKpis.find((k) => k.id === id);
+    if (target && isNegativeKPI(target) && !canEditNegativeKpis) {
+      addToast('error', 'Super Admin Required', 'Only Super Admin can activate or deactivate Negative KPIs.');
+      return;
+    }
     setLocalKpis((prev) =>
       prev.map((kpi) => {
         if (kpi.id !== id) return kpi;
@@ -414,6 +421,11 @@ export const KPISettings: React.FC = () => {
   };
 
   const handleArchiveToggle = (id: string) => {
+    const target = localKpis.find((k) => k.id === id);
+    if (target && isNegativeKPI(target) && !canEditNegativeKpis) {
+      addToast('error', 'Super Admin Required', 'Only Super Admin can archive or restore Negative KPIs.');
+      return;
+    }
     setLocalKpis((prev) =>
       prev.map((kpi) => {
         if (kpi.id !== id) return kpi;
@@ -430,6 +442,10 @@ export const KPISettings: React.FC = () => {
   };
 
   const handleNegativePatch = (id: string, patch: Partial<KPIConfig>) => {
+    if (!canEditNegativeKpis) {
+      addToast('error', 'Super Admin Required', 'Only Super Admin can modify negative KPI penalty rules.');
+      return;
+    }
     setLocalKpis((prev) =>
       prev.map((k) =>
         k.id === id
@@ -446,6 +462,10 @@ export const KPISettings: React.FC = () => {
   };
 
   const handleRestoreNegativeDefaults = () => {
+    if (!canEditNegativeKpis) {
+      addToast('error', 'Super Admin Required', 'Only Super Admin can restore default Negative KPI rules.');
+      return;
+    }
     setLocalKpis((prev) => {
       const positives = prev.filter((k) => isPositiveKPI(k));
       const customNegatives = prev.filter(
@@ -456,13 +476,14 @@ export const KPISettings: React.FC = () => {
     addToast(
       'info',
       'Negative Penalty Defaults Restored',
-      'Order Cancellation (2 pts), 1-Star (5 pts), 2-Star (3 pts), 3-Star (1 pt) restored. Click Save to persist.'
+      'Order Cancellation (2), 1-Star (5), 2-Star (3), 3-Star (1), 4-Star (0), 5-Star (0) restored. Click Save to persist.'
     );
   };
 
   const openCreateKPIModal = (defaultType: KPIType = 'positive') => {
+    const safeType: KPIType = defaultType === 'negative' && !canEditNegativeKpis ? 'positive' : defaultType;
     setEditingKpiId(null);
-    setKpiFormType(defaultType);
+    setKpiFormType(safeType);
     setKpiFormNegCategory('cancellation');
     setKpiFormCalcType('per_occurrence');
     setKpiFormPenaltyPoints(2);
@@ -484,6 +505,10 @@ export const KPISettings: React.FC = () => {
 
   const openEditKPIModal = (kpi: KPIConfig) => {
     const negative = isNegativeKPI(kpi);
+    if (negative && !canEditNegativeKpis) {
+      addToast('error', 'Super Admin Required', 'Only Super Admin can edit Negative KPI penalty configurations.');
+      return;
+    }
     setEditingKpiId(kpi.id);
     setKpiFormType(negative ? 'negative' : 'positive');
     setKpiFormNegCategory(inferNegativeCategory(kpi));
@@ -523,6 +548,17 @@ export const KPISettings: React.FC = () => {
     }
 
     const isNeg = kpiFormType === 'negative';
+    if (isNeg && !canEditNegativeKpis) {
+      addToast('error', 'Super Admin Required', 'Only Super Admin can create or edit Negative KPI penalty rules.');
+      return;
+    }
+    if (editingKpiId) {
+      const existingTarget = localKpis.find((k) => k.id === editingKpiId);
+      if (existingTarget && isNegativeKPI(existingTarget) && !canEditNegativeKpis) {
+        addToast('error', 'Super Admin Required', 'Only Super Admin can modify Negative KPI configurations.');
+        return;
+      }
+    }
     const now = new Date().toISOString();
     if (editingKpiId) {
       setLocalKpis((prev) =>
@@ -600,105 +636,20 @@ export const KPISettings: React.FC = () => {
     setKpiModalOpen(false);
   };
 
-  // Reset to initial standard benchmarks
+  // Reset to initial standard benchmarks (preserves Negative KPIs untouched if not Super Admin)
   const handleResetDefaults = () => {
     setConfirmingReset(false);
-    setLocalKpis([...DEFAULT_KPIS, ...DEFAULT_NEGATIVE_KPIS.map((d) => ({ ...d }))]);
+    if (canEditNegativeKpis) {
+      setLocalKpis([...DEFAULT_KPIS, ...DEFAULT_NEGATIVE_KPIS.map((d) => ({ ...d }))]);
+      addToast('info', 'Reset Complete', 'Default positive KPIs (100%), negative KPI penalties, and scoring thresholds restored.');
+    } else {
+      const existingNegatives = localKpis.filter((k) => isNegativeKPI(k));
+      setLocalKpis([...DEFAULT_KPIS, ...existingNegatives]);
+      addToast('info', 'Positive Defaults Reset', 'Positive KPIs and scoring thresholds restored (Negative KPIs require Super Admin).');
+    }
     setLocalSettings(DEFAULT_SETTINGS);
-    addToast('info', 'Reset Complete', 'Default positive KPIs (100%), negative KPI penalties, and scoring thresholds restored.');
   };
 
-  // Load IT Division Preset Benchmark Targets
-  const handleLoadITPresets = () => {
-    setLocalKpis((prev) =>
-      prev.map((kpi) => {
-        if (isNegativeKPI(kpi)) return kpi;
-        const currentPT = { ...(kpi.periodTargets || {}) };
-        let itMonthly = 20;
-        let itWeekly = 5;
-
-        if (kpi.key === 'revenueGenerated') {
-          itMonthly = 15000;
-          itWeekly = 3750;
-        } else if (kpi.key === 'projectClosed') {
-          itMonthly = 20;
-          itWeekly = 5;
-        } else if (kpi.key === 'upsells') {
-          itMonthly = 8;
-          itWeekly = 2;
-        } else if (kpi.key === 'clientRating') {
-          itMonthly = 5;
-          itWeekly = 5;
-        } else if (kpi.key === 'followupsCompleted') {
-          itMonthly = 30;
-          itWeekly = 7.5;
-        } else if (kpi.key === 'repeatClients') {
-          itMonthly = 6;
-          itWeekly = 1.5;
-        }
-
-        currentPT[`month_${targetMonth}_${targetYear}_it`] = itMonthly;
-        ['Week 1', 'Week 2', 'Week 3', 'Week 4'].forEach((w) => {
-          currentPT[`week_${targetMonth}_${targetYear}_${w}_it`] = itWeekly;
-        });
-
-        return {
-          ...kpi,
-          itMonthlyTarget: itMonthly,
-          itWeeklyTarget: itWeekly,
-          periodTargets: currentPT,
-        };
-      })
-    );
-    setTargetTeam('it');
-    addToast('info', 'IT Team Benchmark Presets Applied', 'Loaded software & dev target baselines.');
-  };
-
-  // Load SMM Division Preset Benchmark Targets
-  const handleLoadSMMPresets = () => {
-    setLocalKpis((prev) =>
-      prev.map((kpi) => {
-        if (isNegativeKPI(kpi)) return kpi;
-        const currentPT = { ...(kpi.periodTargets || {}) };
-        let smmMonthly = 25;
-        let smmWeekly = 6.25;
-
-        if (kpi.key === 'revenueGenerated') {
-          smmMonthly = 10000;
-          smmWeekly = 2500;
-        } else if (kpi.key === 'projectClosed') {
-          smmMonthly = 25;
-          smmWeekly = 6.25;
-        } else if (kpi.key === 'upsells') {
-          smmMonthly = 10;
-          smmWeekly = 2.5;
-        } else if (kpi.key === 'clientRating') {
-          smmMonthly = 5;
-          smmWeekly = 5;
-        } else if (kpi.key === 'followupsCompleted') {
-          smmMonthly = 50;
-          smmWeekly = 12.5;
-        } else if (kpi.key === 'repeatClients') {
-          smmMonthly = 10;
-          smmWeekly = 2.5;
-        }
-
-        currentPT[`month_${targetMonth}_${targetYear}_smm`] = smmMonthly;
-        ['Week 1', 'Week 2', 'Week 3', 'Week 4'].forEach((w) => {
-          currentPT[`week_${targetMonth}_${targetYear}_${w}_smm`] = smmWeekly;
-        });
-
-        return {
-          ...kpi,
-          smmMonthlyTarget: smmMonthly,
-          smmWeeklyTarget: smmWeekly,
-          periodTargets: currentPT,
-        };
-      })
-    );
-    setTargetTeam('smm');
-    addToast('info', 'SMM Team Benchmark Presets Applied', 'Loaded social media & ads target baselines.');
-  };
 
   // Matrix inline change for a specific week
   const handleMatrixWeekTargetChange = (kpiId: string, week: string, val: number) => {
@@ -1164,25 +1115,6 @@ export const KPISettings: React.FC = () => {
                 </div>
               )}
 
-              {/* Quick Preset Buttons */}
-              <div className="flex flex-wrap items-center gap-2 pt-4 sm:pt-0 sm:col-span-1 lg:col-span-1">
-                <button
-                  type="button"
-                  onClick={handleLoadITPresets}
-                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors cursor-pointer"
-                  title="Load recommended benchmarks for IT Engineers"
-                >
-                  💻 Load IT Presets
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLoadSMMPresets}
-                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 transition-colors cursor-pointer"
-                  title="Load recommended benchmarks for SMM Specialists"
-                >
-                  📱 Load SMM Presets
-                </button>
-              </div>
             </div>
 
             {/* Smart Converter Bar */}
@@ -1814,43 +1746,50 @@ export const KPISettings: React.FC = () => {
                 </p>
               </div>
             </div>
-            {canEditKpis && (
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowArchivedNegKpis(!showArchivedNegKpis)}
-                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer flex items-center gap-1.5 ${
-                    showArchivedNegKpis
-                      ? 'bg-slate-800 text-white border-slate-800'
-                      : 'bg-white text-[#555555] border-[#e2ebd9] hover:bg-[#edf3e7]'
-                  }`}
-                >
-                  <Archive className="w-3.5 h-3.5" />
-                  <span>
-                    {showArchivedNegKpis
-                      ? 'Hide Archived'
-                      : `Archived (${localKpis.filter((k) => isNegativeKPI(k) && isKPIArchived(k)).length})`}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRestoreNegativeDefaults}
-                  className="px-3 py-2 rounded-xl text-xs font-bold bg-white hover:bg-rose-100/70 text-rose-800 border border-rose-200 flex items-center gap-1.5 cursor-pointer"
-                  title="Restore default Order Cancellation (2), 1-Star (5), 2-Star (3), 3-Star (1) penalties"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Restore Defaults</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openCreateKPIModal('negative')}
-                  className="px-3.5 py-2 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1.5 cursor-pointer shadow-xs"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Negative KPI</span>
-                </button>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowArchivedNegKpis(!showArchivedNegKpis)}
+                className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  showArchivedNegKpis
+                    ? 'bg-slate-800 text-white border-slate-800'
+                    : 'bg-white text-[#555555] border-[#e2ebd9] hover:bg-[#edf3e7]'
+                }`}
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>
+                  {showArchivedNegKpis
+                    ? 'Hide Archived'
+                    : `Archived (${localKpis.filter((k) => isNegativeKPI(k) && isKPIArchived(k)).length})`}
+                </span>
+              </button>
+              {canEditNegativeKpis ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleRestoreNegativeDefaults}
+                    className="px-3 py-2 rounded-xl text-xs font-bold bg-white hover:bg-rose-100/70 text-rose-800 border border-rose-200 flex items-center gap-1.5 cursor-pointer"
+                    title="Restore default Order Cancellation (2), 1-Star (5), 2-Star (3), 3-Star (1), 4-Star (0), 5-Star (0) penalties"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Restore Defaults</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCreateKPIModal('negative')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Negative KPI</span>
+                  </button>
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                  <Lock className="w-3.5 h-3.5" />
+                  Super Admin Only (Penalty Config Locked)
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="rounded-3xl border border-[#e2ebd9] bg-white p-6 space-y-3 shadow-sm">
@@ -1883,7 +1822,7 @@ export const KPISettings: React.FC = () => {
                         </label>
                         <input
                           type="text"
-                          disabled={!canEditKpis || archived}
+                          disabled={!canEditNegativeKpis || archived}
                           value={kpi.name || ''}
                           onChange={(e) => handleNegativePatch(kpi.id, { name: e.target.value })}
                           className="w-full bg-white border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-rose-300 disabled:opacity-60"
@@ -1896,7 +1835,7 @@ export const KPISettings: React.FC = () => {
                           Category
                         </label>
                         <select
-                          disabled={!canEditKpis || archived}
+                          disabled={!canEditNegativeKpis || archived}
                           value={cat}
                           onChange={(e) =>
                             handleNegativePatch(kpi.id, {
@@ -1919,7 +1858,7 @@ export const KPISettings: React.FC = () => {
                           Calculation Type
                         </label>
                         <select
-                          disabled={!canEditKpis || archived}
+                          disabled={!canEditNegativeKpis || archived}
                           value={calcType}
                           onChange={(e) =>
                             handleNegativePatch(kpi.id, {
@@ -1947,7 +1886,7 @@ export const KPISettings: React.FC = () => {
                         </label>
                         <input
                           type="number"
-                          disabled={!canEditKpis || archived}
+                          disabled={!canEditNegativeKpis || archived}
                           min="0"
                           step="any"
                           value={kpi.penaltyPoints ?? 0}
@@ -1968,7 +1907,7 @@ export const KPISettings: React.FC = () => {
                         </label>
                         <input
                           type="number"
-                          disabled={!canEditKpis || archived}
+                          disabled={!canEditNegativeKpis || archived}
                           min="0"
                           step="any"
                           value={kpi.maxPenalty ?? 0}
@@ -1981,7 +1920,7 @@ export const KPISettings: React.FC = () => {
 
                       {/* Actions */}
                       <div className="sm:col-span-2 flex items-center justify-end gap-1.5 pt-3 sm:pt-4">
-                        {canEditKpis && !archived && (
+                        {canEditNegativeKpis && !archived && (
                           <button
                             type="button"
                             onClick={() => openEditKPIModal(kpi)}
@@ -1991,7 +1930,7 @@ export const KPISettings: React.FC = () => {
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        {canEditKpis && !archived && (
+                        {canEditNegativeKpis && !archived && (
                           <button
                             type="button"
                             onClick={() => handleToggleActive(kpi.id)}
@@ -2006,7 +1945,7 @@ export const KPISettings: React.FC = () => {
                             <span>{active ? 'Active' : 'Off'}</span>
                           </button>
                         )}
-                        {canEditKpis && (
+                        {canEditNegativeKpis && (
                           <button
                             type="button"
                             onClick={() => handleArchiveToggle(kpi.id)}
@@ -2331,21 +2270,30 @@ export const KPISettings: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      disabled={!canEditNegativeKpis}
                       onClick={() => {
+                        if (!canEditNegativeKpis) return;
                         setKpiFormType('negative');
                         if (!editingKpiId) {
                           setKpiFormUnit('occurrences');
                           setKpiFormWeight(0);
                         }
                       }}
-                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                        kpiFormType === 'negative'
-                          ? 'bg-rose-50 border-rose-400 ring-2 ring-rose-300/40'
-                          : 'bg-[#f8faf6] border-[#e2ebd9] text-[#666666]'
+                      className={`p-3 rounded-xl border text-left transition-all ${
+                        !canEditNegativeKpis
+                          ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed opacity-70'
+                          : kpiFormType === 'negative'
+                          ? 'bg-rose-50 border-rose-400 ring-2 ring-rose-300/40 cursor-pointer'
+                          : 'bg-[#f8faf6] border-[#e2ebd9] text-[#666666] cursor-pointer'
                       }`}
                     >
-                      <div className="text-xs font-black text-rose-900">Negative KPI (Penalty)</div>
-                      <div className="text-[10px] text-rose-700 mt-0.5">Deducts penalty from score</div>
+                      <div className="text-xs font-black text-rose-900 flex items-center justify-between gap-1">
+                        <span>Negative KPI (Penalty)</span>
+                        {!canEditNegativeKpis && <Lock className="w-3 h-3 text-amber-700 shrink-0" />}
+                      </div>
+                      <div className="text-[10px] text-rose-700 mt-0.5">
+                        {canEditNegativeKpis ? 'Deducts penalty from score' : 'Super Admin Only'}
+                      </div>
                     </button>
                   </div>
                 </div>

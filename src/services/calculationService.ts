@@ -301,6 +301,42 @@ export const DEFAULT_NEGATIVE_KPIS: KPIConfig[] = [
     description: 'Penalty deduction for 3-Star client reviews (default: 1 point per review).',
     order: 104,
   },
+  {
+    id: 'neg_4star_review',
+    name: '4-Star Review',
+    key: 'fourStarReview',
+    kpiType: 'negative',
+    negativeCategory: 'review',
+    calculationType: 'per_occurrence',
+    penaltyPoints: 0,
+    maxPenalty: 0,
+    weight: 0,
+    defaultTarget: 0,
+    unit: 'reviews',
+    min: 0,
+    active: true,
+    status: 'active',
+    description: '4-Star client reviews tracking (default: 0 penalty points).',
+    order: 105,
+  },
+  {
+    id: 'neg_5star_review',
+    name: '5-Star Review',
+    key: 'fiveStarReview',
+    kpiType: 'negative',
+    negativeCategory: 'review',
+    calculationType: 'per_occurrence',
+    penaltyPoints: 0,
+    maxPenalty: 0,
+    weight: 0,
+    defaultTarget: 0,
+    unit: 'reviews',
+    min: 0,
+    active: true,
+    status: 'active',
+    description: '5-Star client reviews tracking (default: 0 penalty points).',
+    order: 106,
+  },
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -480,19 +516,61 @@ export function inferNegativeCategory(
 }
 
 /**
- * Non-destructively merges default Negative KPIs in memory when a stored KPI list
- * only has positive KPIs so far. Once negative KPIs exist in the stored list
- * (even if toggled inactive/archived), respects the stored negative KPI rules as-is.
+ * Non-destructively merges missing default Negative KPIs in memory when a stored KPI list
+ * does not yet include them. Any stored Negative KPI (even if inactive, archived, or customized)
+ * is strictly preserved as-is.
  */
 export function mergeDefaultNegativeKPIs(kpis: KPIConfig[] = []): KPIConfig[] {
   if (!kpis || kpis.length === 0) {
     return [...DEFAULT_KPIS, ...DEFAULT_NEGATIVE_KPIS];
   }
-  const hasAnyNegative = kpis.some((k) => k.kpiType === 'negative');
-  if (hasAnyNegative) {
+  const existingIds = new Set(kpis.map((k) => String(k.id || '').trim().toLowerCase()).filter(Boolean));
+  const existingKeys = new Set(kpis.map((k) => String(k.key || '').trim().toLowerCase()).filter(Boolean));
+
+  const missingDefaults = DEFAULT_NEGATIVE_KPIS.filter(
+    (def) =>
+      !existingIds.has(def.id.toLowerCase()) &&
+      !existingKeys.has(def.key.toLowerCase())
+  );
+
+  if (missingDefaults.length === 0) {
     return [...kpis].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
   }
-  return [...kpis, ...DEFAULT_NEGATIVE_KPIS].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  return [...kpis, ...missingDefaults].sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+}
+
+/**
+ * Reconstruct synthetic KPIConfig objects from a stored record's frozen negativeKpiSnapshot
+ * so editing an existing record preserves the penalty rules that were active when it was recorded.
+ */
+export function snapshotToKPIConfigs(
+  snapshot: NegativeKPISnapshotEntry[] = [],
+  referenceKpis: KPIConfig[] = []
+): KPIConfig[] {
+  return snapshot.map((s, idx) => {
+    const matched = referenceKpis.find(
+      (k) =>
+        k.id === s.kpiId ||
+        (s.key && k.key.toLowerCase() === s.key.toLowerCase())
+    );
+    return {
+      id: s.kpiId || matched?.id || `neg_snap_${idx}`,
+      key: s.key || matched?.key || s.kpiId,
+      name: s.name || matched?.name || s.key,
+      kpiType: 'negative',
+      negativeCategory: s.category || matched?.negativeCategory || inferNegativeCategory({ key: s.key, name: s.name }),
+      calculationType: s.calculationType || matched?.calculationType || 'per_occurrence',
+      penaltyPoints: sanitizeNumber(s.penaltyPoints),
+      maxPenalty: sanitizeNumber(s.maxPenalty),
+      weight: 0,
+      defaultTarget: 0,
+      unit: matched?.unit || 'occurrences',
+      min: 0,
+      active: true,
+      status: 'active',
+      order: matched?.order ?? 100 + idx + 1,
+    };
+  });
 }
 
 export interface KPITargetContext {

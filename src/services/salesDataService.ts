@@ -23,6 +23,8 @@ import {
   computeCompleteSalesRecord,
   sanitizeSalesNumber,
   calculateSalesLeaderboard,
+  calculateReward,
+  getProfileSettings,
 } from './salesCalculationService';
 import {
   isUserSuperAdmin,
@@ -30,7 +32,14 @@ import {
   validateRecordAccess,
 } from '../utils/salesAuthUtils';
 import { PermissionService } from './permissionService';
-import { resolveTeamsList, resolveProfilesList } from './calculationService';
+import {
+  resolveTeamsList,
+  resolveProfilesList,
+  getNegativeKPIsForUser,
+  buildNegativeKpiSnapshot,
+  snapshotToKPIConfigs,
+  DEFAULT_NEGATIVE_KPIS,
+} from './calculationService';
 import { ProfileDefinitionConfig, TeamDefinition, UserProfile } from '../types';
 import { AppRole } from '../types/permissions';
 
@@ -629,10 +638,14 @@ export class SalesDataService {
    */
   static async saveRecord(
     record: SalesPerformanceRecord,
-    actor?: { id: string; uid?: string; name: string; role: string; userId?: string; email?: string }
+    actor?: { id: string; uid?: string; name: string; role: string; userId?: string; email?: string },
+    options?: { applyLatestNegativeRules?: boolean }
   ): Promise<SalesPerformanceRecord> {
-    const all = await this.getRecords();
-    const employees = await this.getEmployees();
+    const [all, employees, salesSettings] = await Promise.all([
+      this.getRecords(),
+      this.getEmployees(),
+      this.getSettings(),
+    ]);
 
     let authActor: UserProfile | undefined;
     let resolvedRoles: AppRole[] | undefined;
@@ -711,31 +724,116 @@ export class SalesDataService {
       }
     });
 
-    let updated: SalesPerformanceRecord[];
-    const recToSave: SalesPerformanceRecord = {
+    const existingRec = idx >= 0 ? all[idx] : undefined;
+    const isSuperActor = authActor ? isUserSuperAdmin(authActor) : false;
+    const applyLatestRules = Boolean(options?.applyLatestNegativeRules && isSuperActor);
+
+    if (idx >= 0 && authActor && !isSuperActor) {
+      const canManageOthers =
+        PermissionService.checkUserPermission(authActor, 'sales.performance_records', 'edit', resolvedRoles);
+      if (
+        !canUserManageRecord(
+          all[idx],
+          authActor,
+          employees,
+          canManageOthers,
+          resolvedRoles,
+          resolvedTeams,
+          resolvedProfiles
+        )
+      ) {
+        throw new Error('403 Forbidden: You cannot overwrite another member\'s performance record.');
+      }
+    }
+
+    // Load KPIs to authoritatively compute or preserve negative KPI snapshot rules
+    let allKpis = DEFAULT_NEGATIVE_KPIS;
+    try {
+      const { DataService } = await import('./dataService');
+      allKpis = await DataService.getKPIs();
+    } catch {
+      allKpis = DEFAULT_NEGATIVE_KPIS;
+    }
+
+    const currentNegKpis = getNegativeKPIsForUser(
+      allKpis,
+      {
+        team: record.department,
+        department: record.department,
+        profileCode: record.profileCode,
+      },
+      resolvedTeams
+    );
+    const hasFrozenSnapshot = Boolean(existingRec && Array.isArray(existingRec.negativeKpiSnapshot));
+    const isLegacyPreNegative = Boolean(
+      existingRec &&
+        existingRec.negativeKpiSnapshot === undefined &&
+        existingRec.totalPenalty === undefined &&
+        !existingRec.negativeMetrics
+    );
+    const cleanIncomingNegMetrics: Record<string, number> = {};
+    if (record.negativeMetrics) {
+      Object.entries(record.negativeMetrics).forEach(([k, v]) => {
+        cleanIncomingNegMetrics[k] = sanitizeSalesNumber(v);
+      });
+    }
+    const hasExplicitPositiveNegInput = Object.values(cleanIncomingNegMetrics).some((v) => v > 0);
+
+    let effectiveNegKpis = [] as typeof currentNegKpis;
+    if (!existingRec || applyLatestRules) {
+      effectiveNegKpis = currentNegKpis;
+    } else if (hasFrozenSnapshot) {
+      effectiveNegKpis = snapshotToKPIConfigs(existingRec!.negativeKpiSnapshot!, allKpis);
+    } else if (!isLegacyPreNegative || hasExplicitPositiveNegInput) {
+      effectiveNegKpis = currentNegKpis;
+    }
+
+    const positiveScore = sanitizeSalesNumber(record.positivePerformanceScore ?? record.totalPerformanceScore);
+    let recToSave: SalesPerformanceRecord = {
       ...record,
+      id: existingRec ? existingRec.id : record.id,
       entryType: isDaily ? 'daily' : 'weekly',
+      positivePerformanceScore: positiveScore,
       updatedAt: new Date().toISOString(),
     };
 
-    if (idx >= 0) {
-      if (authActor && !isUserSuperAdmin(authActor)) {
-        const canManageOthers =
-          PermissionService.checkUserPermission(authActor, 'sales.performance_records', 'edit', resolvedRoles);
-        if (
-          !canUserManageRecord(
-            all[idx],
-            authActor,
-            employees,
-            canManageOthers,
-            resolvedRoles,
-            resolvedTeams,
-            resolvedProfiles
-          )
-        ) {
-          throw new Error('403 Forbidden: You cannot overwrite another member\'s performance record.');
-        }
+    if (effectiveNegKpis.length > 0 || hasFrozenSnapshot || applyLatestRules) {
+      const mergedNegMetrics: Record<string, number> = {};
+      for (const nkpi of effectiveNegKpis) {
+        const val =
+          cleanIncomingNegMetrics[nkpi.key] ??
+          cleanIncomingNegMetrics[nkpi.id] ??
+          existingRec?.negativeMetrics?.[nkpi.key] ??
+          existingRec?.negativeMetrics?.[nkpi.id] ??
+          0;
+        mergedNegMetrics[nkpi.key] = sanitizeSalesNumber(val);
       }
+      const negBuilt = buildNegativeKpiSnapshot(mergedNegMetrics, effectiveNegKpis, positiveScore);
+      const finalScore = Math.max(
+        0,
+        Math.min(positiveScore, Number((positiveScore - negBuilt.totalPenalty).toFixed(2)))
+      );
+      const profileConfig = getProfileSettings(salesSettings, recToSave.profileCode);
+      const rewardInfo = calculateReward(finalScore, profileConfig);
+
+      recToSave = {
+        ...recToSave,
+        negativeMetrics: mergedNegMetrics,
+        negativeKpiSnapshot: negBuilt.snapshot,
+        cancellationPenalty: negBuilt.cancellationPenalty,
+        reviewPenalty: negBuilt.reviewPenalty,
+        otherPenalty: negBuilt.otherPenalty,
+        totalPenalty: negBuilt.totalPenalty,
+        totalPerformanceScore: finalScore,
+        rewardEligibility: rewardInfo.rewardEligibility,
+        ineligibilityReason: rewardInfo.ineligibilityReason || '',
+        rewardLevel: rewardInfo.rewardLevel || 'None',
+        rewardAmount: rewardInfo.rewardAmount || 0,
+      };
+    }
+
+    let updated: SalesPerformanceRecord[];
+    if (idx >= 0) {
       updated = [...all];
       updated[idx] = recToSave;
     } else {
