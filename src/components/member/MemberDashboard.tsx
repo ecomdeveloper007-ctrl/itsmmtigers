@@ -30,8 +30,11 @@ import {
 } from '../../services/calculationService';
 import {
   formatISODateShort,
-  getMonthDateRange,
+  getEffectiveMonthDateRange,
   getTodayISODate,
+  isCurrentISTMonth,
+  isFutureISTMonth,
+  isRecordFutureForIST,
   normalizePMEntryType,
 } from '../../utils/monthUtils';
 
@@ -81,18 +84,21 @@ export const MemberDashboard: React.FC = () => {
       ? periods.find((p) => p.id === selectedPeriodId)
       : undefined;
 
-  const monthRange = getMonthDateRange(selectedMonth, selectedYear);
+  const monthRange = getEffectiveMonthDateRange(selectedMonth, selectedYear);
+  const excludeFuture =
+    isCurrentISTMonth(selectedMonth, selectedYear) ||
+    isFutureISTMonth(selectedMonth, selectedYear);
 
   const periodSummaryLabel =
     normSelectedType === 'daily'
       ? selectedDate && selectedDate !== 'all'
         ? formatISODateShort(selectedDate)
-        : `${selectedMonth} ${selectedYear} (All Days)`
+        : `${selectedMonth} ${selectedYear} (All Days · ${monthRange.label})`
       : normSelectedType === 'monthly'
-      ? `${selectedMonth} ${selectedYear} (${monthRange.daysInMonth} days)`
+      ? `${selectedMonth} ${selectedYear} (${monthRange.label})`
       : activeWeeklyPeriod
       ? `${activeWeeklyPeriod.weekName} · ${selectedMonth} ${selectedYear}`
-      : `${selectedMonth} ${selectedYear}`;
+      : `${selectedMonth} ${selectedYear} (${monthRange.label})`;
 
   const summary = getMemberSummary(currentUser.uid) || getMemberSummary(currentUser.userId);
   const memberKPIs = getKPIsForMember(currentUser);
@@ -107,6 +113,7 @@ export const MemberDashboard: React.FC = () => {
       if (r.userId !== currentUser.uid && r.userId !== currentUser.userId) return false;
       const recType = normalizePMEntryType(r.entryType);
       if (recType !== normSelectedType) return false;
+      if (excludeFuture && isRecordFutureForIST(r)) return false;
 
       if (normSelectedType === 'daily') {
         if (selectedDate && selectedDate !== 'all') {
@@ -574,7 +581,7 @@ export const MemberDashboard: React.FC = () => {
                 const revPen = rec.reviewPenalty ?? 0;
                 const totPen = rec.totalPenalty ?? 0;
 
-                const recMonthInfo = getMonthDateRange(rec.month, rec.year);
+                const recMonthInfo = getEffectiveMonthDateRange(rec.month, rec.year);
                 const primaryPeriodTitle =
                   recType === 'daily'
                     ? formatISODateShort(recDate || rec.createdAt.slice(0, 10))

@@ -33,6 +33,7 @@ import {
 import { useAuth } from './AuthContext';
 import {
   getAvailableMonthsAndYears,
+  getCurrentISTMonthAndYear,
   getTodayISODate,
   normalizePMEntryType,
 } from '../utils/monthUtils';
@@ -136,11 +137,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [roles, setRoles] = useState<AppRole[]>(() => PermissionService.getCachedRolesSync());
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  // Filters - Default to weekly view with current operational month
+  // Filters - Default to weekly view with current Asia/Kolkata operational month
   const [selectedPeriodType, setSelectedPeriodType] = useState<PMPeriodType>('weekly');
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISODate());
-  const [selectedMonth, setSelectedMonth] = useState<string>('September');
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentISTMonthAndYear().month);
+  const [selectedYear, setSelectedYear] = useState<number>(() => getCurrentISTMonthAndYear().year);
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('all');
   const [selectedTeam, setSelectedTeamState] = useState<TeamType>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -258,6 +259,28 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unsubRoles();
     };
   }, [currentUser?.uid]);
+
+  // Always reset reporting period filters to current Asia/Kolkata month-to-date on login/session start
+  useEffect(() => {
+    const currentIST = getCurrentISTMonthAndYear();
+    setSelectedMonth(currentIST.month);
+    setSelectedYear(currentIST.year);
+    setSelectedDate(currentIST.isoDate);
+    setSelectedPeriodId('all');
+  }, [currentUser?.uid]);
+
+  // Reset selected weekly period when manually switching to a different month/year
+  useEffect(() => {
+    if (selectedPeriodId === 'all') return;
+    const matched = periods.find((p) => p.id === selectedPeriodId);
+    if (
+      matched &&
+      (matched.month.toLowerCase() !== selectedMonth.toLowerCase() ||
+        Number(matched.year) !== Number(selectedYear))
+    ) {
+      setSelectedPeriodId('all');
+    }
+  }, [selectedMonth, selectedYear, selectedPeriodId, periods]);
 
   // Derive configured Teams & Profiles cleanly in memory from Settings + existing Users
   const teams = useMemo(() => {

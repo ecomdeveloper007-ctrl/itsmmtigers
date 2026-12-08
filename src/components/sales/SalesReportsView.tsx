@@ -4,6 +4,11 @@ import { useApp } from '../../context/AppContext';
 import { usePermissions } from '../../context/PermissionContext';
 import { SalesProfileSummary } from '../../types/sales';
 import {
+  formatISODateShort,
+  getEffectiveMonthDateRange,
+  getTodayISODate,
+} from '../../utils/monthUtils';
+import {
   Download,
   Printer,
 } from 'lucide-react';
@@ -30,6 +35,7 @@ export const SalesReportsView: React.FC = () => {
   const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
   const canExport = hasPermission('sales.reports', 'export');
   const currSymbol = salesSettings.currencySymbol || '₹';
+  const effectiveMonthRange = getEffectiveMonthDateRange(selectedMonth, selectedYear);
 
   const [reportType, setReportType] = useState<
     'leaderboard' | 'department' | 'profiles'
@@ -121,7 +127,7 @@ export const SalesReportsView: React.FC = () => {
               Executive Reporting
             </span>
             <span className="text-xs font-bold text-[#666666]">
-              • {selectedMonth} {selectedYear}
+              • {selectedMonth} {selectedYear} ({effectiveMonthRange.label})
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-[#101010] tracking-tight mt-1">
@@ -203,7 +209,7 @@ export const SalesReportsView: React.FC = () => {
               {reportType === 'profiles' && `Profile Benchmark Performance - ${selectedMonth} ${selectedYear}`}
             </h2>
             <p className="text-xs text-[#666666] mt-0.5">
-              Generated on {new Date().toLocaleDateString()} • System Standard: 100-Point Target Model
+              Period: {effectiveMonthRange.label} • Generated on {formatISODateShort(getTodayISODate())} • System Standard: 100-Point Target Model
             </p>
           </div>
 

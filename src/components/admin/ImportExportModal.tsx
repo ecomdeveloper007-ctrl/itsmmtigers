@@ -15,6 +15,7 @@ import {
 import { DataService } from '../../services/dataService';
 import { PerformanceRecord } from '../../types';
 import { usePermissions } from '../../context/PermissionContext';
+import { getCurrentISTMonthAndYear } from '../../utils/monthUtils';
 
 interface ImportExportModalProps {
   isOpen: boolean;
@@ -101,6 +102,7 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
     const sampleUser =
       scopedUsers.find((u) => u.role === 'team_member' && u.status === 'active') ||
       scopedUsers.find((u) => u.status === 'active');
+    const currentIST = getCurrentISTMonthAndYear();
     const customZeros = customKpis.map(() => '0');
     const sampleRows = sampleUser
       ? `${[
@@ -111,8 +113,8 @@ export const ImportExportModal: React.FC<ImportExportModalProps> = ({ isOpen, on
           sampleUser.profileCode || profiles[0]?.code || '',
           'weekly',
           '',
-          'September',
-          '2026',
+          currentIST.month,
+          String(currentIST.year),
           'Week 1',
           '0',
           '0',

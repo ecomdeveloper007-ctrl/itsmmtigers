@@ -25,6 +25,12 @@ import { PermissionService } from '../services/permissionService';
 import { useApp } from './AppContext';
 import { useAuth } from './AuthContext';
 import { usePermissions } from './PermissionContext';
+import {
+  getTodayISODate,
+  isCurrentISTMonth,
+  isFutureISTMonth,
+  isRecordFutureForIST,
+} from '../utils/monthUtils';
 
 export type SalesTab =
   | 'sales-dashboard'
@@ -157,7 +163,7 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Filters
   const [selectedPeriodType, setSelectedPeriodType] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
-  const [selectedDate, setSelectedDate] = useState<string>('2026-09-07');
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISODate());
   const [selectedMemberId, setSelectedMemberIdState] = useState<string>('all');
   const [selectedWeek, setSelectedWeek] = useState<string>('all');
   const [selectedDepartment, setSelectedDepartmentState] = useState<'all' | string>('all');
@@ -296,6 +302,12 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       setAuditLogs([]);
     }
   }, [currentUser?.uid, canViewSalesAudit]);
+
+  // Reset sales date/week filters to Asia/Kolkata current date on login/session start
+  useEffect(() => {
+    setSelectedDate(getTodayISODate());
+    setSelectedWeek('all');
+  }, [currentUser?.uid]);
 
   // Scope-filtered Sales Employees & Records (Management Scope)
   const scopedSalesEmployees = useMemo(() => {
@@ -503,9 +515,11 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Compute Department Summaries strictly for leaderboard-visible active teams
   const departmentSummaries = useMemo(() => {
+    const excludeFuture = isCurrentISTMonth(selectedMonth, selectedYear) || isFutureISTMonth(selectedMonth, selectedYear);
     const currentRecs = leaderboardSalesRecords.filter((r) => {
       const matchMonth = r.month.toLowerCase() === selectedMonth.toLowerCase() && Number(r.year) === Number(selectedYear);
       if (!matchMonth) return false;
+      if (excludeFuture && isRecordFutureForIST(r)) return false;
       if (selectedWeek !== 'all') return r.week === selectedWeek;
       return true;
     });
@@ -548,9 +562,11 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Compute Profile Summaries strictly for scoped active profiles (and selected department)
   const profileSummaries = useMemo(() => {
+    const excludeFuture = isCurrentISTMonth(selectedMonth, selectedYear) || isFutureISTMonth(selectedMonth, selectedYear);
     const currentRecs = leaderboardSalesRecords.filter((r) => {
       const matchMonth = r.month.toLowerCase() === selectedMonth.toLowerCase() && Number(r.year) === Number(selectedYear);
       if (!matchMonth) return false;
+      if (excludeFuture && isRecordFutureForIST(r)) return false;
       if (selectedWeek !== 'all') return r.week === selectedWeek;
       return true;
     });

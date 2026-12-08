@@ -40,7 +40,7 @@ import { usePermissions } from '../../context/PermissionContext';
 import { EditProfileModal } from './EditProfileModal';
 import {
   MONTH_NAMES,
-  getMonthDateRange,
+  getEffectiveMonthDateRange,
   getMondayToSundayWeekRange,
   getTodayISODate,
   normalizePMEntryType,
@@ -136,7 +136,7 @@ export const Header: React.FC = () => {
     (m) => availableMonths.includes(m) || m.toLowerCase() === selectedMonth.toLowerCase()
   );
   const yearSelectOptions = Array.from(new Set([...availableYears, selectedYear])).sort((a, b) => b - a);
-  const activeMonthRange = getMonthDateRange(selectedMonth, selectedYear);
+  const activeMonthRange = getEffectiveMonthDateRange(selectedMonth, selectedYear);
 
   const handleDailyDateChange = (nextDate: string) => {
     setSelectedDate(nextDate || getTodayISODate());
@@ -253,7 +253,7 @@ export const Header: React.FC = () => {
             <div className="flex items-center gap-2 cursor-pointer py-1" onClick={() => { setActiveTab('dashboard'); setActiveModule('pm'); }}>
               <img
                 src="https://framerusercontent.com/images/mRMK3iRhUP61hmrTIjXC0oPQ0U.webp?width=451&height=125"
-                alt="Coozmoo Digital Solutions"
+                alt="IT SMM Tigers"
                 className="h-8 sm:h-9 w-auto object-contain"
               />
               <span className="hidden xl:inline-block text-[10px] px-2 py-0.5 rounded-full bg-[#f3f8ef] text-[#436320] font-black border border-[#8cc540]/30 uppercase tracking-wider">
@@ -430,8 +430,13 @@ export const Header: React.FC = () => {
                 )}
 
                 {activeModule === 'pm' && selectedPeriodType === 'monthly' && (
-                  <span className="text-[11px] font-bold text-[#2d4317] bg-[#f3f8ef] border border-[#8cc540]/40 rounded-lg px-2 py-1 whitespace-nowrap">
-                    {activeMonthRange.daysInMonth}d Cycle
+                  <span
+                    className="text-[11px] font-bold text-[#2d4317] bg-[#f3f8ef] border border-[#8cc540]/40 rounded-lg px-2 py-1 whitespace-nowrap"
+                    title={activeMonthRange.label}
+                  >
+                    {activeMonthRange.isCurrentMonth
+                      ? `${activeMonthRange.effectiveDays}d MTD`
+                      : `${activeMonthRange.daysInMonth}d Cycle`}
                   </span>
                 )}
               </>
@@ -1360,7 +1365,7 @@ export const Header: React.FC = () => {
                     </select>
                   ) : (
                     <div className="bg-[#f3f8ef] text-xs text-[#2d4317] font-bold rounded-lg p-2 border border-[#8cc540]/40 text-center flex items-center justify-center">
-                      Monthly
+                      {activeMonthRange.isCurrentMonth ? `${activeMonthRange.effectiveDays}d MTD` : 'Monthly'}
                     </div>
                   )}
                 </div>

@@ -34,6 +34,7 @@ import {
   Power,
   UserCog,
 } from 'lucide-react';
+import { getTodayISODate } from '../../utils/monthUtils';
 import {
   UserProfile,
   UserRole,
@@ -831,7 +832,7 @@ export const UserManagement: React.FC = () => {
           ? Array.from(new Set(formVisibleLeaderboardTeams))
           : []
         : editingUser?.visibleLeaderboardTeams,
-      joiningDate: editingUser?.joiningDate || new Date().toISOString().split('T')[0],
+      joiningDate: editingUser?.joiningDate || getTodayISODate(),
       createdAt: editingUser?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };

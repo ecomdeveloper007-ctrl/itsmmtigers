@@ -19,6 +19,7 @@ import { PerformancePeriod, PeriodStatus, PMPeriodType } from '../../types';
 import {
   MONTH_NAMES,
   formatISODateShort,
+  getCurrentISTMonthAndYear,
   getMonthDateRange,
   getMondayToSundayWeekRange,
   getTodayISODate,
@@ -42,15 +43,18 @@ export const PeriodManagement: React.FC = () => {
   const canManagePeriods = hasPermission('pm.week_lock', 'edit') || hasPermission('pm.week_lock', 'manage');
   const canViewKpiSettings = hasPermission('pm.kpis', 'view') || canManageKPIConfigs();
 
+  const currentIST = useMemo(() => getCurrentISTMonthAndYear(), []);
+  const currentWeekRange = useMemo(() => getMondayToSundayWeekRange(currentIST.isoDate), [currentIST.isoDate]);
+
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [formPeriodType, setFormPeriodType] = useState<PMPeriodType>('weekly');
-  const [formEntryDate, setFormEntryDate] = useState<string>(() => getTodayISODate());
-  const [formMonth, setFormMonth] = useState<string>(selectedMonth || 'September');
-  const [formYear, setFormYear] = useState<number>(selectedYear || 2026);
-  const [formWeekName, setFormWeekName] = useState<string>('Week 5');
-  const [formWeekNumber, setFormWeekNumber] = useState<number>(5);
-  const [formStartDate, setFormStartDate] = useState<string>('2026-08-29');
-  const [formEndDate, setFormEndDate] = useState<string>('2026-08-31');
+  const [formEntryDate, setFormEntryDate] = useState<string>(currentIST.isoDate);
+  const [formMonth, setFormMonth] = useState<string>(selectedMonth || currentIST.month);
+  const [formYear, setFormYear] = useState<number>(selectedYear || currentIST.year);
+  const [formWeekName, setFormWeekName] = useState<string>(currentWeekRange.weekName);
+  const [formWeekNumber, setFormWeekNumber] = useState<number>(currentWeekRange.weekNumber);
+  const [formStartDate, setFormStartDate] = useState<string>(currentWeekRange.startDate);
+  const [formEndDate, setFormEndDate] = useState<string>(currentWeekRange.endDate);
   const [formStatus, setFormStatus] = useState<PeriodStatus>('active');
 
   // Confirmation Modal State (Lock / Unlock)

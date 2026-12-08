@@ -29,7 +29,10 @@ import {
   PMPeriodType,
   RecordApprovalStatus,
 } from '../types';
-import { normalizePMEntryType } from '../utils/monthUtils';
+import {
+  getCurrentISTMonthAndYear,
+  normalizePMEntryType,
+} from '../utils/monthUtils';
 import {
   DEFAULT_KPIS,
   DEFAULT_NEGATIVE_KPIS,
@@ -1635,8 +1638,8 @@ export class DataService {
         ...(raw.startDate ? { startDate: String(raw.startDate).trim() } : {}),
         ...(raw.endDate ? { endDate: String(raw.endDate).trim() } : {}),
         periodId: raw.periodId || '',
-        month: raw.month || 'August',
-        year: raw.year || 2026,
+        month: raw.month || getCurrentISTMonthAndYear().month,
+        year: raw.year || getCurrentISTMonthAndYear().year,
         weekName: raw.weekName || 'Week 1',
         projectClosed: sanitizeNumber(raw.projectClosed),
         revenueGenerated: sanitizeNumber(raw.revenueGenerated),
@@ -1845,8 +1848,8 @@ export class DataService {
               ...(cloudRecord.startDate ? { startDate: cloudRecord.startDate } : {}),
               ...(cloudRecord.endDate ? { endDate: cloudRecord.endDate } : {}),
               periodId: cloudRecord.periodId || periodId,
-              month: cloudRecord.month || periodContext?.month || 'August',
-              year: cloudRecord.year || periodContext?.year || 2026,
+              month: cloudRecord.month || periodContext?.month || getCurrentISTMonthAndYear().month,
+              year: cloudRecord.year || periodContext?.year || getCurrentISTMonthAndYear().year,
               weekName: cloudRecord.weekName || periodContext?.weekName || 'Week 1',
               projectClosed: sanitizeNumber(cloudRecord.projectClosed),
               revenueGenerated: sanitizeNumber(cloudRecord.revenueGenerated),
@@ -2961,8 +2964,9 @@ export class DataService {
       const csvProfile = getCol(colMap.profile);
       const csvEntryType = normalizePMEntryType(getCol(colMap.periodType));
       const csvEntryDate = getCol(colMap.entryDate);
-      const month = getCol(colMap.month >= 0 ? colMap.month : 3, 'September');
-      const year = Number(getCol(colMap.year >= 0 ? colMap.year : 4)) || 2026;
+      const currentIST = getCurrentISTMonthAndYear();
+      const month = getCol(colMap.month >= 0 ? colMap.month : 3, currentIST.month);
+      const year = Number(getCol(colMap.year >= 0 ? colMap.year : 4)) || currentIST.year;
       const weekName = getCol(colMap.week >= 0 ? colMap.week : 5, csvEntryType === 'monthly' ? 'Full Month' : 'Week 1');
       const projectsRaw = getCol(colMap.projects);
       const revenueRaw = getCol(colMap.revenue);

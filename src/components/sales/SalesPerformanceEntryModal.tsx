@@ -25,6 +25,7 @@ import {
   validateRecordAccess,
 } from '../../utils/salesAuthUtils';
 import { usePermissions } from '../../context/PermissionContext';
+import { getTodayISODate } from '../../utils/monthUtils';
 import {
   X,
   Calculator,
@@ -69,7 +70,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
 
   // Mode: Daily or Weekly
   const [entryType, setEntryType] = useState<'daily' | 'weekly'>('daily');
-  const [entryDate, setEntryDate] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [entryDate, setEntryDate] = useState<string>(() => getTodayISODate());
 
   const [employeeId, setEmployeeId] = useState<string>('');
   const [profileCode, setProfileCode] = useState<SalesProfileCode>('PR');
@@ -142,7 +143,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
         department: dept,
         profileCode: code,
         assignedProfiles: allowedList,
-        joiningDate: new Date().toISOString().split('T')[0],
+        joiningDate: getTodayISODate(),
         status: 'active',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -321,7 +322,7 @@ export const SalesPerformanceEntryModal: React.FC = () => {
 
       setProfileCode(initialProfile);
       setEntryType(defaultEntryTypeForEntry || 'daily');
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = getTodayISODate();
       setEntryDate(todayStr);
       setWeek(getWeekFromDate(todayStr));
       const my = getMonthAndYearFromDate(todayStr);

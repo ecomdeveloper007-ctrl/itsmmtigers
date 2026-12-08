@@ -12,6 +12,7 @@ import {
   sanitizeSalesNumber,
   DEFAULT_SALES_SETTINGS,
 } from '../../services/salesCalculationService';
+import { MONTH_NAMES, getCurrentISTMonthAndYear } from '../../utils/monthUtils';
 import {
   Target,
   Calendar,
@@ -37,21 +38,6 @@ import {
 type TargetCadence = 'monthly' | 'weekly';
 type TargetScope = string;
 
-const MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
-
 const WEEKS_LIST = ['Week 1', 'Week 2', 'Week 3', 'Week 4', 'Week 5'];
 
 interface SalesKPITargetsEditorProps {
@@ -60,7 +46,7 @@ interface SalesKPITargetsEditorProps {
 
 export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ onSaved }) => {
   const { salesSettings, saveSalesRewardSettings, resetSalesRewardSettings, selectedMonth, selectedYear } = useSales();
-  const { teams, profiles } = useApp();
+  const { teams, profiles, availableYears } = useApp();
   const {
     hasPermission,
     canManageKPIConfigs,
@@ -75,10 +61,19 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
     hasPermission('sales.targets', 'edit') ||
     hasPermission('sales.settings', 'edit');
 
+  const currentIST = useMemo(() => getCurrentISTMonthAndYear(), []);
+  const dynamicYears = useMemo(
+    () =>
+      Array.from(
+        new Set([...(availableYears || []), currentIST.year - 1, currentIST.year, currentIST.year + 1])
+      ).sort((a, b) => b - a),
+    [availableYears, currentIST.year]
+  );
+
   const [targetCadence, setTargetCadence] = useState<TargetCadence>('weekly');
   const [targetScope, setTargetScope] = useState<TargetScope>('PR');
-  const [targetMonth, setTargetMonth] = useState<string>(selectedMonth || 'September');
-  const [targetYear, setTargetYear] = useState<number>(selectedYear || 2026);
+  const [targetMonth, setTargetMonth] = useState<string>(selectedMonth || currentIST.month);
+  const [targetYear, setTargetYear] = useState<number>(selectedYear || currentIST.year);
   const [targetWeek, setTargetWeek] = useState<string>('Week 1');
   const [viewMode, setViewMode] = useState<'cards' | 'matrix'>('cards');
 
@@ -780,7 +775,7 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
               Target Month
             </label>
             <select
-              value={targetMonth || 'September'}
+              value={targetMonth || currentIST.month}
               onChange={(e) => setTargetMonth(e.target.value)}
               className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540] cursor-pointer"
             >
@@ -797,11 +792,11 @@ export const SalesKPITargetsEditor: React.FC<SalesKPITargetsEditorProps> = ({ on
               Target Year
             </label>
             <select
-              value={targetYear || 2026}
+              value={targetYear || currentIST.year}
               onChange={(e) => setTargetYear(Number(e.target.value))}
               className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540] cursor-pointer"
             >
-              {[2025, 2026, 2027, 2028].map((y) => (
+              {dynamicYears.map((y) => (
                 <option key={y} value={y}>
                   {y}
                 </option>

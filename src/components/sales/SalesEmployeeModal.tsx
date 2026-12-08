@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { usePermissions } from '../../context/PermissionContext';
 import { SalesEmployee, SalesProfileCode, SalesDepartment } from '../../types/sales';
 import { X, UserPlus, Trash2, Check } from 'lucide-react';
+import { getTodayISODate } from '../../utils/monthUtils';
 
 const ALL_SALES_PROFILES: { code: SalesProfileCode; name: string; dept: SalesDepartment }[] = [
   { code: 'PR', name: 'PR - IT Solutions & Delivery', dept: 'IT' },
@@ -68,7 +69,7 @@ export const SalesEmployeeModal: React.FC = () => {
   const [email, setEmail] = useState('');
   const [department, setDepartment] = useState<SalesDepartment>(defaultDept);
   const [assignedProfiles, setAssignedProfiles] = useState<SalesProfileCode[]>(defaultProfCode ? [defaultProfCode] : []);
-  const [joiningDate, setJoiningDate] = useState(new Date().toISOString().split('T')[0]);
+  const [joiningDate, setJoiningDate] = useState(() => getTodayISODate());
   const [status, setStatus] = useState<'active' | 'inactive'>('active');
   const [avatarUrl, setAvatarUrl] = useState('');
   const [error, setError] = useState('');
@@ -85,7 +86,7 @@ export const SalesEmployeeModal: React.FC = () => {
         ? editingSalesEmployee.assignedProfiles
         : (editingSalesEmployee.profileCode ? [editingSalesEmployee.profileCode] : (defaultProfCode ? [defaultProfCode] : []));
       setAssignedProfiles(empProfs);
-      setJoiningDate(editingSalesEmployee.joiningDate || new Date().toISOString().split('T')[0]);
+      setJoiningDate(editingSalesEmployee.joiningDate || getTodayISODate());
       setStatus(editingSalesEmployee.status || 'active');
       setAvatarUrl(editingSalesEmployee.avatarUrl || '');
     } else {
@@ -93,7 +94,7 @@ export const SalesEmployeeModal: React.FC = () => {
       setEmail('');
       setDepartment(defaultDept);
       setAssignedProfiles(defaultProfCode ? [defaultProfCode] : []);
-      setJoiningDate(new Date().toISOString().split('T')[0]);
+      setJoiningDate(getTodayISODate());
       setStatus('active');
       setAvatarUrl('');
     }

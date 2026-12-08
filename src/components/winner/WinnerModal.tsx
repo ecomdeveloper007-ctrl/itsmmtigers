@@ -4,7 +4,7 @@ import { usePermissions } from '../../context/PermissionContext';
 import confetti from 'canvas-confetti';
 import { SalesWinnerSection } from './SalesWinnerSection';
 import { getKPIsForUser } from '../../services/calculationService';
-import { formatISODateShort, getMonthDateRange, normalizePMEntryType } from '../../utils/monthUtils';
+import { formatISODateShort, getEffectiveMonthDateRange, normalizePMEntryType } from '../../utils/monthUtils';
 import { PMPeriodType } from '../../types';
 import {
   Trophy,
@@ -245,7 +245,7 @@ export const WinnerModal: React.FC = () => {
                           (p) => p.id === selectedPeriodId && normalizePMEntryType(p.periodType) === 'weekly'
                         )
                       : undefined;
-                  const monthRange = getMonthDateRange(selectedMonth, selectedYear);
+                  const monthRange = getEffectiveMonthDateRange(selectedMonth, selectedYear);
                   const headlineTitle = selectedDivTeam
                     ? `${selectedDivTeam.name} ${
                         selectedPeriodType === 'daily'
@@ -266,12 +266,14 @@ export const WinnerModal: React.FC = () => {
                     selectedPeriodType === 'daily'
                       ? selectedDate && selectedDate !== 'all'
                         ? `Daily Entry — ${formatISODateShort(selectedDate)}`
-                        : `Daily Entries — All Days (${selectedMonth} ${selectedYear})`
+                        : `Daily Entries — All Days (${monthRange.label})`
                       : selectedPeriodType === 'monthly'
                       ? `Monthly Cycle — ${selectedMonth} ${selectedYear} (${monthRange.label})`
                       : wkObj
                       ? `${wkObj.weekName} — ${selectedMonth} ${selectedYear}`
-                      : `Weekly Consolidated — ${selectedMonth} ${selectedYear}`;
+                      : monthRange.isCurrentMonth
+                      ? `Month-to-Date — ${selectedMonth} ${selectedYear} (${monthRange.label})`
+                      : `Weekly Consolidated — ${selectedMonth} ${selectedYear} (${monthRange.label})`;
 
                   return (
                     <>

@@ -31,6 +31,7 @@ import {
   canUserManageRecord,
   validateRecordAccess,
 } from '../utils/salesAuthUtils';
+import { getCurrentISTMonthAndYear } from '../utils/monthUtils';
 import { PermissionService } from './permissionService';
 import {
   resolveTeamsList,
@@ -1153,8 +1154,9 @@ export class SalesDataService {
         emp.profileCode ||
         ''
       ).toUpperCase() as SalesProfileCode;
-      const month = rowObj['month'] || cols[3] || 'September';
-      const year = Number(rowObj['year']) || 2026;
+      const currentIST = getCurrentISTMonthAndYear();
+      const month = rowObj['month'] || cols[3] || currentIST.month;
+      const year = Number(rowObj['year']) || currentIST.year;
       const week = rowObj['week'] || 'Week 1';
       const reachouts = sanitizeSalesNumber(Number(rowObj['total reachout'] || rowObj['reachout'] || rowObj['reachouts'] || cols[4] || 0));
       const conversions = sanitizeSalesNumber(Number(rowObj['order convert'] || rowObj['conversions'] || rowObj['orders'] || cols[5] || 0));

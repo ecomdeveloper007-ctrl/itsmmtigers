@@ -49,6 +49,7 @@ import {
 import { DataService } from '../../services/dataService';
 import {
   MONTH_NAMES,
+  getCurrentISTMonthAndYear,
   getMonthDateRange,
   getMondayToSundayWeekRange,
   getTodayISODate,
@@ -103,10 +104,11 @@ export const WeeklyDataEntryModal: React.FC = () => {
   } = useApp();
 
   // Form State
+  const currentIST = useMemo(() => getCurrentISTMonthAndYear(), []);
   const [entryType, setEntryType] = useState<PMPeriodType>('weekly');
   const [entryDate, setEntryDate] = useState<string>(() => getTodayISODate());
-  const [entryMonth, setEntryMonth] = useState<string>(selectedMonth || MONTH_NAMES[new Date().getMonth()]);
-  const [entryYear, setEntryYear] = useState<number>(selectedYear || new Date().getFullYear());
+  const [entryMonth, setEntryMonth] = useState<string>(selectedMonth || currentIST.month);
+  const [entryYear, setEntryYear] = useState<number>(selectedYear || currentIST.year);
   const [teamFilter, setTeamFilter] = useState<string>('all');
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');

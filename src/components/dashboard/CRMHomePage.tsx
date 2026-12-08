@@ -4,10 +4,9 @@ import { useApp } from '../../context/AppContext';
 import { usePermissions } from '../../context/PermissionContext';
 import { useSales } from '../../context/SalesContext';
 import {
-  getLatestMonthAndYear,
-  MONTH_INDEX_MAP,
+  getCurrentISTMonthAndYear,
+  getEffectiveMonthDateRange,
   formatISODateShort,
-  getMonthDateRange,
   normalizePMEntryType,
 } from '../../utils/monthUtils';
 import { TeamDashboardSwitcher } from './TeamDashboardSwitcher';
@@ -67,33 +66,28 @@ export const CRMHomePage: React.FC = () => {
 
   const [analyticsViewExpanded, setAnalyticsViewExpanded] = useState<boolean>(true);
 
+  const currentIST = useMemo(() => getCurrentISTMonthAndYear(), []);
+
   const latestPeriodInfo = useMemo(() => {
     if (selectedMonth && selectedYear) {
       return { month: selectedMonth, year: selectedYear };
     }
-    const pmLatest = getLatestMonthAndYear([...records, ...periods]);
-    const salesLatest = getLatestMonthAndYear(salesRecords);
+    return { month: currentIST.month, year: currentIST.year };
+  }, [selectedMonth, selectedYear, currentIST]);
 
-    if (pmLatest && salesLatest) {
-      const pmScore = (MONTH_INDEX_MAP[pmLatest.month.toLowerCase()] ?? 0) + pmLatest.year * 12;
-      const salesScore = (MONTH_INDEX_MAP[salesLatest.month.toLowerCase()] ?? 0) + salesLatest.year * 12;
-      return pmScore >= salesScore ? pmLatest : salesLatest;
-    }
-    if (pmLatest) return pmLatest;
-    if (salesLatest) return salesLatest;
-
-    return { month: selectedMonth || 'September', year: selectedYear || 2026 };
-  }, [records, periods, salesRecords, selectedMonth, selectedYear]);
+  const effectiveMonthRange = useMemo(
+    () => getEffectiveMonthDateRange(latestPeriodInfo.month, latestPeriodInfo.year),
+    [latestPeriodInfo]
+  );
 
   const activePeriodLabel = useMemo(() => {
     if (selectedPeriodType === 'daily') {
       return selectedDate && selectedDate !== 'all'
         ? `Daily · ${formatISODateShort(selectedDate)}`
-        : `Daily · All Days (${latestPeriodInfo.month} ${latestPeriodInfo.year})`;
+        : `Daily · All Days (${effectiveMonthRange.label})`;
     }
     if (selectedPeriodType === 'monthly') {
-      const range = getMonthDateRange(latestPeriodInfo.month, latestPeriodInfo.year);
-      return `Monthly · ${latestPeriodInfo.month} ${latestPeriodInfo.year} (${range.daysInMonth}d)`;
+      return `Monthly · ${effectiveMonthRange.label}`;
     }
     const wk =
       selectedPeriodId && selectedPeriodId !== 'all'
@@ -105,8 +99,8 @@ export const CRMHomePage: React.FC = () => {
         : undefined;
     return wk
       ? `Weekly · ${wk.weekName} (${latestPeriodInfo.month} ${latestPeriodInfo.year})`
-      : `Weekly · ${latestPeriodInfo.month} ${latestPeriodInfo.year}`;
-  }, [selectedPeriodType, selectedDate, selectedPeriodId, periods, latestPeriodInfo]);
+      : `Weekly · ${effectiveMonthRange.label}`;
+  }, [selectedPeriodType, selectedDate, selectedPeriodId, periods, latestPeriodInfo, effectiveMonthRange]);
 
   const { winner, top3, rankings, averageScore: rawAverageScore, teamStats, revenueSummary } = leaderboardData;
   const currentChampion =
@@ -406,7 +400,7 @@ export const CRMHomePage: React.FC = () => {
             </div>
             <div className="flex items-center gap-1.5 mt-2 text-xs text-[#436320] font-bold">
               <CheckCircle2 className="w-3.5 h-3.5 text-[#74a831]" />
-              <span className="capitalize">{selectedPeriodType} Performance Cycle</span>
+              <span>{effectiveMonthRange.label}</span>
             </div>
           </div>
 

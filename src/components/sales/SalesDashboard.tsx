@@ -5,6 +5,14 @@ import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../context/PermissionContext';
 import { findMatchingSalesEmployee } from '../../utils/salesAuthUtils';
 import {
+  formatISODateShort,
+  getEffectiveMonthDateRange,
+  getTodayISODate,
+  isCurrentISTMonth,
+  isFutureISTMonth,
+  isRecordFutureForIST,
+} from '../../utils/monthUtils';
+import {
   Users,
   Send,
   ShoppingBag,
@@ -104,14 +112,20 @@ export const SalesDashboard: React.FC = () => {
 
   const [localSearch, setLocalSearch] = useState('');
 
-  // Personal Records for Sales Member
+  const effectiveMonthRange = getEffectiveMonthDateRange(selectedMonth, selectedYear);
+  const excludeFuture =
+    isCurrentISTMonth(selectedMonth, selectedYear) ||
+    isFutureISTMonth(selectedMonth, selectedYear);
+
+  // Personal Records for Sales Member (excluding future IST dates during running month)
   const myRecords = matchedMember
     ? salesRecords.filter(
         (r) =>
           r.employeeId === matchedMember.id &&
           r.month.toLowerCase() === selectedMonth.toLowerCase() &&
           Number(r.year) === Number(selectedYear) &&
-          (selectedWeek === 'all' || r.week === selectedWeek)
+          (selectedWeek === 'all' || r.week === selectedWeek) &&
+          (!excludeFuture || !isRecordFutureForIST(r))
       )
     : [];
 
@@ -180,7 +194,12 @@ export const SalesDashboard: React.FC = () => {
               {canManageSales ? 'Sales Main Dashboard' : 'Sales Member Portal'}
             </span>
             <span className="text-xs font-bold text-[#666666]">
-              • Current Period: {selectedPeriodType === 'daily' ? `Daily (${selectedDate})` : selectedPeriodType === 'weekly' ? `Weekly (${selectedWeek}, ${selectedMonth} ${selectedYear})` : `Monthly (${selectedMonth} ${selectedYear})`}
+              • Current Period:{' '}
+              {selectedPeriodType === 'daily'
+                ? `Daily (${formatISODateShort(selectedDate)})`
+                : selectedPeriodType === 'weekly'
+                ? `Weekly (${selectedWeek === 'all' ? effectiveMonthRange.label : `${selectedWeek}, ${selectedMonth} ${selectedYear}`})`
+                : `Monthly (${effectiveMonthRange.label})`}
             </span>
           </div>
 
@@ -323,7 +342,7 @@ export const SalesDashboard: React.FC = () => {
                 className="bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-1.5 text-xs font-bold text-[#101010] focus:ring-2 focus:ring-[#8cc540] focus:outline-none cursor-pointer"
               />
               <button
-                onClick={() => setSelectedDate(new Date().toISOString().slice(0, 10))}
+                onClick={() => setSelectedDate(getTodayISODate())}
                 className="px-2.5 py-1.5 bg-[#f8faf6] hover:bg-[#edf4e8] border border-[#e2ebd9] rounded-xl text-[11px] font-bold text-[#436320] cursor-pointer"
               >
                 Today

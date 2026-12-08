@@ -13,7 +13,11 @@ import { DataService } from '../../services/dataService';
 import { ALL_PROFILES, KPIScoreBreakdown, PMPeriodType } from '../../types';
 import {
   formatISODateShort,
-  getMonthDateRange,
+  getEffectiveMonthDateRange,
+  getTodayISODate,
+  isCurrentISTMonth,
+  isFutureISTMonth,
+  isRecordFutureForIST,
   normalizePMEntryType,
 } from '../../utils/monthUtils';
 
@@ -58,7 +62,7 @@ export const MonthlyReportView: React.FC = () => {
   const sym = settings.currencySymbol || '$';
   const activeTeams = filterLeaderboardTeams(teams.filter((t) => t.isActive !== false));
   const scopedUsers = filterScopedUsers(allUsers);
-  const monthRange = getMonthDateRange(selectedMonth, selectedYear);
+  const monthRange = getEffectiveMonthDateRange(selectedMonth, selectedYear);
   const activeWeekObj =
     selectedPeriodId && selectedPeriodId !== 'all'
       ? periods.find((p) => p.id === selectedPeriodId && normalizePMEntryType(p.periodType) === 'weekly')
@@ -75,11 +79,13 @@ export const MonthlyReportView: React.FC = () => {
     selectedPeriodType === 'daily'
       ? selectedDate && selectedDate !== 'all'
         ? formatISODateShort(selectedDate)
-        : `All Days · ${selectedMonth} ${selectedYear}`
+        : `All Days · ${monthRange.label}`
       : selectedPeriodType === 'monthly'
       ? `${selectedMonth} ${selectedYear} (${monthRange.label})`
       : activeWeekObj
       ? `${activeWeekObj.weekName} · ${selectedMonth} ${selectedYear}`
+      : monthRange.isCurrentMonth
+      ? `All Weeks · ${monthRange.label}`
       : `All Weeks · ${selectedMonth} ${selectedYear}`;
 
   const entryUnitLabel =
@@ -99,8 +105,12 @@ export const MonthlyReportView: React.FC = () => {
       return;
     }
     try {
+      const excludeFuture =
+        isCurrentISTMonth(selectedMonth, selectedYear) ||
+        isFutureISTMonth(selectedMonth, selectedYear);
       const periodRecords = records.filter((r) => {
         if (normalizePMEntryType(r.entryType) !== selectedPeriodType) return false;
+        if (excludeFuture && isRecordFutureForIST(r)) return false;
         if (selectedPeriodType === 'daily') {
           if (selectedDate && selectedDate !== 'all') {
             return (r.entryDate || r.startDate || '').trim() === selectedDate.trim();
@@ -251,7 +261,7 @@ export const MonthlyReportView: React.FC = () => {
               Period: <strong className="text-[#101010] print:text-black">{periodDisplayWindow}</strong>
             </p>
             <p className="text-[#666666] print:text-gray-600">
-              Generated: <strong className="text-[#101010] print:text-black">{new Date().toLocaleDateString()}</strong>
+              Generated: <strong className="text-[#101010] print:text-black">{formatISODateShort(getTodayISODate())}</strong>
             </p>
             <p className="text-[#436320] print:text-green-700 font-bold mt-0.5">
               Status: Verified &amp; Audited

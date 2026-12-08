@@ -1,7 +1,9 @@
 /**
- * Utility functions to dynamically determine the latest available performance month and year
- * from existing performance and period records.
+ * Utility functions to dynamically determine current date/month/year in Asia/Kolkata timezone
+ * and compute month-to-date (MTD) / weekly / daily date boundaries.
  */
+
+export const IST_TIMEZONE = 'Asia/Kolkata';
 
 export const MONTH_NAMES: string[] = [
   'January',
@@ -17,6 +19,8 @@ export const MONTH_NAMES: string[] = [
   'November',
   'December',
 ];
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export const MONTH_INDEX_MAP: Record<string, number> = {
   january: 0,
@@ -45,6 +49,167 @@ export const MONTH_INDEX_MAP: Record<string, number> = {
   dec: 11,
 };
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export interface ISTDateParts {
+  year: number;
+  monthIndex: number; // 0-11
+  monthName: string;
+  day: number; // 1-31
+  isoDate: string; // YYYY-MM-DD
+}
+
+/**
+ * Extracts calendar year, month, and day in the Asia/Kolkata timezone (India).
+ * If a plain YYYY-MM-DD date string is passed, it is treated directly as that calendar date.
+ */
+export function getISTDateParts(referenceDate?: Date | string | number): ISTDateParts {
+  if (typeof referenceDate === 'string') {
+    const trimmed = referenceDate.trim();
+    const dateOnlyMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (dateOnlyMatch) {
+      const year = parseInt(dateOnlyMatch[1], 10);
+      const monthIndex = Math.min(Math.max(parseInt(dateOnlyMatch[2], 10) - 1, 0), 11);
+      const day = Math.min(Math.max(parseInt(dateOnlyMatch[3], 10), 1), 31);
+      return {
+        year,
+        monthIndex,
+        monthName: MONTH_NAMES[monthIndex],
+        day,
+        isoDate: `${year}-${pad2(monthIndex + 1)}-${pad2(day)}`,
+      };
+    }
+  }
+
+  let dateObj: Date;
+  if (referenceDate instanceof Date) {
+    dateObj = isNaN(referenceDate.getTime()) ? new Date() : referenceDate;
+  } else if (referenceDate !== undefined && referenceDate !== null && referenceDate !== '') {
+    const parsed = new Date(referenceDate);
+    dateObj = isNaN(parsed.getTime()) ? new Date() : parsed;
+  } else {
+    dateObj = new Date();
+  }
+
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: IST_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const parts = formatter.formatToParts(dateObj);
+  const year = parseInt(parts.find((p) => p.type === 'year')?.value || '', 10);
+  const monthNum = parseInt(parts.find((p) => p.type === 'month')?.value || '', 10);
+  const day = parseInt(parts.find((p) => p.type === 'day')?.value || '', 10);
+
+  const safeYear = !isNaN(year) ? year : dateObj.getUTCFullYear();
+  const monthIndex = !isNaN(monthNum) ? Math.min(Math.max(monthNum - 1, 0), 11) : dateObj.getUTCMonth();
+  const safeDay = !isNaN(day) ? Math.min(Math.max(day, 1), 31) : dateObj.getUTCDate();
+
+  return {
+    year: safeYear,
+    monthIndex,
+    monthName: MONTH_NAMES[monthIndex],
+    day: safeDay,
+    isoDate: `${safeYear}-${pad2(monthIndex + 1)}-${pad2(safeDay)}`,
+  };
+}
+
+export interface CurrentISTMonthInfo {
+  month: string;
+  year: number;
+  monthIndex: number;
+  day: number;
+  isoDate: string; // Current date in Asia/Kolkata (YYYY-MM-DD)
+  startDate: string; // 1st day of current IST month (YYYY-MM-01)
+  endDate: string; // Current date in Asia/Kolkata (MTD end date)
+  label: string; // e.g. "01 Dec – 07 Dec 2026"
+}
+
+/**
+ * Dynamically detects the current running month, year, and Month-to-Date range
+ * in Asia/Kolkata timezone (India). Never relies on hardcoded dates.
+ */
+export function getCurrentISTMonthAndYear(referenceDate?: Date | string | number): CurrentISTMonthInfo {
+  const ist = getISTDateParts(referenceDate);
+  const startDate = `${ist.year}-${pad2(ist.monthIndex + 1)}-01`;
+  const shortMonth = SHORT_MONTHS[ist.monthIndex];
+  return {
+    month: ist.monthName,
+    year: ist.year,
+    monthIndex: ist.monthIndex,
+    day: ist.day,
+    isoDate: ist.isoDate,
+    startDate,
+    endDate: ist.isoDate,
+    label: `01 ${shortMonth} – ${pad2(ist.day)} ${shortMonth} ${ist.year}`,
+  };
+}
+
+export function isCurrentISTMonth(
+  monthName?: string,
+  year?: number,
+  referenceDate?: Date | string | number
+): boolean {
+  if (!monthName || !year) return false;
+  const idx = MONTH_INDEX_MAP[String(monthName).trim().toLowerCase()];
+  if (idx === undefined) return false;
+  const current = getISTDateParts(referenceDate);
+  return idx === current.monthIndex && Number(year) === current.year;
+}
+
+export function isFutureISTMonth(
+  monthName?: string,
+  year?: number,
+  referenceDate?: Date | string | number
+): boolean {
+  if (!monthName || !year) return false;
+  const idx = MONTH_INDEX_MAP[String(monthName).trim().toLowerCase()];
+  if (idx === undefined) return false;
+  const current = getISTDateParts(referenceDate);
+  const numericYear = Number(year);
+  return numericYear > current.year || (numericYear === current.year && idx > current.monthIndex);
+}
+
+/**
+ * Returns true if the given performance record belongs to a future calendar date
+ * (after today in Asia/Kolkata) so it is excluded from current month performance totals.
+ */
+export function isRecordFutureForIST(
+  record: any,
+  referenceDate?: Date | string | number
+): boolean {
+  if (!record || typeof record !== 'object') return false;
+  const todayISO = getISTDateParts(referenceDate).isoDate;
+
+  // Check explicit daily/record date first
+  const rawExplicitDate = record.entryDate || record.date;
+  if (typeof rawExplicitDate === 'string' && rawExplicitDate.trim()) {
+    const clean = rawExplicitDate.trim().split('T')[0];
+    if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+      return clean > todayISO;
+    }
+  }
+
+  // For weekly/monthly batches, check startDate / weekStartDate (current running week is allowed)
+  const rawStartDate = record.weekStartDate || record.startDate;
+  if (typeof rawStartDate === 'string' && rawStartDate.trim()) {
+    const clean = rawStartDate.trim().split('T')[0];
+    if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+      return clean > todayISO;
+    }
+  }
+
+  // Fallback to month/year comparison if no explicit dates exist
+  if (record.month && record.year) {
+    return isFutureISTMonth(record.month, Number(record.year), referenceDate);
+  }
+
+  return false;
+}
+
 export interface ParsedDateInfo {
   year: number;
   monthIndex: number;
@@ -59,7 +224,7 @@ export interface ParsedDateInfo {
 export function parseRecordDateInfo(record: any): ParsedDateInfo | null {
   if (!record || typeof record !== 'object') return null;
 
-  // 1. Direct explicit entryDate (e.g. '2026-09-15' or ISO date)
+  // 1. Direct explicit entryDate (e.g. '2026-12-07' or ISO date)
   if (record.entryDate && typeof record.entryDate === 'string') {
     const raw = record.entryDate.trim();
     const parts = raw.split('T')[0].split('-');
@@ -176,51 +341,33 @@ export function getLatestMonthAndYear(
 }
 
 /**
- * Compute available months and years from records and periods, sorted logically.
+ * Compute available months and years, always including the current Asia/Kolkata month/year
+ * alongside historical months/years so users can switch cleanly between current and past periods.
  */
 export function getAvailableMonthsAndYears(
   records: any[] = [],
-  periods: any[] = []
+  periods: any[] = [],
+  referenceDate?: Date | string | number
 ): { availableMonths: string[]; availableYears: number[] } {
-  const monthsInUse = new Set<string>();
-  const yearsInUse = new Set<number>();
+  const currentIST = getISTDateParts(referenceDate);
+  const yearsInUse = new Set<number>([currentIST.year, currentIST.year - 1]);
 
   const processItem = (item: any) => {
     const info = parseRecordDateInfo(item);
     if (info) {
-      monthsInUse.add(info.monthName);
       yearsInUse.add(info.year);
-    } else {
-      if (item?.month && typeof item.month === 'string') {
-        const idx = MONTH_INDEX_MAP[item.month.trim().toLowerCase()];
-        if (idx !== undefined) {
-          monthsInUse.add(MONTH_NAMES[idx]);
-        }
-      }
-      if (item?.year && !isNaN(Number(item.year))) {
-        yearsInUse.add(Number(item.year));
-      }
+    } else if (item?.year && !isNaN(Number(item.year))) {
+      yearsInUse.add(Number(item.year));
     }
   };
 
   records.forEach(processItem);
   periods.forEach(processItem);
 
-  // If years is empty, provide current year and surrounding
-  if (yearsInUse.size === 0) {
-    yearsInUse.add(new Date().getFullYear());
-  }
-
-  // If there are months in use, sort them in calendar order
-  const availableMonths = MONTH_NAMES.filter((m) => monthsInUse.has(m));
-
-  // If no months have data yet, include all 12 calendar months so user can select
-  const finalMonths = availableMonths.length > 0 ? availableMonths : [...MONTH_NAMES];
-
   const availableYears = Array.from(yearsInUse).sort((a, b) => b - a);
 
   return {
-    availableMonths: finalMonths,
+    availableMonths: [...MONTH_NAMES],
     availableYears,
   };
 }
@@ -235,16 +382,15 @@ export function normalizePMEntryType(entryType?: string | null): 'daily' | 'week
   return 'weekly';
 }
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
 export function formatLocalISODate(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
-export function getTodayISODate(): string {
-  return formatLocalISODate(new Date());
+/**
+ * Returns today's date in YYYY-MM-DD formatted strictly for Asia/Kolkata timezone (India).
+ */
+export function getTodayISODate(referenceDate?: Date | string | number): string {
+  return getISTDateParts(referenceDate).isoDate;
 }
 
 export function parseLocalISODate(dateStr: string): Date | null {
@@ -266,8 +412,6 @@ export function parseLocalISODate(dateStr: string): Date | null {
   return dt;
 }
 
-const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
 export function formatISODateShort(dateStr?: string): string {
   if (!dateStr) return '—';
   const dt = parseLocalISODate(dateStr);
@@ -282,9 +426,10 @@ export function getMonthDateRange(
   monthName: string,
   year: number
 ): { startDate: string; endDate: string; daysInMonth: number; label: string; monthIndex: number } {
+  const currentIST = getISTDateParts();
   const cleanMonth = String(monthName || '').trim().toLowerCase();
-  const idx = MONTH_INDEX_MAP[cleanMonth] ?? 0;
-  const safeYear = Number(year) || new Date().getFullYear();
+  const idx = MONTH_INDEX_MAP[cleanMonth] ?? currentIST.monthIndex;
+  const safeYear = Number(year) || currentIST.year;
   const daysInMonth = new Date(safeYear, idx + 1, 0).getDate();
   const startDate = `${safeYear}-${pad2(idx + 1)}-01`;
   const endDate = `${safeYear}-${pad2(idx + 1)}-${pad2(daysInMonth)}`;
@@ -294,6 +439,64 @@ export function getMonthDateRange(
     daysInMonth,
     monthIndex: idx,
     label: `01 ${SHORT_MONTHS[idx]} – ${pad2(daysInMonth)} ${SHORT_MONTHS[idx]} ${safeYear}`,
+  };
+}
+
+/**
+ * Returns Month-to-Date (MTD) range when the selected month/year matches the running Asia/Kolkata month,
+ * or full calendar month boundaries when viewing a previous historical month.
+ */
+export function getEffectiveMonthDateRange(
+  monthName: string,
+  year: number,
+  referenceDate?: Date | string | number
+): {
+  startDate: string;
+  endDate: string;
+  fullEndDate: string;
+  daysInMonth: number;
+  effectiveDays: number;
+  monthIndex: number;
+  isCurrentMonth: boolean;
+  isFutureMonth: boolean;
+  rangeLabel: string;
+  label: string;
+} {
+  const full = getMonthDateRange(monthName, year);
+  const currentIST = getISTDateParts(referenceDate);
+  const isCurrent = full.monthIndex === currentIST.monthIndex && Number(year) === currentIST.year;
+  const isFuture =
+    Number(year) > currentIST.year ||
+    (Number(year) === currentIST.year && full.monthIndex > currentIST.monthIndex);
+  const shortMonth = SHORT_MONTHS[full.monthIndex];
+
+  if (isCurrent) {
+    const rangeLabel = `01 ${shortMonth} – ${pad2(currentIST.day)} ${shortMonth} ${currentIST.year}`;
+    return {
+      startDate: full.startDate,
+      endDate: currentIST.isoDate,
+      fullEndDate: full.endDate,
+      daysInMonth: full.daysInMonth,
+      effectiveDays: currentIST.day,
+      monthIndex: full.monthIndex,
+      isCurrentMonth: true,
+      isFutureMonth: false,
+      rangeLabel,
+      label: `${rangeLabel} (MTD)`,
+    };
+  }
+
+  return {
+    startDate: full.startDate,
+    endDate: full.endDate,
+    fullEndDate: full.endDate,
+    daysInMonth: full.daysInMonth,
+    effectiveDays: isFuture ? 0 : full.daysInMonth,
+    monthIndex: full.monthIndex,
+    isCurrentMonth: false,
+    isFutureMonth: isFuture,
+    rangeLabel: full.label,
+    label: full.label,
   };
 }
 
@@ -309,7 +512,7 @@ export function getMondayToSundayWeekRange(dateStr: string): {
   weekName: string;
   dateRangeLabel: string;
 } {
-  const dt = parseLocalISODate(dateStr) || new Date();
+  const dt = parseLocalISODate(dateStr) || parseLocalISODate(getTodayISODate()) || new Date();
   const dayOfWeek = dt.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
   const offsetToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
 
@@ -338,4 +541,5 @@ export function getMondayToSundayWeekRange(dateStr: string): {
     dateRangeLabel,
   };
 }
+
 

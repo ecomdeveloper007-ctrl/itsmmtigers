@@ -53,6 +53,7 @@ import {
   inferNegativeCategory,
 } from '../../services/calculationService';
 import { usePermissions } from '../../context/PermissionContext';
+import { MONTH_NAMES, getCurrentISTMonthAndYear } from '../../utils/monthUtils';
 
 type SettingsTab = 'targets' | 'matrix' | 'weights' | 'negative' | 'rules';
 type TargetCadence = 'monthly' | 'weekly';
@@ -87,6 +88,7 @@ export const KPISettings: React.FC = () => {
     profiles,
     selectedMonth,
     selectedYear,
+    availableYears,
     saveKPIConfig,
     saveAppSettings,
     addToast,
@@ -117,10 +119,19 @@ export const KPISettings: React.FC = () => {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [confirmingReset, setConfirmingReset] = useState<boolean>(false);
 
+  const currentIST = React.useMemo(() => getCurrentISTMonthAndYear(), []);
+  const dynamicYears = React.useMemo(
+    () =>
+      Array.from(
+        new Set([...(availableYears || []), currentIST.year - 1, currentIST.year, currentIST.year + 1])
+      ).sort((a, b) => b - a),
+    [availableYears, currentIST.year]
+  );
+
   // Target Editor State
   const [targetCadence, setTargetCadence] = useState<TargetCadence>('monthly');
-  const [targetMonth, setTargetMonth] = useState<string>(selectedMonth || 'September');
-  const [targetYear, setTargetYear] = useState<number>(selectedYear || 2026);
+  const [targetMonth, setTargetMonth] = useState<string>(selectedMonth || currentIST.month);
+  const [targetYear, setTargetYear] = useState<number>(selectedYear || currentIST.year);
   const [targetWeek, setTargetWeek] = useState<string>('Week 1');
   const [targetTeam, setTargetTeam] = useState<TargetTeamScope>('all');
   const [targetProfile, setTargetProfile] = useState<string>('all');
@@ -1066,18 +1077,11 @@ export const KPISettings: React.FC = () => {
                   onChange={(e) => setTargetMonth(e.target.value)}
                   className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer"
                 >
-                  <option value="August">August</option>
-                  <option value="September">September</option>
-                  <option value="October">October</option>
-                  <option value="November">November</option>
-                  <option value="December">December</option>
-                  <option value="January">January</option>
-                  <option value="February">February</option>
-                  <option value="March">March</option>
-                  <option value="April">April</option>
-                  <option value="May">May</option>
-                  <option value="June">June</option>
-                  <option value="July">July</option>
+                  {MONTH_NAMES.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1090,9 +1094,11 @@ export const KPISettings: React.FC = () => {
                   onChange={(e) => setTargetYear(Number(e.target.value))}
                   className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3 py-2 text-xs font-bold text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 cursor-pointer"
                 >
-                  <option value={2026}>2026</option>
-                  <option value={2025}>2025</option>
-                  <option value={2027}>2027</option>
+                  {dynamicYears.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1294,11 +1300,11 @@ export const KPISettings: React.FC = () => {
                   onChange={(e) => setTargetMonth(e.target.value)}
                   className="bg-[#f8faf6] text-xs font-bold text-[#101010] rounded-xl px-3 py-2 border border-[#e2ebd9] cursor-pointer"
                 >
-                  <option value="August">August</option>
-                  <option value="September">September</option>
-                  <option value="October">October</option>
-                  <option value="November">November</option>
-                  <option value="December">December</option>
+                  {MONTH_NAMES.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
                 </select>
 
                 <select
@@ -1306,8 +1312,11 @@ export const KPISettings: React.FC = () => {
                   onChange={(e) => setTargetYear(Number(e.target.value))}
                   className="bg-[#f8faf6] text-xs font-bold text-[#101010] rounded-xl px-3 py-2 border border-[#e2ebd9] cursor-pointer"
                 >
-                  <option value={2026}>2026</option>
-                  <option value={2025}>2025</option>
+                  {dynamicYears.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
                 </select>
 
                 <select

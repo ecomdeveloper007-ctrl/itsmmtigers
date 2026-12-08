@@ -4,6 +4,11 @@ import { useApp } from '../../context/AppContext';
 import { usePermissions } from '../../context/PermissionContext';
 import { calculateSalesLeaderboard } from '../../services/salesCalculationService';
 import {
+  formatISODateShort,
+  getEffectiveMonthDateRange,
+  getTodayISODate,
+} from '../../utils/monthUtils';
+import {
   Trophy,
   Crown,
   Sparkles,
@@ -46,7 +51,7 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
     initialWeek && initialWeek !== 'all' ? initialWeek : 'Week 1'
   );
   const [selectedDate, setSelectedDate] = useState<string>(
-    initialDate || '2026-09-07'
+    initialDate || getTodayISODate()
   );
 
   // Department / division filter (dynamic visible teams)
@@ -119,9 +124,10 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
   };
 
   const periodLabel = useMemo(() => {
-    if (periodType === 'daily') return `Day of ${selectedDate} (${selectedMonth} ${selectedYear})`;
+    const monthRange = getEffectiveMonthDateRange(selectedMonth, selectedYear);
+    if (periodType === 'daily') return `Day of ${formatISODateShort(selectedDate)} (${selectedMonth} ${selectedYear})`;
     if (periodType === 'weekly') return `${selectedWeek} • ${selectedMonth} ${selectedYear}`;
-    return `Full Month: ${selectedMonth} ${selectedYear}`;
+    return `${monthRange.isCurrentMonth ? 'Month-to-Date' : 'Full Month'}: ${selectedMonth} ${selectedYear} (${monthRange.label})`;
   }, [periodType, selectedDate, selectedWeek, selectedMonth, selectedYear]);
 
   const activeDivisionTeam = scopedTeams.find(
@@ -614,7 +620,7 @@ export const SalesWinnerSection: React.FC<SalesWinnerSectionProps> = ({ onSelect
       <div className="text-center pt-2 border-t border-[#e2ebd9]">
         <p className="text-xs text-[#666666] font-medium flex items-center justify-center gap-1.5">
           <CheckCircle2 className="w-3.5 h-3.5 text-[#598327]" />
-          Evaluated automatically by the <strong className="text-[#101010]">Coozmoo Digital Solutions</strong> using verified weights: 50% Conv. Rate • 20% Follow-ups • 30% Order Value.
+          Evaluated automatically by the <strong className="text-[#101010]">IT SMM Tigers Platform</strong> using verified weights: 50% Conv. Rate • 20% Follow-ups • 30% Order Value.
         </p>
       </div>
     </div>

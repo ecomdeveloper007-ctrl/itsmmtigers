@@ -25,6 +25,17 @@ import {
   inferNegativeCategory,
   snapshotToKPIConfigs,
 } from './calculationService';
+import {
+  getCurrentISTMonthAndYear,
+  getEffectiveMonthDateRange,
+  getISTDateParts,
+  getMonthDateRange,
+  getTodayISODate,
+  formatISODateShort,
+  isCurrentISTMonth,
+  isFutureISTMonth,
+  isRecordFutureForIST,
+} from '../utils/monthUtils';
 
 /**
  * Default configurable reward slabs per profile (INR Currency)
@@ -392,8 +403,9 @@ export function computeCompleteSalesRecord(
   const entryDate = raw.entryDate;
 
   const week = raw.week || (entryDate ? getWeekFromDate(entryDate) : 'Week 1');
-  const weekStartDate = raw.weekStartDate || (entryDate ? entryDate : '2026-09-01');
-  const weekEndDate = raw.weekEndDate || (entryDate ? entryDate : '2026-09-07');
+  const monthBounds = getMonthDateRange(raw.month, raw.year);
+  const weekStartDate = raw.weekStartDate || (entryDate ? entryDate : monthBounds.startDate);
+  const weekEndDate = raw.weekEndDate || (entryDate ? entryDate : monthBounds.endDate);
 
   const scoreBreakdown = calculateSalesPerformanceScore(
     { reachouts, conversions, followups, orderValue },
@@ -516,13 +528,12 @@ export function computeCompleteSalesRecord(
 }
 
 /**
- * Helper to determine week from a calendar date (e.g. '2026-09-07' -> 'Week 1')
+ * Helper to determine week from a calendar date in Asia/Kolkata (e.g. '2026-12-07' -> 'Week 1')
  */
 export function getWeekFromDate(dateStr: string): string {
   if (!dateStr) return 'Week 1';
-  const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return 'Week 1';
-  const day = d.getDate();
+  const parts = getISTDateParts(dateStr);
+  const day = parts.day;
   if (day <= 7) return 'Week 1';
   if (day <= 14) return 'Week 2';
   if (day <= 21) return 'Week 3';
@@ -531,13 +542,14 @@ export function getWeekFromDate(dateStr: string): string {
 }
 
 export function getMonthAndYearFromDate(dateStr: string): { month: string; year: number } {
-  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  if (!dateStr) return { month: 'September', year: 2026 };
-  const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return { month: 'September', year: 2026 };
+  if (!dateStr) {
+    const currentIST = getCurrentISTMonthAndYear();
+    return { month: currentIST.month, year: currentIST.year };
+  }
+  const parts = getISTDateParts(dateStr);
   return {
-    month: months[d.getMonth()],
-    year: d.getFullYear(),
+    month: parts.monthName,
+    year: parts.year,
   };
 }
 
@@ -841,35 +853,32 @@ export function aggregateMonthlyRecords(
  */
 export function formatPerformancePeriodLabel(
   periodType: 'daily' | 'weekly' | 'monthly' = 'weekly',
-  month: string = 'September',
-  year: number = 2026,
+  month?: string,
+  year?: number,
   week: string = 'Week 1',
   dateStr?: string
 ): string {
+  const currentIST = getCurrentISTMonthAndYear();
+  const resolvedMonth = month || currentIST.month;
+  const resolvedYear = year || currentIST.year;
+
   if (periodType === 'daily') {
-    if (dateStr) {
-      const d = new Date(dateStr);
-      if (!isNaN(d.getTime())) {
-        return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-      }
-      return dateStr;
-    }
-    return `07 Sep ${year}`;
+    return formatISODateShort(dateStr || getTodayISODate());
   }
 
+  const effRange = getEffectiveMonthDateRange(resolvedMonth, resolvedYear);
   if (periodType === 'monthly') {
-    const shortMonth = month.slice(0, 3);
-    return `${month} ${year} (01–30 ${shortMonth} ${year})`;
+    return `${resolvedMonth} ${resolvedYear} (${effRange.label})`;
   }
 
   // Weekly period
-  const shortMonth = month.slice(0, 3);
-  if (week === 'Week 1') return `01–07 ${shortMonth} ${year}`;
-  if (week === 'Week 2') return `08–14 ${shortMonth} ${year}`;
-  if (week === 'Week 3') return `15–21 ${shortMonth} ${year}`;
-  if (week === 'Week 4') return `22–28 ${shortMonth} ${year}`;
-  if (week === 'Week 5') return `29–30 ${shortMonth} ${year}`;
-  return `01–30 ${shortMonth} ${year}`;
+  const shortMonth = resolvedMonth.slice(0, 3);
+  if (week === 'Week 1') return `01–07 ${shortMonth} ${resolvedYear}`;
+  if (week === 'Week 2') return `08–14 ${shortMonth} ${resolvedYear}`;
+  if (week === 'Week 3') return `15–21 ${shortMonth} ${resolvedYear}`;
+  if (week === 'Week 4') return `22–28 ${shortMonth} ${resolvedYear}`;
+  if (week === 'Week 5') return `29–${String(effRange.daysInMonth).padStart(2, '0')} ${shortMonth} ${resolvedYear}`;
+  return effRange.label;
 }
 
 /**
@@ -899,11 +908,18 @@ export function calculateSalesLeaderboard(
   const empMap = new Map<string, SalesEmployee>();
   employees.forEach((e) => empMap.set(e.id, e));
 
+  // Exclude future dates (after today in Asia/Kolkata) when evaluating the current or future IST month
+  const excludeFutureDates =
+    isCurrentISTMonth(filterMonth, filterYear) || isFutureISTMonth(filterMonth, filterYear);
+  const scopedRecords = excludeFutureDates
+    ? records.filter((r) => !isRecordFutureForIST(r))
+    : records;
+
   let candidateRecords: SalesPerformanceRecord[] = [];
 
   if (periodType === 'daily') {
     // Filter daily records matching date or fallback to all daily records in month
-    const dailyRecs = records.filter(
+    const dailyRecs = scopedRecords.filter(
       (r) =>
         r.entryType === 'daily' &&
         r.month.toLowerCase() === filterMonth.toLowerCase() &&
@@ -919,7 +935,7 @@ export function calculateSalesLeaderboard(
 
     // If candidateRecords is empty (e.g. no daily entries yet), fallback to normalized weekly
     if (candidateRecords.length === 0) {
-      candidateRecords = normalizeAndAggregateRecords(records, settings).filter(
+      candidateRecords = normalizeAndAggregateRecords(scopedRecords, settings).filter(
         (r) =>
           r.month.toLowerCase() === filterMonth.toLowerCase() &&
           Number(r.year) === Number(filterYear) &&
@@ -928,7 +944,7 @@ export function calculateSalesLeaderboard(
     }
   } else if (periodType === 'monthly') {
     // True monthly aggregation: group by employee and profile
-    const normalizedWeekly = normalizeAndAggregateRecords(records, settings).filter(
+    const normalizedWeekly = normalizeAndAggregateRecords(scopedRecords, settings).filter(
       (r) => r.month.toLowerCase() === filterMonth.toLowerCase() && Number(r.year) === Number(filterYear)
     );
 
@@ -995,7 +1011,7 @@ export function calculateSalesLeaderboard(
     }
   } else {
     // Weekly period
-    const aggregatedRecords = normalizeAndAggregateRecords(records, settings);
+    const aggregatedRecords = normalizeAndAggregateRecords(scopedRecords, settings);
     candidateRecords = aggregatedRecords.filter(
       (r) => r.month.toLowerCase() === filterMonth.toLowerCase() && Number(r.year) === Number(filterYear)
     );

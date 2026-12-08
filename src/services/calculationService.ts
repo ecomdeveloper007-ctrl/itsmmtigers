@@ -21,7 +21,14 @@ import {
   NegativeKPIScoreBreakdown,
   PMPeriodType,
 } from '../types';
-import { normalizePMEntryType, getMonthDateRange } from '../utils/monthUtils';
+import {
+  normalizePMEntryType,
+  getMonthDateRange,
+  getCurrentISTMonthAndYear,
+  isCurrentISTMonth,
+  isFutureISTMonth,
+  isRecordFutureForIST,
+} from '../utils/monthUtils';
 
 /**
  * Built-in system Teams (derived in memory when settings.teams is not yet customized)
@@ -1943,6 +1950,12 @@ export function calculateLeaderboard(
     return u.moduleAssignment === 'pm' || u.moduleAssignment === 'both';
   });
 
+  const currentIST = getCurrentISTMonthAndYear();
+  const resolvedMonth = filterMonth || currentIST.month;
+  const resolvedYear = filterYear || currentIST.year;
+  const excludeFutureDates =
+    isCurrentISTMonth(resolvedMonth, resolvedYear) || isFutureISTMonth(resolvedMonth, resolvedYear);
+
   const allSummaries: MemberPerformanceSummary[] = eligibleUsers.map((user) => {
     // Strictly isolate records to the selected entryType (defaulting legacy records to 'weekly')
     let userRecords = records.filter(
@@ -1950,6 +1963,10 @@ export function calculateLeaderboard(
         (r.userId === user.uid || r.userId === user.userId) &&
         normalizePMEntryType(r.entryType) === activePeriodType
     );
+
+    if (excludeFutureDates) {
+      userRecords = userRecords.filter((r) => !isRecordFutureForIST(r));
+    }
 
     if (activePeriodType === 'daily') {
       if (filterDate && filterDate !== 'all') {
@@ -2030,8 +2047,8 @@ export function calculateLeaderboard(
       kpis,
       settings,
       {
-        month: filterMonth || 'August',
-        year: filterYear || 2026,
+        month: resolvedMonth,
+        year: resolvedYear,
         periodId: activePeriodType === 'weekly' ? filterPeriodId : 'all',
         periodType: targetPeriodMode,
         entryDate: activePeriodType === 'daily' && filterDate !== 'all' ? filterDate : undefined,
@@ -2060,8 +2077,8 @@ export function calculateLeaderboard(
       teamId: userTeamId,
       teamName: matchedTeamObj?.name || `${userTeam} Team`,
       profileCode: userProfileCode,
-      month: filterMonth || 'August',
-      year: filterYear || 2026,
+      month: resolvedMonth,
+      year: resolvedYear,
       periodId: activePeriodType === 'weekly' ? filterPeriodId : undefined,
       periodType: activePeriodType,
       entryDate: activePeriodType === 'daily' ? filterDate : undefined,
@@ -2188,8 +2205,8 @@ export function calculateLeaderboard(
   }
 
   return {
-    month: filterMonth || 'August',
-    year: filterYear || 2026,
+    month: resolvedMonth,
+    year: resolvedYear,
     periodFilter: activePeriodType === 'weekly' ? (filterPeriodId || 'all') : 'all',
     periodType: activePeriodType,
     dateFilter: activePeriodType === 'daily' ? (filterDate || 'all') : undefined,
