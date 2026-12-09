@@ -100,7 +100,11 @@ export const MemberDashboard: React.FC = () => {
       ? `${activeWeeklyPeriod.weekName} · ${selectedMonth} ${selectedYear}`
       : `${selectedMonth} ${selectedYear} (${monthRange.label})`;
 
-  const summary = getMemberSummary(currentUser.uid) || getMemberSummary(currentUser.userId);
+  const summary =
+    getMemberSummary(currentUser.uid) ||
+    getMemberSummary(currentUser.userId) ||
+    (currentUser.legacyUid ? getMemberSummary(currentUser.legacyUid) : undefined) ||
+    (currentUser.legacyDocId ? getMemberSummary(currentUser.legacyDocId) : undefined);
   const memberKPIs = getKPIsForMember(currentUser);
   const totalKPIWeight = memberKPIs.reduce((sum, k) => sum + (Number(k.weight) || 0), 0);
   const resolvedTeam = resolveUserTeam(currentUser, teams);
@@ -110,7 +114,12 @@ export const MemberDashboard: React.FC = () => {
 
   const userRecords = records
     .filter((r) => {
-      if (r.userId !== currentUser.uid && r.userId !== currentUser.userId) return false;
+      const matchesUser =
+        r.userId === currentUser.uid ||
+        r.userId === currentUser.userId ||
+        (currentUser.legacyUid && r.userId === currentUser.legacyUid) ||
+        (currentUser.legacyDocId && r.userId === currentUser.legacyDocId);
+      if (!matchesUser) return false;
       const recType = normalizePMEntryType(r.entryType);
       if (recType !== normSelectedType) return false;
       if (excludeFuture && isRecordFutureForIST(r)) return false;

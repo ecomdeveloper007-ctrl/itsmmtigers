@@ -1960,7 +1960,10 @@ export function calculateLeaderboard(
     // Strictly isolate records to the selected entryType (defaulting legacy records to 'weekly')
     let userRecords = records.filter(
       (r) =>
-        (r.userId === user.uid || r.userId === user.userId) &&
+        (r.userId === user.uid ||
+          r.userId === user.userId ||
+          (user.legacyUid && r.userId === user.legacyUid) ||
+          (user.legacyDocId && r.userId === user.legacyDocId)) &&
         normalizePMEntryType(r.entryType) === activePeriodType
     );
 

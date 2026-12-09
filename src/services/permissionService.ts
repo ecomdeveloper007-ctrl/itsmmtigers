@@ -7,7 +7,7 @@ import {
   onSnapshot,
   Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, isFirestorePermissionError, OperationType } from '../firebase';
+import { db, auth, handleFirestoreError, isFirestorePermissionError, OperationType } from '../firebase';
 import {
   AppRole,
   PermissionAction,
@@ -183,6 +183,13 @@ export class PermissionService {
       return this.cachedRoles;
     }
 
+    if (!auth.currentUser) {
+      const local = getRolesFromStorage();
+      this.cachedRoles = local;
+      this.isInitialized = true;
+      return local;
+    }
+
     if (this.initPromise && !force) {
       return this.initPromise;
     }
@@ -242,6 +249,13 @@ export class PermissionService {
    */
   public static subscribeToRoles(callback: (roles: AppRole[]) => void): Unsubscribe {
     this.roleSubscribers.add(callback);
+
+    if (!auth.currentUser) {
+      callback(this.cachedRoles.length > 0 ? this.cachedRoles : getRolesFromStorage());
+      return () => {
+        this.roleSubscribers.delete(callback);
+      };
+    }
 
     if (!this.sharedRolesUnsub) {
       try {
@@ -327,8 +341,12 @@ export class PermissionService {
 
     const dbUser = users.find(
       (u) =>
-        (actorUid && u.uid === actorUid) ||
-        (actorId && (u.uid === actorId || u.userId === actorId)) ||
+        (actorUid &&
+          (u.uid === actorUid ||
+            u.authUid === actorUid ||
+            u.legacyUid === actorUid ||
+            u.legacyDocId === actorUid)) ||
+        (actorId && (u.uid === actorId || u.userId === actorId || u.legacyUid === actorId || u.legacyDocId === actorId)) ||
         (actorUserId && u.userId === actorUserId)
     );
 
@@ -1039,7 +1057,13 @@ export class PermissionService {
     if (scope.isUnrestricted) return records;
 
     return records.filter((rec) => {
-      const owner = users.find((u) => u.uid === rec.userId || u.userId === rec.userId);
+      const owner = users.find(
+        (u) =>
+          u.uid === rec.userId ||
+          u.userId === rec.userId ||
+          (u.legacyUid && u.legacyUid === rec.userId) ||
+          (u.legacyDocId && u.legacyDocId === rec.userId)
+      );
       const effectiveTeamId = rec.teamId || owner?.teamId;
       const effectiveTeam = rec.teamName || owner?.team;
       const effectiveDept = rec.department || owner?.department;
@@ -1443,7 +1467,13 @@ export class PermissionService {
     if (lbScope.isAllTeams) return records;
 
     return records.filter((rec) => {
-      const owner = users.find((u) => u.uid === rec.userId || u.userId === rec.userId);
+      const owner = users.find(
+        (u) =>
+          u.uid === rec.userId ||
+          u.userId === rec.userId ||
+          (u.legacyUid && u.legacyUid === rec.userId) ||
+          (u.legacyDocId && u.legacyDocId === rec.userId)
+      );
       return this.canViewTargetInLeaderboard(
         user,
         {

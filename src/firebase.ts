@@ -1,5 +1,5 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { initializeApp, getApps, getApp, deleteApp } from 'firebase/app';
+import { getAuth, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import {
   initializeFirestore,
   getFirestore,
@@ -36,6 +36,53 @@ function createFirestoreInstance() {
 }
 
 export const db = createFirestoreInstance();
+
+/**
+ * Provision a Firebase Authentication Email/Password account for a member created
+ * or activated by an administrator, using a temporary secondary Firebase App
+ * instance so the currently signed-in administrator session is never disrupted.
+ */
+export async function provisionMemberAuthAccount(
+  email: string,
+  password: string
+): Promise<{
+  success: boolean;
+  authUid?: string;
+  alreadyExists?: boolean;
+  errorCode?: string;
+  message?: string;
+}> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanPassword = password.trim();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return { success: false, message: 'A valid email address is required to provision login credentials.' };
+  }
+  if (!cleanPassword || cleanPassword.length < 6) {
+    return { success: false, message: 'Password must be at least 6 characters long.' };
+  }
+
+  const secondaryName = `secondary_provision_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const secondaryApp = initializeApp(firebaseConfig, secondaryName);
+  try {
+    const secondaryAuth = getAuth(secondaryApp);
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, cleanPassword);
+    const authUid = cred.user.uid;
+    await signOut(secondaryAuth).catch(() => {});
+    return { success: true, authUid };
+  } catch (err: any) {
+    const code = err?.code || '';
+    if (code === 'auth/email-already-in-use') {
+      return { success: true, alreadyExists: true, errorCode: code };
+    }
+    return {
+      success: false,
+      errorCode: code,
+      message: err?.message || 'Unable to create Firebase Auth credentials.',
+    };
+  } finally {
+    await deleteApp(secondaryApp).catch(() => {});
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',

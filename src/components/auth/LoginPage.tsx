@@ -48,7 +48,7 @@ const AVATAR_OPTIONS = [
 ];
 
 export const LoginPage: React.FC = () => {
-  const { login, register } = useAuth();
+  const { login, sendPasswordReset, register } = useAuth();
   const { teams, profiles, addToast } = useApp();
 
   const activeTeams = useMemo(() => teams.filter((t) => t.isActive !== false), [teams]);
@@ -56,8 +56,13 @@ export const LoginPage: React.FC = () => {
 
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
   const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [showRegPassword, setShowRegPassword] = useState<boolean>(false);
   const [rememberMe, setRememberMe] = useState<boolean>(true);
   const [isForgotModalOpen, setIsForgotModalOpen] = useState<boolean>(false);
+  const [forgotEmail, setForgotEmail] = useState<string>('');
+  const [forgotLoading, setForgotLoading] = useState<boolean>(false);
+  const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
+  const [forgotError, setForgotError] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -110,23 +115,60 @@ export const LoginPage: React.FC = () => {
       setErrorMessage('Please select a valid image file (PNG, JPG, WEBP).');
       return;
     }
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMessage('Avatar image must be smaller than 5MB.');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (uploadEvent) => {
-      const res = uploadEvent.target?.result as string;
-      if (res) {
-        setRegAvatar(res);
-      }
+      const dataUrl = uploadEvent.target?.result as string;
+      if (!dataUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        const maxSize = 200;
+        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          setRegAvatar(canvas.toDataURL('image/jpeg', 0.8));
+        } else {
+          setRegAvatar(dataUrl);
+        }
+      };
+      img.onerror = () => setRegAvatar(dataUrl);
+      img.src = dataUrl;
     };
     reader.readAsDataURL(file);
   };
 
-  // Handle Sign In using existing auth logic
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!forgotEmail.trim()) {
+      setForgotError('Please enter your email address.');
+      return;
+    }
+    setForgotLoading(true);
+    setForgotError(null);
+    setForgotSuccess(null);
+    const res = await sendPasswordReset(forgotEmail.trim());
+    setForgotLoading(false);
+    if (res.success) {
+      setForgotSuccess(res.message || 'Password reset link sent! Check your inbox.');
+    } else {
+      setForgotError(res.message || 'Could not send reset email.');
+    }
+  };
+
+  // Handle Sign In for already registered users
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
     if (!loginIdentifier.trim()) {
-      setErrorMessage('Please enter your User ID or Email address.');
+      setErrorMessage('Please enter your registered Email Address or User ID.');
       return;
     }
     if (!loginPassword.trim()) {
@@ -135,7 +177,7 @@ export const LoginPage: React.FC = () => {
     }
 
     setIsLoading(true);
-    const res = await login(loginIdentifier.trim(), loginPassword);
+    const res = await login(loginIdentifier.trim(), loginPassword, rememberMe);
     setIsLoading(false);
 
     if (!res.success) {
@@ -433,105 +475,118 @@ export const LoginPage: React.FC = () => {
                   </div>
                 )}
 
-                {/* --- MODE A: SIGN IN FORM (Prompt Requirement #5) --- */}
+                {/* --- MODE A: SIGN IN FORM (Registered User Login) --- */}
                 {authMode === 'signin' && (
-                  <form onSubmit={handleSignIn} className="space-y-4">
-                    {/* Identifier Field */}
-                    <div>
-                      <label className="block text-xs font-black text-[#101010] uppercase tracking-wider mb-1.5">
-                        User ID or Email *
-                      </label>
-                      <div className="relative">
-                        <User className="w-4 h-4 text-[#888888] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          ref={loginInputRef}
-                          type="text"
-                          required
-                          placeholder="e.g. rahul.verma or name@company.com"
-                          value={loginIdentifier}
-                          onChange={(e) => setLoginIdentifier(e.target.value)}
-                          className="w-full bg-[#f8faf6] hover:bg-[#f3f8ef] focus:bg-white border border-[#e4ece0] rounded-xl pl-10 pr-4 py-2.5 text-xs text-[#101010] placeholder-[#888888] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 focus:border-[#8cc540] transition-all font-medium"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Password Field */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="block text-xs font-black text-[#101010] uppercase tracking-wider">
-                          Password *
+                  <div className="space-y-4">
+                    <form onSubmit={handleSignIn} className="space-y-3.5">
+                      {/* Identifier Field */}
+                      <div>
+                        <label className="block text-xs font-black text-[#101010] uppercase tracking-wider mb-1.5">
+                          Registered Email Address or User ID *
                         </label>
-                        <button
-                          type="button"
-                          onClick={() => setIsForgotModalOpen(true)}
-                          className="text-[11px] text-[#436320] hover:text-[#101010] font-bold hover:underline cursor-pointer"
-                        >
-                          Forgot password?
-                        </button>
+                        <div className="relative">
+                          <User className="w-4 h-4 text-[#888888] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            ref={loginInputRef}
+                            type="text"
+                            required
+                            autoComplete="username"
+                            placeholder="e.g. name@company.com"
+                            value={loginIdentifier}
+                            onChange={(e) => setLoginIdentifier(e.target.value)}
+                            className="w-full bg-[#f8faf6] hover:bg-[#f3f8ef] focus:bg-white border border-[#e4ece0] rounded-xl pl-10 pr-4 py-2.5 text-xs text-[#101010] placeholder-[#888888] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 focus:border-[#8cc540] transition-all font-medium"
+                          />
+                        </div>
+                        <p className="text-[10px] text-[#666666] mt-1 font-medium">
+                          Enter your registered email address (or User ID on a previously used browser).
+                        </p>
                       </div>
-                      <div className="relative">
-                        <Lock className="w-4 h-4 text-[#888888] absolute left-3.5 top-1/2 -translate-y-1/2" />
+
+                      {/* Password Field */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="block text-xs font-black text-[#101010] uppercase tracking-wider">
+                            Password *
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (loginIdentifier.includes('@')) {
+                                setForgotEmail(loginIdentifier);
+                              }
+                              setForgotError(null);
+                              setForgotSuccess(null);
+                              setIsForgotModalOpen(true);
+                            }}
+                            className="text-[11px] text-[#436320] hover:text-[#101010] font-bold hover:underline cursor-pointer"
+                          >
+                            Forgot password?
+                          </button>
+                        </div>
+                        <div className="relative">
+                          <Lock className="w-4 h-4 text-[#888888] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            autoComplete="current-password"
+                            placeholder="••••••••"
+                            value={loginPassword}
+                            onChange={(e) => setLoginPassword(e.target.value)}
+                            className="w-full bg-[#f8faf6] hover:bg-[#f3f8ef] focus:bg-white border border-[#e4ece0] rounded-xl pl-10 pr-10 py-2.5 text-xs text-[#101010] placeholder-[#888888] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 focus:border-[#8cc540] transition-all font-medium"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword(!showPassword)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-[#888888] hover:text-[#101010] cursor-pointer"
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          >
+                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Remember Me Option */}
+                      <div className="flex items-center gap-2 pt-0.5">
                         <input
-                          type={showPassword ? 'text' : 'password'}
-                          required
-                          placeholder="••••••••"
-                          value={loginPassword}
-                          onChange={(e) => setLoginPassword(e.target.value)}
-                          className="w-full bg-[#f8faf6] hover:bg-[#f3f8ef] focus:bg-white border border-[#e4ece0] rounded-xl pl-10 pr-10 py-2.5 text-xs text-[#101010] placeholder-[#888888] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 focus:border-[#8cc540] transition-all font-medium"
+                          id="remember-me-checkbox"
+                          type="checkbox"
+                          checked={rememberMe}
+                          onChange={(e) => setRememberMe(e.target.checked)}
+                          className="w-4 h-4 accent-[#8cc540] border-[#e4ece0] rounded cursor-pointer"
                         />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword(!showPassword)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-[#888888] hover:text-[#101010] cursor-pointer"
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
+                        <label htmlFor="remember-me-checkbox" className="text-xs text-[#555555] font-medium cursor-pointer">
+                          Remember me on this browser
+                        </label>
                       </div>
-                    </div>
 
-                    {/* Remember Me Option */}
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <input
-                        id="remember-me-checkbox"
-                        type="checkbox"
-                        checked={rememberMe}
-                        onChange={(e) => setRememberMe(e.target.checked)}
-                        className="w-4 h-4 accent-[#8cc540] border-[#e4ece0] rounded cursor-pointer"
-                      />
-                      <label htmlFor="remember-me-checkbox" className="text-xs text-[#555555] font-medium cursor-pointer">
-                        Remember me on this browser
-                      </label>
-                    </div>
-
-                    {/* Login Submit Button with previously used #8cc540 primary style */}
-                    <button
-                      type="submit"
-                      disabled={isLoading}
-                      className="w-full py-3 rounded-xl text-sm font-black bg-[#8cc540] hover:bg-[#74a831] text-[#101010] flex items-center justify-center gap-2 shadow-lg shadow-[#8cc540]/25 transition-all cursor-pointer disabled:opacity-50 transform hover:scale-[1.01] active:scale-[0.99]"
-                    >
-                      <span>{isLoading ? 'Verifying Credentials...' : 'Login'}</span>
-                      <ArrowRight className="w-4 h-4 text-[#101010]" />
-                    </button>
-
-                    {/* Footer Contact Statement (Prompt Requirement #5) */}
-                    <div className="pt-2 text-center text-xs text-[#666666] space-y-2 border-t border-[#e4ece0]">
-                      <p className="font-medium">
-                        New to the platform? <span className="font-bold text-[#101010]">Contact your admin</span>
-                      </p>
+                      {/* Login Submit Button */}
                       <button
-                        type="button"
-                        onClick={() => {
-                          setAuthMode('register');
-                          setErrorMessage(null);
-                        }}
-                        className="inline-flex items-center gap-1.5 text-xs font-black text-[#436320] hover:text-[#101010] cursor-pointer"
+                        type="submit"
+                        disabled={isLoading}
+                        className="w-full py-3 rounded-xl text-sm font-black bg-[#8cc540] hover:bg-[#74a831] text-[#101010] flex items-center justify-center gap-2 shadow-lg shadow-[#8cc540]/25 transition-all cursor-pointer disabled:opacity-50 transform hover:scale-[1.01] active:scale-[0.99]"
                       >
-                        <UserPlus className="w-3.5 h-3.5 text-[#8cc540]" />
-                        <span>Or Register as a New Team Member</span>
+                        <span>{isLoading ? 'Verifying Credentials...' : 'Sign In'}</span>
+                        <ArrowRight className="w-4 h-4 text-[#101010]" />
                       </button>
-                    </div>
-                  </form>
+
+                      {/* Footer Switch to Registration */}
+                      <div className="pt-2 text-center text-xs text-[#666666] space-y-2 border-t border-[#e4ece0]">
+                        <p className="font-medium">
+                          New to the workspace?{' '}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAuthMode('register');
+                              setErrorMessage(null);
+                            }}
+                            className="font-black text-[#436320] hover:text-[#101010] underline cursor-pointer"
+                          >
+                            Create Account
+                          </button>
+                        </p>
+                      </div>
+                    </form>
+                  </div>
                 )}
 
                 {/* --- MODE B: REGISTRATION FORM (Preserving Existing Application Functionality) --- */}
@@ -598,14 +653,24 @@ export const LoginPage: React.FC = () => {
                         <label className="block text-xs font-black text-[#101010] uppercase tracking-wider mb-1">
                           Password *
                         </label>
-                        <input
-                          type="password"
-                          required
-                          placeholder="At least 6 chars"
-                          value={regPassword}
-                          onChange={(e) => setRegPassword(e.target.value)}
-                          className="w-full bg-[#f8faf6] focus:bg-white border border-[#e4ece0] rounded-xl px-3 py-2 text-xs text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
-                        />
+                        <div className="relative">
+                          <input
+                            type={showRegPassword ? 'text' : 'password'}
+                            required
+                            placeholder="At least 6 chars"
+                            value={regPassword}
+                            onChange={(e) => setRegPassword(e.target.value)}
+                            className="w-full bg-[#f8faf6] focus:bg-white border border-[#e4ece0] rounded-xl pl-3 py-2 pr-8 text-xs text-[#101010] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowRegPassword(!showRegPassword)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#888888] hover:text-[#101010] cursor-pointer"
+                            aria-label={showRegPassword ? 'Hide password' : 'Show password'}
+                          >
+                            {showRegPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
                       </div>
 
                       <div>
@@ -613,7 +678,7 @@ export const LoginPage: React.FC = () => {
                           Confirm Password *
                         </label>
                         <input
-                          type="password"
+                          type={showRegPassword ? 'text' : 'password'}
                           required
                           placeholder="Repeat password"
                           value={regConfirmPassword}
@@ -985,33 +1050,81 @@ export const LoginPage: React.FC = () => {
         </div>
       </footer>
 
-      {/* Forgot Password Modal (Preserving Existing Application Functionality) */}
+      {/* Forgot Password Modal (Firebase Password Reset) */}
       {isForgotModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl border border-[#e4ece0] max-w-sm w-full p-6 space-y-4 shadow-2xl relative animate-in fade-in zoom-in-95 duration-200">
             <button
-              onClick={() => setIsForgotModalOpen(false)}
+              onClick={() => {
+                setIsForgotModalOpen(false);
+                setForgotError(null);
+                setForgotSuccess(null);
+              }}
               className="absolute top-4 right-4 text-[#888888] hover:text-[#101010] p-1 rounded-lg cursor-pointer"
               aria-label="Close modal"
             >
               <X className="w-5 h-5" />
             </button>
             <div className="w-10 h-10 rounded-xl bg-[#f3f8ef] text-[#436320] border border-[#8cc540]/30 flex items-center justify-center">
-              <HelpCircle className="w-5 h-5 text-[#8cc540]" />
+              <Mail className="w-5 h-5 text-[#8cc540]" />
             </div>
             <div>
-              <h3 className="text-base font-black text-[#101010]">Resetting Your Credentials</h3>
+              <h3 className="text-base font-black text-[#101010]">Reset Your Password</h3>
               <p className="text-xs text-[#555555] font-medium mt-1 leading-relaxed">
-                For administrative compliance and team security, password resets are handled by your assigned Super Admin or Workspace Administrator. Please reach out to management with your User ID.
+                Enter your registered organizational email address and we will dispatch a secure link to reset your account password.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsForgotModalOpen(false)}
-              className="w-full py-2.5 rounded-xl bg-[#101010] hover:bg-[#242424] text-white font-black text-xs transition-colors cursor-pointer"
-            >
-              Understood
-            </button>
+
+            {forgotError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{forgotError}</span>
+              </div>
+            )}
+
+            {forgotSuccess && (
+              <div className="p-3 rounded-xl bg-[#f3f8ef] border border-[#8cc540]/40 text-[#101010] text-xs font-medium flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#8cc540]" />
+                <span>{forgotSuccess}</span>
+              </div>
+            )}
+
+            {!forgotSuccess ? (
+              <form onSubmit={handleForgotPassword} className="space-y-3 pt-1">
+                <div>
+                  <label className="block text-xs font-black text-[#101010] uppercase tracking-wider mb-1.5">
+                    Email Address *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="e.g. prakash.choudhary@coozmoo.com"
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    className="w-full bg-[#f8faf6] hover:bg-[#f3f8ef] focus:bg-white border border-[#e4ece0] rounded-xl px-3.5 py-2 text-xs text-[#101010] placeholder-[#888888] focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40 focus:border-[#8cc540] transition-all font-medium"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={forgotLoading}
+                  className="w-full py-2.5 rounded-xl bg-[#8cc540] hover:bg-[#74a831] text-[#101010] font-black text-xs transition-colors cursor-pointer shadow-md disabled:opacity-50"
+                >
+                  {forgotLoading ? 'Sending Instructions...' : 'Send Password Reset Link'}
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsForgotModalOpen(false);
+                  setForgotError(null);
+                  setForgotSuccess(null);
+                }}
+                className="w-full py-2.5 rounded-xl bg-[#101010] hover:bg-[#242424] text-white font-black text-xs transition-colors cursor-pointer"
+              >
+                Return to Login
+              </button>
+            )}
           </div>
         </div>
       )}

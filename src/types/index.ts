@@ -183,6 +183,10 @@ export type ModuleAssignment = 'pm' | 'sales' | 'both';
 export interface UserProfile {
   uid: string;
   userId: string; // e.g., 'prakash.choudhary' or 'divya.bhardwaj'
+  authUid?: string;
+  legacyDocId?: string;
+  legacyUid?: string;
+  authProvider?: string;
   name: string;
   email: string;
   role: UserRole;

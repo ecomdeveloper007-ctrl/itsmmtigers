@@ -92,9 +92,7 @@ export const PermissionProvider: React.FC<{ children: ReactNode }> = ({ children
     }
   }, []);
 
-  useEffect(() => {
-    loadRoles(false);
-  }, [loadRoles]);
+
 
   useEffect(() => {
     if (!currentUser?.uid) return;

@@ -53,6 +53,8 @@ import { resolveUserTeamId, resolveUserTeam } from '../../services/calculationSe
 import { MemberProfileAdminModal } from './MemberProfileAdminModal';
 import { usePermissions } from '../../context/PermissionContext';
 import { TeamVisibilityMode } from '../../types/permissions';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { auth, provisionMemberAuthAccount } from '../../firebase';
 
 const PRESET_AVATARS = [
   'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80',
@@ -129,7 +131,9 @@ export const UserManagement: React.FC = () => {
   const [isAddUserOpen, setIsAddUserOpen] = useState<boolean>(false);
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [resetPasswordUser, setResetPasswordUser] = useState<UserProfile | null>(null);
-  const [newPassword, setNewPassword] = useState<string>('');
+  const [provisionPassword, setProvisionPassword] = useState<string>('');
+  const [isProvisioningAuth, setIsProvisioningAuth] = useState<boolean>(false);
+  const [isBulkProvisioning, setIsBulkProvisioning] = useState<boolean>(false);
   const [inspectingUser, setInspectingUser] = useState<UserProfile | null>(null);
   const [deletingUser, setDeletingUser] = useState<UserProfile | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
@@ -233,6 +237,41 @@ export const UserManagement: React.FC = () => {
   const scopedUsers = filterScopedUsers(allUsers);
   const scopedPendingUsers = filterScopedUsers(pendingUsers);
   const scopedPendingCount = scopedPendingUsers.length;
+  const unlinkedActiveUsers = allUsers.filter(
+    (u) => u && u.status === 'active' && !u.authUid && !u.authProvider && u.email && u.email.includes('@')
+  );
+
+  const handleBulkActivateLogins = async () => {
+    if (!isSuperAdmin || isBulkProvisioning || unlinkedActiveUsers.length === 0) return;
+    setIsBulkProvisioning(true);
+    try {
+      const res = await DataService.syncLegacyUserAuthAccounts(unlinkedActiveUsers);
+      await refreshUsers();
+      if (res.providerDisabled) {
+        addToast(
+          'error',
+          'Email/Password Disabled',
+          'Please enable Email/Password under Firebase Console → Authentication → Sign-in method first.'
+        );
+      } else if (res.rateLimited) {
+        addToast(
+          'warning',
+          'Partial Activation',
+          `Activated ${res.provisioned} account(s), ${res.alreadyExisted} already linked. Wait a moment and click again for the rest.`
+        );
+      } else {
+        addToast(
+          'success',
+          'Registered Logins Activated',
+          `Activated ${res.provisioned} new login(s) and linked ${res.alreadyExisted} existing account(s).`
+        );
+      }
+    } catch (err: any) {
+      addToast('error', 'Activation Failed', err?.message || 'Unable to activate registered logins.');
+    } finally {
+      setIsBulkProvisioning(false);
+    }
+  };
 
   // Filtered members for directory table
   const filteredUsers = scopedUsers
@@ -668,6 +707,26 @@ export const UserManagement: React.FC = () => {
         assignedProfiles: resolvedProfCode ? [resolvedProfCode] : user.assignedProfiles,
       });
       if (res.success) {
+        if (!user.authUid && user.email && user.email.includes('@')) {
+          const provRes = await provisionMemberAuthAccount(user.email, user.password || 'tiger2026');
+          if (provRes.success && (provRes.authUid || provRes.alreadyExists) && actorContext) {
+            await DataService.saveUser(
+              {
+                ...user,
+                status: 'active',
+                role: effectiveRole,
+                teamId: matchedTeam?.id || resolvedTeamId,
+                team: matchedTeam?.code || user.team,
+                department: matchedProf?.fullName || matchedTeam?.name || user.department,
+                profileCode: resolvedProfCode || user.profileCode,
+                moduleAssignment,
+                ...(provRes.authUid ? { authUid: provRes.authUid } : {}),
+                authProvider: 'password',
+              },
+              actorContext
+            ).catch(() => {});
+          }
+        }
         if (moduleAssignment === 'both' || moduleAssignment === 'sales') {
           await SalesDataService.syncUserToSales({
             ...user,
@@ -804,12 +863,36 @@ export const UserManagement: React.FC = () => {
         ? [formProfileCode]
         : [];
 
+    const targetEmail = formEmail.trim().toLowerCase() || `${formUserId.trim().toLowerCase()}@coozmoo.com`;
+    const effectivePassword = formPassword.trim() || (editingUser?.password || 'tiger2026');
+
+    let provisionedAuthUid: string | undefined = editingUser?.authUid;
+    let authProvider: string | undefined = editingUser?.authProvider;
+    let authProvisionWarning: string | null = null;
+
+    if ((!editingUser || !editingUser.authUid) && effectivePassword.length >= 6) {
+      const provRes = await provisionMemberAuthAccount(targetEmail, effectivePassword);
+      if (provRes.authUid) {
+        provisionedAuthUid = provRes.authUid;
+        authProvider = 'password';
+      } else if (!provRes.success) {
+        if (provRes.errorCode === 'auth/operation-not-allowed') {
+          authProvisionWarning =
+            'Profile saved, but Email/Password authentication must be enabled in Firebase Console (Authentication → Sign-in method) before this user can sign in.';
+        } else if (provRes.message) {
+          authProvisionWarning = `Profile saved, but login provisioning returned: ${provRes.message}`;
+        }
+      }
+    }
+
     const updatedUser: UserProfile = {
-      uid: editingUser ? editingUser.uid : `user_${Date.now()}`,
+      uid: editingUser ? editingUser.uid : provisionedAuthUid || `user_${Date.now()}`,
       userId: formUserId.trim().toLowerCase(),
+      ...(provisionedAuthUid ? { authUid: provisionedAuthUid } : {}),
+      ...(authProvider ? { authProvider } : {}),
       name: formName.trim(),
-      email: formEmail.trim().toLowerCase() || `${formUserId.trim().toLowerCase()}@coozmoo.com`,
-      password: formPassword.trim() || (editingUser?.password || 'tiger2026'),
+      email: targetEmail,
+      password: effectivePassword,
       role: effectiveRole,
       status: formStatus,
       profileCode: formProfileCode,
@@ -846,11 +929,15 @@ export const UserManagement: React.FC = () => {
           salesProfileCode: updatedUser.salesProfileCode,
         });
       }
-      addToast(
-        'success',
-        editingUser ? 'Profile Updated' : 'Member Created',
-        `${updatedUser.name} has been ${editingUser ? 'updated' : 'created'} successfully.`
-      );
+      if (authProvisionWarning) {
+        addToast('warning', 'Saved with Auth Notice', authProvisionWarning);
+      } else {
+        addToast(
+          'success',
+          editingUser ? 'Profile Updated' : 'Member Created',
+          `${updatedUser.name} has been ${editingUser ? 'updated' : 'created'} successfully.`
+        );
+      }
       setIsAddUserOpen(false);
       await refreshUsers();
     } catch (err: any) {
@@ -860,16 +947,95 @@ export const UserManagement: React.FC = () => {
   };
 
   const handleResetPassword = async () => {
-    if (!resetPasswordUser || !newPassword.trim()) return;
+    if (!resetPasswordUser) return;
     try {
-      const updated = { ...resetPasswordUser, password: newPassword.trim() };
-      await DataService.saveUser(updated, actorContext);
-      addToast('success', 'Password Updated', `Password for ${resetPasswordUser.name} has been updated.`);
+      const email = resetPasswordUser.email?.trim();
+      if (!email || !email.includes('@')) {
+        addToast('error', 'Missing Email', 'This member does not have a valid email address for Firebase password reset.');
+        return;
+      }
+      await sendPasswordResetEmail(auth, email);
+      addToast(
+        'success',
+        'Password Reset Link Sent',
+        `A secure Firebase password reset link has been sent to ${email}.`
+      );
       setResetPasswordUser(null);
-      await refreshUsers();
+      setProvisionPassword('');
     } catch (err: any) {
       console.error(err);
-      addToast('error', 'Reset Failed', err.message || 'Could not update password.');
+      const code = err?.code || '';
+      if (code === 'auth/user-not-found') {
+        addToast(
+          'warning',
+          'Login Account Not Provisioned Yet',
+          'This member exists in the directory but does not have a Firebase login yet. Enter a password below and click "Activate Login Credentials".'
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        addToast(
+          'error',
+          'Provider Disabled',
+          'Please enable Email/Password under Firebase Console → Authentication → Sign-in method.'
+        );
+      } else {
+        addToast('error', 'Reset Failed', err.message || 'Could not dispatch reset email.');
+      }
+    }
+  };
+
+  const handleProvisionLoginAccount = async () => {
+    if (!resetPasswordUser) return;
+    const email = resetPasswordUser.email?.trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      addToast('error', 'Invalid Email', 'Member must have a valid email address.');
+      return;
+    }
+    if (provisionPassword.trim().length < 6) {
+      addToast('error', 'Password Too Short', 'Password must be at least 6 characters long.');
+      return;
+    }
+    setIsProvisioningAuth(true);
+    try {
+      const provRes = await provisionMemberAuthAccount(email, provisionPassword.trim());
+      if (!provRes.success) {
+        addToast(
+          'error',
+          'Activation Failed',
+          provRes.errorCode === 'auth/operation-not-allowed'
+            ? 'Enable Email/Password in Firebase Console → Authentication → Sign-in method first.'
+            : provRes.message || 'Could not create login credentials.'
+        );
+        return;
+      }
+      if (provRes.alreadyExists) {
+        addToast(
+          'info',
+          'Account Already Exists',
+          `${email} is already registered in Firebase Auth. Use "Send Reset Email" so they can set a new password.`
+        );
+      } else {
+        const updated: UserProfile = {
+          ...resetPasswordUser,
+          authUid: provRes.authUid,
+          authProvider: 'password',
+          password: provisionPassword.trim(),
+          updatedAt: new Date().toISOString(),
+        };
+        await DataService.saveUser(updated, actorContext);
+        await refreshUsers();
+        addToast(
+          'success',
+          'Login Credentials Activated',
+          `${resetPasswordUser.name} can now log in using ${email} and the password you set.`
+        );
+        setResetPasswordUser(null);
+        setProvisionPassword('');
+      }
+    } catch (err: any) {
+      console.error(err);
+      addToast('error', 'Activation Error', err.message || 'Could not save activated login details.');
+    } finally {
+      setIsProvisioningAuth(false);
     }
   };
 
@@ -950,6 +1116,33 @@ export const UserManagement: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Bulk Activation Banner for Pre-Existing Registered Users without Firebase Auth */}
+      {isSuperAdmin && unlinkedActiveUsers.length > 0 && (
+        <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-blue-100 text-blue-700 rounded-xl border border-blue-200">
+              <KeyRound className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-black text-blue-950">
+                {unlinkedActiveUsers.length} Registered Member{unlinkedActiveUsers.length === 1 ? '' : 's'} Pending Login Activation
+              </h4>
+              <p className="text-xs text-blue-900/80 font-medium">
+                Activate Firebase Email/Password sign-in for previously registered directory accounts so they can log in immediately.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={handleBulkActivateLogins}
+            disabled={isBulkProvisioning}
+            className="px-4 py-2 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 self-start sm:self-auto cursor-pointer shadow-xs transition-colors disabled:opacity-50"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>{isBulkProvisioning ? 'Activating Logins...' : `Activate All Registered Logins (${unlinkedActiveUsers.length})`}</span>
+          </button>
+        </div>
+      )}
 
       {/* Immediate Attention Callout Banner if Pending Registrations Exist */}
       {scopedPendingCount > 0 && primaryTab !== 'approvals' && hasPermission('pm.members', 'approve') && (
@@ -1821,7 +2014,6 @@ export const UserManagement: React.FC = () => {
                                   <button
                                     onClick={() => {
                                       setResetPasswordUser(user);
-                                      setNewPassword(user.password || 'tiger2026');
                                     }}
                                     className="p-1.5 rounded-lg bg-white hover:bg-amber-50 text-[#666666] hover:text-amber-700 border border-[#e2ebd9] transition-colors cursor-pointer shadow-2xs"
                                     title="Reset Password"
@@ -2915,11 +3107,14 @@ export const UserManagement: React.FC = () => {
         </div>
       )}
 
-      {/* Reset Password Modal */}
+      {/* Reset Password & Provision Login Modal */}
       {resetPasswordUser && (
         <div
           className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-150"
-          onClick={() => setResetPasswordUser(null)}
+          onClick={() => {
+            setResetPasswordUser(null);
+            setProvisionPassword('');
+          }}
         >
           <div
             className="relative w-full max-w-md max-h-[calc(100vh-2rem)] sm:max-h-[calc(100vh-3rem)] bg-white border border-[#e2ebd9] rounded-2xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 space-y-4 overflow-y-auto my-auto"
@@ -2930,27 +3125,47 @@ export const UserManagement: React.FC = () => {
                 <KeyRound className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-black text-[#101010]">Reset Account Password</h3>
+                <h3 className="text-base font-black text-[#101010]">Manage Member Login &amp; Password</h3>
                 <p className="text-xs text-[#666666]">For {resetPasswordUser.name} ({resetPasswordUser.userId})</p>
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-[#101010] uppercase tracking-wider mb-1">
-                New Password
+            <div className="p-3.5 bg-[#f8faf6] border border-[#e2ebd9] rounded-xl text-xs text-[#101010] space-y-1.5">
+              <p className="font-semibold">
+                Email: <span className="font-mono text-[#436320]">{resetPasswordUser.email}</span>
+              </p>
+              <p className="text-[#666666]">
+                Send a Firebase password reset email to an already-activated member, or activate login credentials below if this member was added manually without Firebase login.
+              </p>
+            </div>
+
+            <div className="p-3.5 bg-white border border-[#e2ebd9] rounded-xl space-y-2.5">
+              <label className="block text-[11px] font-black text-[#101010] uppercase tracking-wider">
+                Activate / Provision Login Password (for unactivated members)
               </label>
               <input
                 type="text"
-                placeholder="Enter new password"
-                value={newPassword || ''}
-                onChange={(e) => setNewPassword(e.target.value)}
-                className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2.5 text-xs text-[#101010] font-mono focus:ring-2 focus:ring-[#8cc540]/40"
+                placeholder="Enter password (min 6 characters)"
+                value={provisionPassword}
+                onChange={(e) => setProvisionPassword(e.target.value)}
+                className="w-full bg-[#f8faf6] border border-[#e2ebd9] rounded-xl px-3.5 py-2 text-xs text-[#101010] font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#8cc540]/40"
               />
+              <button
+                type="button"
+                disabled={isProvisioningAuth || provisionPassword.trim().length < 6}
+                onClick={handleProvisionLoginAccount}
+                className="w-full py-2 rounded-xl text-xs font-black bg-[#101010] hover:bg-[#2a2a2a] text-[#8cc540] disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                {isProvisioningAuth ? 'Activating Login...' : 'Activate Login Credentials'}
+              </button>
             </div>
 
-            <div className="flex items-center justify-end gap-3 pt-2">
+            <div className="flex items-center justify-end gap-3 pt-1">
               <button
-                onClick={() => setResetPasswordUser(null)}
+                onClick={() => {
+                  setResetPasswordUser(null);
+                  setProvisionPassword('');
+                }}
                 className="px-4 py-2 rounded-xl text-xs font-bold text-[#666666] hover:bg-[#f0f4ec] cursor-pointer"
               >
                 Cancel
@@ -2959,14 +3174,14 @@ export const UserManagement: React.FC = () => {
                 onClick={handleResetPassword}
                 className="px-4 py-2 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] shadow-md shadow-[#8cc540]/25 cursor-pointer"
               >
-                Save New Password
+                Send Reset Email
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* View & Copy Credentials Modal */}
+      {/* View & Copy Account Info Modal */}
       {viewCredentialsUser && (
         <div
           className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-150"
@@ -2982,7 +3197,7 @@ export const UserManagement: React.FC = () => {
                   <Shield className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-[#101010]">Member Login Credentials</h3>
+                  <h3 className="text-base font-black text-[#101010]">Member Account Details</h3>
                   <p className="text-xs text-[#666666]">{viewCredentialsUser.name}</p>
                 </div>
               </div>
@@ -3004,9 +3219,9 @@ export const UserManagement: React.FC = () => {
                 <span className="font-mono font-semibold text-[#101010]">{viewCredentialsUser.email}</span>
               </div>
               <div className="flex items-center justify-between py-1 border-b border-[#e2ebd9]">
-                <span className="text-[#666666]">Login Password:</span>
-                <span className="font-mono font-bold text-[#436320] bg-[#f0f4ec] px-2 py-0.5 rounded border border-[#e2ebd9]">
-                  {viewCredentialsUser.password || 'tiger2026'}
+                <span className="text-[#666666]">Authentication:</span>
+                <span className="font-semibold text-[#436320]">
+                  {viewCredentialsUser.authProvider || 'Email & Password'}
                 </span>
               </div>
               <div className="flex items-center justify-between py-1 border-b border-[#e2ebd9]">
@@ -3024,7 +3239,7 @@ export const UserManagement: React.FC = () => {
             </div>
 
             <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-[11px] text-blue-900">
-              💡 <strong>Login Tip:</strong> The member can log in using either their <strong>User ID</strong> (<code>{viewCredentialsUser.userId}</code>) or <strong>Email</strong> (<code>{viewCredentialsUser.email}</code>) and their assigned password.
+              💡 <strong>Login Tip:</strong> The member can sign in with <strong>Email &amp; Password</strong> using <code>{viewCredentialsUser.email}</code>.
             </div>
 
             <div className="flex items-center justify-between gap-3 pt-1">
@@ -3032,14 +3247,14 @@ export const UserManagement: React.FC = () => {
                 onClick={() => {
                   const teamDisplay =
                     viewCredentialsUser.department || resolveUserTeam(viewCredentialsUser, teams) || 'Unassigned';
-                  const creds = `IT SMM Tigers Login Credentials:\nName: ${viewCredentialsUser.name}\nUser ID: ${viewCredentialsUser.userId}\nEmail: ${viewCredentialsUser.email}\nPassword: ${viewCredentialsUser.password || 'tiger2026'}\nTeam: ${teamDisplay}`;
+                  const creds = `IT SMM Tigers Account Info:\nName: ${viewCredentialsUser.name}\nUser ID: ${viewCredentialsUser.userId}\nEmail: ${viewCredentialsUser.email}\nTeam: ${teamDisplay}\nSign-in: Email & Password (use Forgot Password if needed)`;
                   navigator.clipboard.writeText(creds);
-                  addToast('success', 'Copied to Clipboard', 'Credentials copied to clipboard!');
+                  addToast('success', 'Copied to Clipboard', 'Account details copied to clipboard!');
                 }}
                 className="w-full py-2.5 rounded-xl text-xs font-black bg-[#8cc540] hover:bg-[#7db734] text-[#101010] flex items-center justify-center gap-1.5 shadow-md shadow-[#8cc540]/20 cursor-pointer transition-colors"
               >
                 <Copy className="w-3.5 h-3.5" />
-                Copy Credentials Message
+                Copy Account Details
               </button>
             </div>
           </div>

@@ -80,6 +80,8 @@ export const MemberProfileAdminModal: React.FC<MemberProfileAdminModalProps> = (
       (u) =>
         u.uid === memberSummary?.userId ||
         u.userId === memberSummary?.userId ||
+        (u.legacyUid && u.legacyUid === memberSummary?.userId) ||
+        (u.legacyDocId && u.legacyDocId === memberSummary?.userId) ||
         u.name === memberSummary?.userName
     );
 
@@ -88,6 +90,8 @@ export const MemberProfileAdminModal: React.FC<MemberProfileAdminModalProps> = (
       (r) =>
         (r.userId === targetUser?.uid ||
           r.userId === targetUser?.userId ||
+          (targetUser?.legacyUid && r.userId === targetUser.legacyUid) ||
+          (targetUser?.legacyDocId && r.userId === targetUser.legacyDocId) ||
           r.userId === memberSummary?.userId) &&
         r.month.toLowerCase() === selectedMonth.toLowerCase() &&
         r.year === selectedYear

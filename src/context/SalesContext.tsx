@@ -22,6 +22,7 @@ import {
 } from '../services/salesCalculationService';
 import { isUserSuperAdmin, findMatchingSalesEmployee } from '../utils/salesAuthUtils';
 import { PermissionService } from '../services/permissionService';
+import { auth } from '../firebase';
 import { useApp } from './AppContext';
 import { useAuth } from './AuthContext';
 import { usePermissions } from './PermissionContext';
@@ -238,6 +239,10 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   const refreshSalesData = async () => {
+    if (!auth.currentUser) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     try {
       await SalesDataService.initializeSalesStore();
@@ -265,7 +270,7 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   };
 
   useEffect(() => {
-    if (!currentUser?.uid) {
+    if (!currentUser?.uid || !auth.currentUser) {
       setSalesEmployees([]);
       setSalesRecords([]);
       setAuditLogs([]);
@@ -296,7 +301,7 @@ export const SalesProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // Re-fetch audit logs when user or audit permission changes
   useEffect(() => {
-    if (currentUser && canViewSalesAudit) {
+    if (currentUser && auth.currentUser && canViewSalesAudit) {
       refreshAuditLogs();
     } else {
       setAuditLogs([]);

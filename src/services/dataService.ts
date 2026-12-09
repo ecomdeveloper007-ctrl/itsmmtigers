@@ -13,7 +13,14 @@ import {
   onSnapshot,
   Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, isFirestorePermissionError, OperationType } from '../firebase';
+import {
+  db,
+  auth,
+  handleFirestoreError,
+  isFirestorePermissionError,
+  OperationType,
+  provisionMemberAuthAccount,
+} from '../firebase';
 import {
   UserProfile,
   ProfileCode,
@@ -108,6 +115,51 @@ function saveToStorage<T>(key: string, value: T): void {
 }
 
 /**
+ * Strip password, undefined, and null fields so writes strictly comply with Firestore security rules:
+ * allow create, update: if !('password' in incoming());
+ */
+export function stripUserForFirestore<T extends Record<string, any>>(user: T): Record<string, any> {
+  const stringLimits: Record<string, number> = {
+    uid: 128,
+    userId: 128,
+    authUid: 128,
+    legacyDocId: 128,
+    legacyUid: 128,
+    authProvider: 64,
+    name: 200,
+    email: 254,
+    role: 64,
+    department: 200,
+    team: 100,
+    teamId: 100,
+    teamName: 150,
+    profileCode: 64,
+    avatarUrl: 1048576,
+    registrationNotes: 1000,
+    rejectionReason: 500,
+  };
+  const listKeys = new Set(['assignedTeams', 'assignedProfiles', 'visibleLeaderboardTeams']);
+  const cleaned: Record<string, any> = {};
+  for (const [key, val] of Object.entries(user)) {
+    if (key === 'password' || val === undefined || val === null) continue;
+    if (key in stringLimits) {
+      const str = typeof val === 'string' ? val : String(val);
+      if (key === 'avatarUrl' && str.length > stringLimits[key]) {
+        continue; // Drop oversized base64 avatar rather than failing rule write
+      }
+      cleaned[key] = str.slice(0, stringLimits[key]);
+    } else if (listKeys.has(key)) {
+      if (Array.isArray(val)) {
+        cleaned[key] = val.slice(0, 50).map((item) => String(item));
+      }
+    } else {
+      cleaned[key] = val;
+    }
+  }
+  return cleaned;
+}
+
+/**
  * Service Class for Firestore & Local Persistence
  */
 export class DataService {
@@ -189,14 +241,30 @@ export class DataService {
         ? [resolvedProfile.toUpperCase()]
         : [];
 
+      const rawStatus = String(raw.status || 'active').trim().toLowerCase();
+      const normalizedStatus: UserStatus =
+        rawStatus === 'approved' || rawStatus === 'active'
+          ? 'active'
+          : rawStatus === 'disabled'
+          ? 'disabled'
+          : rawStatus === 'rejected'
+          ? 'rejected'
+          : rawStatus === 'pending_approval'
+          ? 'pending_approval'
+          : 'active';
+
       const item: UserProfile = {
         uid,
         userId: normalizedUserId,
+        ...(raw.authUid ? { authUid: raw.authUid } : {}),
+        ...(raw.legacyDocId ? { legacyDocId: raw.legacyDocId } : {}),
+        ...(raw.legacyUid ? { legacyUid: raw.legacyUid } : {}),
+        ...(raw.authProvider ? { authProvider: raw.authProvider } : {}),
         name: (raw.name || normalizedUserId || 'Team Member').trim(),
         email: (raw.email || `${normalizedUserId}@itsmmtigers.com`).trim().toLowerCase(),
         password: (raw.password || '').trim() || 'tiger2026',
         role: raw.role || 'team_member',
-        status: raw.status || 'active',
+        status: normalizedStatus,
         department: raw.department || (resolvedTeam ? `${resolvedTeam} Team` : 'Unassigned'),
         team: resolvedTeam,
         teamId: resolvedTeamId,
@@ -214,6 +282,8 @@ export class DataService {
         salesProfileCode: raw.salesProfileCode || resolvedProfile,
         salesAssignedProfiles: raw.salesAssignedProfiles,
         permissionOverride: raw.permissionOverride,
+        leaderboardVisibilityMode: raw.leaderboardVisibilityMode,
+        visibleLeaderboardTeams: raw.visibleLeaderboardTeams,
         createdAt: raw.createdAt || new Date().toISOString(),
         updatedAt: raw.updatedAt || new Date().toISOString(),
         registrationNotes: raw.registrationNotes,
@@ -229,6 +299,7 @@ export class DataService {
         if (!ex) return false;
         return (
           ex.uid === item.uid ||
+          (ex.authUid && item.authUid && ex.authUid === item.authUid) ||
           ex.userId.toLowerCase() === item.userId.toLowerCase() ||
           ex.email.toLowerCase() === item.email.toLowerCase()
         );
@@ -248,10 +319,28 @@ export class DataService {
           resolvedStatus = 'pending_approval';
         }
 
+        const canonicalAuthUid = item.authUid || existing.authUid;
+        const legacyUidCandidate =
+          item.legacyUid ||
+          existing.legacyUid ||
+          (canonicalAuthUid && existing.uid !== canonicalAuthUid
+            ? existing.uid
+            : canonicalAuthUid && item.uid !== canonicalAuthUid
+            ? item.uid
+            : undefined);
+
         const merged: UserProfile = {
           ...existing,
           ...item,
-          uid: existing.uid || item.uid,
+          uid: canonicalAuthUid || existing.uid || item.uid,
+          ...(canonicalAuthUid ? { authUid: canonicalAuthUid } : {}),
+          ...(legacyUidCandidate ? { legacyUid: legacyUidCandidate } : {}),
+          ...(item.legacyDocId || existing.legacyDocId
+            ? { legacyDocId: item.legacyDocId || existing.legacyDocId }
+            : {}),
+          ...(item.authProvider || existing.authProvider
+            ? { authProvider: item.authProvider || existing.authProvider }
+            : {}),
           userId: existing.userId || item.userId,
           status: resolvedStatus,
           approvedBy: item.approvedBy || existing.approvedBy,
@@ -283,6 +372,17 @@ export class DataService {
   public static async getUsers(): Promise<UserProfile[]> {
     const rawList: (Partial<UserProfile> & { uid?: string; userId?: string; email?: string })[] = [];
     const deletedSet = this.getDeletedUserIds();
+
+    // Guard: Unauthenticated visitors must never query Firestore directly
+    if (!auth.currentUser) {
+      const localUsers = getFromStorage<UserProfile[]>(LS_KEYS.USERS, []);
+      const nonDeleted = localUsers.filter(
+        (u) =>
+          !deletedSet.has((u.uid || '').toLowerCase()) &&
+          !deletedSet.has((u.userId || '').toLowerCase())
+      );
+      return this.consolidateUsers(nonDeleted);
+    }
 
     // 1. Fetch Firestore users (Primary Source of Truth)
     try {
@@ -326,6 +426,330 @@ export class DataService {
       );
       return this.consolidateUsers(nonDeleted);
     }
+  }
+
+  /**
+   * Resolves, links, and persists the authenticated Firebase user profile.
+   * Seamlessly links existing Super Admin and employee accounts matching by email,
+   * preserving historical performance records and assigned scopes while adhering
+   * strictly to Firestore security rules (never writing password fields).
+   */
+  public static async resolveAuthenticatedUserProfile(
+    fbUser: {
+      uid: string;
+      email?: string | null;
+      displayName?: string | null;
+      photoURL?: string | null;
+      providerData?: any[];
+    },
+    registrationDetails?: {
+      name?: string;
+      userId?: string;
+      department?: string;
+      team?: string;
+      teamId?: string;
+      profileCode?: ProfileCode;
+      assignedTeams?: string[];
+      assignedProfiles?: string[];
+      avatarUrl?: string;
+      notes?: string;
+    }
+  ): Promise<UserProfile> {
+    const cleanEmail = (fbUser.email || '').trim().toLowerCase();
+    const isSuperEmail =
+      cleanEmail === 'prakash.choudhary@coozmoo.com' ||
+      cleanEmail === 'ecomdeveloper007@gmail.com' ||
+      cleanEmail === 'superadmin@growthcrm.com';
+
+    let matchedProfile: UserProfile | null = null;
+    let legacyDocId: string | undefined;
+    let hasDirectUidDoc = false;
+
+    // 1. Direct document check at /users/{fbUser.uid}
+    try {
+      const directSnap = await getDoc(doc(db, 'users', fbUser.uid));
+      if (directSnap.exists()) {
+        hasDirectUidDoc = true;
+        matchedProfile = directSnap.data() as UserProfile;
+      }
+    } catch (err) {
+      console.warn('Error reading user doc by direct uid:', err);
+    }
+
+    // 2. Lookup by authUid or email (case fallback) to link legacy or active user docs
+    // Also runs if direct UID doc exists with pending_approval so we can recover from an approved legacy doc
+    if (!matchedProfile || matchedProfile.status !== 'active') {
+      const isDocActive = (st?: string) => !st || st.toLowerCase() === 'active' || st.toLowerCase() === 'approved';
+      const tryMatchDocs = (docs: any[]) => {
+        if (!docs || docs.length === 0) return;
+        const preferredSnap =
+          docs.find((d) => d.id !== fbUser.uid && isDocActive(d.data()?.status)) ||
+          docs.find((d) => isDocActive(d.data()?.status)) ||
+          docs[0];
+        const preferredData = preferredSnap.data() as UserProfile;
+        if (
+          !matchedProfile ||
+          (matchedProfile.status === 'pending_approval' && isDocActive(preferredData.status))
+        ) {
+          if (preferredSnap.id !== fbUser.uid) {
+            legacyDocId = preferredSnap.id;
+          }
+          matchedProfile = preferredData;
+        }
+      };
+
+      try {
+        const authUidSnap = await getDocs(
+          query(collection(db, 'users'), where('authUid', '==', fbUser.uid))
+        );
+        tryMatchDocs(authUidSnap.docs);
+      } catch (err) {
+        console.warn('Error querying user doc by authUid:', err);
+      }
+
+      if (cleanEmail && (!matchedProfile || matchedProfile.status !== 'active')) {
+        try {
+          let emailSnap = await getDocs(query(collection(db, 'users'), where('email', '==', cleanEmail)));
+          if (emailSnap.empty && fbUser.email && fbUser.email.trim() !== cleanEmail) {
+            emailSnap = await getDocs(
+              query(collection(db, 'users'), where('email', '==', fbUser.email.trim()))
+            );
+          }
+          tryMatchDocs(emailSnap.docs);
+        } catch (err) {
+          console.warn('Error querying user doc by email:', err);
+        }
+      }
+    }
+
+    const providerId = fbUser.providerData?.[0]?.providerId || 'password';
+    const now = new Date().toISOString();
+
+    if (matchedProfile) {
+      const rawMatchedStatus = String(matchedProfile.status || 'active').trim().toLowerCase();
+      const normalizedMatchedStatus: UserStatus =
+        rawMatchedStatus === 'approved' || rawMatchedStatus === 'active'
+          ? 'active'
+          : rawMatchedStatus === 'disabled'
+          ? 'disabled'
+          : rawMatchedStatus === 'rejected'
+          ? 'rejected'
+          : rawMatchedStatus === 'pending_approval'
+          ? 'pending_approval'
+          : 'active';
+      const resolvedRole: UserRole = isSuperEmail ? 'super_admin' : (matchedProfile.role || 'team_member');
+      const resolvedStatus: UserStatus = isSuperEmail ? 'active' : normalizedMatchedStatus;
+      const preservedLegacyUid =
+        matchedProfile.legacyUid ||
+        (matchedProfile.uid && matchedProfile.uid !== fbUser.uid
+          ? matchedProfile.uid
+          : legacyDocId || matchedProfile.userId);
+
+      const linkedProfile: UserProfile = {
+        ...matchedProfile,
+        uid: fbUser.uid,
+        authUid: fbUser.uid,
+        ...(legacyDocId ? { legacyDocId } : {}),
+        ...(preservedLegacyUid ? { legacyUid: preservedLegacyUid } : {}),
+        userId: (matchedProfile.userId || cleanEmail.split('@')[0] || fbUser.uid).trim().toLowerCase(),
+        email: cleanEmail || (matchedProfile.email || '').trim().toLowerCase(),
+        name: (matchedProfile.name || fbUser.displayName || cleanEmail.split('@')[0] || 'Team Member').trim(),
+        avatarUrl: fbUser.photoURL || matchedProfile.avatarUrl,
+        role: resolvedRole,
+        status: resolvedStatus,
+        authProvider: providerId,
+        lastLogin: now,
+        updatedAt: now,
+      };
+
+      try {
+        if (hasDirectUidDoc && !legacyDocId && !isSuperEmail) {
+          // Only update minimal self-login fields allowed by Action 4 when active
+          if (resolvedStatus === 'active') {
+            await setDoc(
+              doc(db, 'users', fbUser.uid),
+              {
+                authUid: fbUser.uid,
+                authProvider: providerId,
+                lastLogin: now,
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+          }
+        } else {
+          // First-time linking from legacy doc (Case 4), recovering stub (Action 5), or Super Admin
+          await setDoc(doc(db, 'users', fbUser.uid), stripUserForFirestore(linkedProfile), { merge: true });
+          if (legacyDocId && legacyDocId !== fbUser.uid && (resolvedStatus === 'active' || isSuperEmail)) {
+            await setDoc(
+              doc(db, 'users', legacyDocId),
+              { authUid: fbUser.uid, authProvider: providerId, lastLogin: now, updatedAt: now },
+              { merge: true }
+            ).catch(() => {});
+          }
+        }
+      } catch (e) {
+        console.warn('Error persisting linked user to Firestore:', e);
+      }
+
+      const cachedUsers = getFromStorage<UserProfile[]>(LS_KEYS.USERS, []);
+      const idx = cachedUsers.findIndex(
+        (u) =>
+          u.uid === fbUser.uid ||
+          (cleanEmail && u.email && u.email.toLowerCase() === cleanEmail) ||
+          (legacyDocId && u.uid === legacyDocId)
+      );
+      if (idx >= 0) {
+        cachedUsers[idx] = linkedProfile;
+      } else {
+        cachedUsers.push(linkedProfile);
+      }
+      saveToStorage(LS_KEYS.USERS, this.consolidateUsers(cachedUsers));
+
+      return linkedProfile;
+    }
+
+    // 3. New User Registration or Initial Sign-In
+    const normalizedUserId = (
+      registrationDetails?.userId ||
+      (cleanEmail ? cleanEmail.split('@')[0] : `user_${Date.now()}`)
+    )
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '_');
+
+    const newUser: UserProfile = {
+      uid: fbUser.uid,
+      userId: normalizedUserId || fbUser.uid,
+      authUid: fbUser.uid,
+      name: (registrationDetails?.name || fbUser.displayName || normalizedUserId || 'Team Member').trim(),
+      email: cleanEmail || `${normalizedUserId}@itsmmtigers.com`,
+      role: isSuperEmail ? 'super_admin' : 'team_member',
+      status: isSuperEmail ? 'active' : 'pending_approval',
+      department:
+        registrationDetails?.department ||
+        (registrationDetails?.team ? `${registrationDetails.team} Team` : 'Unassigned'),
+      team: registrationDetails?.team || '',
+      teamId: registrationDetails?.teamId || '',
+      profileCode: registrationDetails?.profileCode || ('' as any),
+      assignedTeams:
+        registrationDetails?.assignedTeams || (registrationDetails?.teamId ? [registrationDetails.teamId] : []),
+      assignedProfiles:
+        registrationDetails?.assignedProfiles ||
+        (registrationDetails?.profileCode ? [registrationDetails.profileCode] : []),
+      avatarUrl:
+        registrationDetails?.avatarUrl ||
+        fbUser.photoURL ||
+        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+      joiningDate: new Date().toISOString().split('T')[0],
+      authProvider: providerId,
+      registrationNotes: registrationDetails?.notes || 'Manually registered account',
+      createdAt: now,
+      updatedAt: now,
+      lastLogin: now,
+    };
+
+    try {
+      await setDoc(doc(db, 'users', fbUser.uid), stripUserForFirestore(newUser), { merge: true });
+      if (newUser.status === 'pending_approval') {
+        await this.logAudit({
+          userId: fbUser.uid,
+          userName: newUser.name,
+          userRole: 'team_member',
+          action: 'Registration Request Submitted',
+          entityType: 'user',
+          entityId: fbUser.uid,
+          details: `New registration submitted by ${newUser.name} (${newUser.userId}, ${newUser.email}, Team: ${newUser.team || 'Unassigned'}). Pending approval.`,
+          newValue: newUser,
+        }).catch(() => {});
+      }
+    } catch (e) {
+      console.error('Error saving new user doc:', e);
+      if (registrationDetails) {
+        throw new Error('Could not save your registration profile to the database. Please try again.');
+      }
+    }
+
+    const cachedUsers = getFromStorage<UserProfile[]>(LS_KEYS.USERS, []);
+    cachedUsers.push(newUser);
+    saveToStorage(LS_KEYS.USERS, this.consolidateUsers(cachedUsers));
+
+    return newUser;
+  }
+
+  /**
+   * Provisions Firebase Auth Email/Password login credentials for already-registered
+   * Firestore directory users who do not yet have a Firebase Auth account.
+   * Must only be called while an Admin / Super Admin is signed in.
+   */
+  public static async syncLegacyUserAuthAccounts(
+    users: UserProfile[],
+    options?: { maxBatch?: number }
+  ): Promise<{
+    provisioned: number;
+    alreadyExisted: number;
+    failed: number;
+    providerDisabled?: boolean;
+    rateLimited?: boolean;
+  }> {
+    const candidates = users.filter(
+      (u) =>
+        u &&
+        u.status === 'active' &&
+        !u.authUid &&
+        !u.authProvider &&
+        u.email &&
+        u.email.includes('@')
+    );
+
+    const maxBatch = options?.maxBatch ?? candidates.length;
+    let provisioned = 0;
+    let alreadyExisted = 0;
+    let failed = 0;
+    let providerDisabled = false;
+    let rateLimited = false;
+
+    for (const u of candidates.slice(0, maxBatch)) {
+      const cleanEmail = u.email.trim().toLowerCase();
+      const rawPass = (u.password || '').trim();
+      const effectivePassword = rawPass.length >= 6 ? rawPass : 'tiger2026';
+
+      const res = await provisionMemberAuthAccount(cleanEmail, effectivePassword);
+      if (!res.success) {
+        if (res.errorCode === 'auth/operation-not-allowed') {
+          providerDisabled = true;
+          break;
+        }
+        if (res.errorCode === 'auth/too-many-requests') {
+          rateLimited = true;
+          break;
+        }
+        failed += 1;
+        continue;
+      }
+
+      const now = new Date().toISOString();
+      if (res.alreadyExists) {
+        alreadyExisted += 1;
+      } else {
+        provisioned += 1;
+      }
+
+      const updatedDoc: UserProfile = {
+        ...u,
+        ...(res.authUid ? { authUid: res.authUid } : {}),
+        authProvider: 'password',
+        updatedAt: now,
+      };
+
+      try {
+        await setDoc(doc(db, 'users', u.uid), stripUserForFirestore(updatedDoc), { merge: true });
+      } catch (e) {
+        console.warn(`Could not persist authProvider link for ${cleanEmail}:`, e);
+      }
+    }
+
+    return { provisioned, alreadyExisted, failed, providerDisabled, rateLimited };
   }
 
   public static async saveUser(
@@ -466,13 +890,33 @@ export class DataService {
         cleanUser.visibleLeaderboardTeams = existing.visibleLeaderboardTeams;
         if (isSelfLoginOrProfileUpdate) {
           // Self profile/login update cannot alter own role, status, or assigned team/profile scope
+          // Preserve existing optional keys identically so security rule affectedKeys() remains minimal
           cleanUser.status = existing.status;
           cleanUser.teamId = existing.teamId;
           cleanUser.team = existing.team;
-          cleanUser.department = existing.department;
           cleanUser.profileCode = existing.profileCode;
           cleanUser.assignedTeams = existing.assignedTeams;
           cleanUser.assignedProfiles = existing.assignedProfiles;
+          if (existing.moduleAssignment !== undefined) {
+            cleanUser.moduleAssignment = existing.moduleAssignment;
+          } else {
+            delete cleanUser.moduleAssignment;
+          }
+          if (existing.salesDepartment !== undefined) {
+            cleanUser.salesDepartment = existing.salesDepartment;
+          } else {
+            delete cleanUser.salesDepartment;
+          }
+          if (existing.salesProfileCode !== undefined) {
+            cleanUser.salesProfileCode = existing.salesProfileCode;
+          } else {
+            delete cleanUser.salesProfileCode;
+          }
+          if (existing.visibleLeaderboardTeams !== undefined) {
+            cleanUser.visibleLeaderboardTeams = existing.visibleLeaderboardTeams;
+          } else {
+            delete cleanUser.visibleLeaderboardTeams;
+          }
         }
       } else {
         cleanUser.role = 'team_member';
@@ -501,7 +945,7 @@ export class DataService {
     saveToStorage(LS_KEYS.USERS, users);
 
     try {
-      await setDoc(doc(db, 'users', cleanUser.uid), cleanUser, { merge: true });
+      await setDoc(doc(db, 'users', cleanUser.uid), stripUserForFirestore(cleanUser), { merge: true });
     } catch (e) {
       console.warn('Firestore saveUser error, stored locally:', e);
     }
@@ -625,7 +1069,7 @@ export class DataService {
     saveToStorage(LS_KEYS.USERS, cachedUsers);
 
     try {
-      await setDoc(doc(db, 'users', updatedUser.uid), updatedUser, { merge: true });
+      await setDoc(doc(db, 'users', updatedUser.uid), stripUserForFirestore(updatedUser), { merge: true });
     } catch (e) {
       console.warn('Firestore updateUserDepartmentAndProfile error:', e);
     }
@@ -955,7 +1399,7 @@ export class DataService {
     };
 
     try {
-      await setDoc(doc(db, 'users', newUser.uid), newUser);
+      await setDoc(doc(db, 'users', newUser.uid), stripUserForFirestore(newUser));
     } catch (e) {
       console.warn('Firestore registerUser error:', e);
     }
@@ -1105,11 +1549,12 @@ export class DataService {
     saveToStorage(LS_KEYS.USERS, consolidated);
 
     try {
+      const sanitized = stripUserForFirestore(updatedUser);
       if (updatedUser.uid) {
-        await setDoc(doc(db, 'users', updatedUser.uid), updatedUser, { merge: true }).catch(() => {});
+        await setDoc(doc(db, 'users', updatedUser.uid), sanitized, { merge: true }).catch(() => {});
       }
       if (updatedUser.userId && updatedUser.userId !== updatedUser.uid) {
-        await setDoc(doc(db, 'users', updatedUser.userId), updatedUser, { merge: true }).catch(() => {});
+        await setDoc(doc(db, 'users', updatedUser.userId), sanitized, { merge: true }).catch(() => {});
       }
 
       const snap = await getDocs(collection(db, 'users'));
@@ -1130,7 +1575,7 @@ export class DataService {
           dUserId === target.userId.toLowerCase() ||
           (target.email && dEmail === target.email.toLowerCase())
         ) {
-          await setDoc(docSnap.ref, updatedUser, { merge: true }).catch(() => {});
+          await setDoc(docSnap.ref, sanitized, { merge: true }).catch(() => {});
         }
       }
     } catch (e) {
@@ -1206,11 +1651,12 @@ export class DataService {
     saveToStorage(LS_KEYS.USERS, consolidated);
 
     try {
+      const sanitized = stripUserForFirestore(updatedUser);
       if (updatedUser.uid) {
-        await setDoc(doc(db, 'users', updatedUser.uid), updatedUser, { merge: true }).catch(() => {});
+        await setDoc(doc(db, 'users', updatedUser.uid), sanitized, { merge: true }).catch(() => {});
       }
       if (updatedUser.userId && updatedUser.userId !== updatedUser.uid) {
-        await setDoc(doc(db, 'users', updatedUser.userId), updatedUser, { merge: true }).catch(() => {});
+        await setDoc(doc(db, 'users', updatedUser.userId), sanitized, { merge: true }).catch(() => {});
       }
 
       const snap = await getDocs(collection(db, 'users'));
@@ -1231,7 +1677,7 @@ export class DataService {
           dUserId === target.userId.toLowerCase() ||
           (target.email && dEmail === target.email.toLowerCase())
         ) {
-          await setDoc(docSnap.ref, updatedUser, { merge: true }).catch(() => {});
+          await setDoc(docSnap.ref, sanitized, { merge: true }).catch(() => {});
         }
       }
     } catch (e) {
@@ -1259,6 +1705,9 @@ export class DataService {
   // ================= KPIS =================
 
   public static async getKPIs(): Promise<KPIConfig[]> {
+    if (!auth.currentUser) {
+      return mergeDefaultNegativeKPIs(getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS));
+    }
     try {
       const snap = await getDocs(collection(db, 'kpiSettings'));
       if (!snap.empty) {
@@ -1393,6 +1842,18 @@ export class DataService {
   public static async getPeriods(): Promise<PerformancePeriod[]> {
     const deletedPeriodIds = this.getDeletedPeriodIds();
     const periodMap = new Map<string, PerformancePeriod>();
+
+    if (!auth.currentUser) {
+      const localPeriods = getFromStorage<PerformancePeriod[]>(LS_KEYS.PERIODS, []);
+      for (const p of localPeriods) {
+        if (p.id && !deletedPeriodIds.has(p.id.toLowerCase())) {
+          periodMap.set(p.id, { ...p, isManual: true });
+        }
+      }
+      return Array.from(periodMap.values()).sort(
+        (a, b) => b.year - a.year || a.weekNumber - b.weekNumber
+      );
+    }
 
     // 1. Fetch Firestore periods (Primary Source of Truth)
     try {
@@ -1687,6 +2148,18 @@ export class DataService {
   public static async getRecords(): Promise<PerformanceRecord[]> {
     const rawList: (Partial<PerformanceRecord> & { id?: string })[] = [];
     const deletedSet = this.getDeletedRecordIds();
+
+    if (!auth.currentUser) {
+      const localRecords = getFromStorage<PerformanceRecord[]>(LS_KEYS.RECORDS, []);
+      for (const r of localRecords) {
+        const recId = r.id;
+        const recIdLower = String(recId || '').trim().toLowerCase();
+        if (recId && !deletedSet.has(recIdLower)) {
+          rawList.push(r);
+        }
+      }
+      return this.consolidateRecords(rawList);
+    }
 
     // 1. Query Firestore records (Primary Source of Truth)
     try {
@@ -2546,6 +3019,26 @@ export class DataService {
   // ================= SETTINGS =================
 
   public static async getSettings(): Promise<AppSettings> {
+    if (!auth.currentUser) {
+      // Unauthenticated visitors: read public catalog without triggering permission error on settings/global
+      try {
+        const snap = await getDoc(doc(db, 'settings', 'public_catalog'));
+        if (snap.exists()) {
+          const cat = snap.data();
+          const merged: AppSettings = {
+            ...DEFAULT_SETTINGS,
+            applicationName: cat.applicationName || DEFAULT_SETTINGS.applicationName,
+            teams: cat.teams || DEFAULT_SETTINGS.teams,
+            profiles: cat.profiles || DEFAULT_SETTINGS.profiles,
+          };
+          return merged;
+        }
+      } catch (e) {
+        console.warn('Could not read public_catalog, using fallback:', e);
+      }
+      return getFromStorage<AppSettings>(LS_KEYS.SETTINGS, DEFAULT_SETTINGS);
+    }
+
     try {
       const snap = await getDoc(doc(db, 'settings', 'global'));
       if (snap.exists()) {
@@ -2562,6 +3055,32 @@ export class DataService {
     return getFromStorage<AppSettings>(LS_KEYS.SETTINGS, DEFAULT_SETTINGS);
   }
 
+  public static async getPublicCatalogSettings(): Promise<{
+    applicationName: string;
+    teams: TeamDefinition[];
+    profiles: ProfileDefinitionConfig[];
+  }> {
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'public_catalog'));
+      if (snap.exists()) {
+        const data = snap.data();
+        return {
+          applicationName: data.applicationName || DEFAULT_SETTINGS.applicationName,
+          teams: data.teams || DEFAULT_SETTINGS.teams,
+          profiles: data.profiles || DEFAULT_SETTINGS.profiles,
+        };
+      }
+    } catch (e) {
+      console.warn('Could not fetch public_catalog from Firestore:', e);
+    }
+    const cached = getFromStorage<AppSettings>(LS_KEYS.SETTINGS, DEFAULT_SETTINGS);
+    return {
+      applicationName: cached.applicationName || DEFAULT_SETTINGS.applicationName,
+      teams: cached.teams || DEFAULT_SETTINGS.teams,
+      profiles: cached.profiles || DEFAULT_SETTINGS.profiles,
+    };
+  }
+
   public static async saveSettings(
     settings: AppSettings,
     actor: { id: string; uid?: string; userId?: string; email?: string; name: string; role: UserRole; permissionOverride?: any }
@@ -2576,6 +3095,16 @@ export class DataService {
 
     try {
       await setDoc(doc(db, 'settings', 'global'), settings);
+      await setDoc(
+        doc(db, 'settings', 'public_catalog'),
+        {
+          applicationName: settings.applicationName || DEFAULT_SETTINGS.applicationName,
+          teams: settings.teams || DEFAULT_SETTINGS.teams,
+          profiles: settings.profiles || DEFAULT_SETTINGS.profiles,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      ).catch(() => {});
     } catch (e) {
       console.warn('Firestore saveSettings error:', e);
     }
@@ -2606,6 +3135,14 @@ export class DataService {
     const updated: AppSettings = { ...current, teams };
     try {
       await setDoc(doc(db, 'settings', 'global'), updated, { merge: true });
+      await setDoc(
+        doc(db, 'settings', 'public_catalog'),
+        {
+          teams,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      ).catch(() => {});
     } catch (e) {
       console.warn('Firestore saveTeamsConfig error:', e);
     }
@@ -2635,6 +3172,14 @@ export class DataService {
     const updated: AppSettings = { ...current, profiles };
     try {
       await setDoc(doc(db, 'settings', 'global'), updated, { merge: true });
+      await setDoc(
+        doc(db, 'settings', 'public_catalog'),
+        {
+          profiles,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      ).catch(() => {});
     } catch (e) {
       console.warn('Firestore saveProfilesConfig error:', e);
     }
@@ -2655,6 +3200,10 @@ export class DataService {
   // ================= AUDIT LOGS =================
 
   public static async getAuditLogs(): Promise<AuditLog[]> {
+    if (!auth.currentUser) {
+      const local = getFromStorage<AuditLog[]>(LS_KEYS.AUDIT, INITIAL_AUDIT_LOGS);
+      return local.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    }
     try {
       const snap = await getDocs(
         query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(100))
@@ -2672,14 +3221,27 @@ export class DataService {
   }
 
   public static async logAudit(logData: Omit<AuditLog, 'id' | 'timestamp'>): Promise<void> {
+    const sanitizeAuditValue = (val: any): any => {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        const cleaned = { ...val };
+        delete cleaned.password;
+        return cleaned;
+      }
+      return val;
+    };
+
     const log: AuditLog = {
       ...logData,
+      oldValue: sanitizeAuditValue(logData.oldValue),
+      newValue: sanitizeAuditValue(logData.newValue),
       id: `log_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
       timestamp: new Date().toISOString(),
     };
 
     try {
-      await setDoc(doc(db, 'auditLogs', log.id), log);
+      if (auth.currentUser) {
+        await setDoc(doc(db, 'auditLogs', log.id), log);
+      }
     } catch (e) {
       console.warn('Firestore logAudit error:', e);
     }
@@ -3121,6 +3683,10 @@ export class DataService {
   // ================= REAL-TIME BACKEND SUBSCRIPTIONS =================
 
   public static subscribeToRecords(callback: (records: PerformanceRecord[]) => void): Unsubscribe {
+    if (!auth.currentUser) {
+      callback(this.consolidateRecords(getFromStorage<PerformanceRecord[]>(LS_KEYS.RECORDS, [])));
+      return () => {};
+    }
     try {
       return onSnapshot(
         collection(db, 'performanceRecords'),
@@ -3175,6 +3741,10 @@ export class DataService {
   }
 
   public static subscribeToPeriods(callback: (periods: PerformancePeriod[]) => void): Unsubscribe {
+    if (!auth.currentUser) {
+      callback(getFromStorage<PerformancePeriod[]>(LS_KEYS.PERIODS, []));
+      return () => {};
+    }
     try {
       return onSnapshot(
         collection(db, 'performancePeriods'),
@@ -3218,6 +3788,10 @@ export class DataService {
   }
 
   public static subscribeToKPIs(callback: (kpis: KPIConfig[]) => void): Unsubscribe {
+    if (!auth.currentUser) {
+      callback(mergeDefaultNegativeKPIs(getFromStorage<KPIConfig[]>(LS_KEYS.KPIS, DEFAULT_KPIS)));
+      return () => {};
+    }
     try {
       return onSnapshot(
         collection(db, 'kpiSettings'),
@@ -3250,6 +3824,10 @@ export class DataService {
   }
 
   public static subscribeToSettings(callback: (settings: AppSettings) => void): Unsubscribe {
+    if (!auth.currentUser) {
+      callback(getFromStorage<AppSettings>(LS_KEYS.SETTINGS, DEFAULT_SETTINGS));
+      return () => {};
+    }
     try {
       return onSnapshot(
         doc(db, 'settings', 'global'),
@@ -3279,6 +3857,10 @@ export class DataService {
   }
 
   public static subscribeToAuditLogs(callback: (logs: AuditLog[]) => void): Unsubscribe {
+    if (!auth.currentUser) {
+      callback(getFromStorage<AuditLog[]>(LS_KEYS.AUDIT, []));
+      return () => {};
+    }
     try {
       return onSnapshot(
         query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(100)),
@@ -3303,6 +3885,10 @@ export class DataService {
   }
 
   public static subscribeToUsers(callback: (users: UserProfile[]) => void): Unsubscribe {
+    if (!auth.currentUser) {
+      callback(this.consolidateUsers(getFromStorage<UserProfile[]>(LS_KEYS.USERS, [])));
+      return () => {};
+    }
     try {
       return onSnapshot(
         collection(db, 'users'),
@@ -3542,7 +4128,11 @@ export class DataService {
     }
 
     const targetRecords = records.filter(
-      (r) => r.userId === target.uid || r.userId === target.userId
+      (r) =>
+        r.userId === target.uid ||
+        r.userId === target.userId ||
+        (target.legacyUid && r.userId === target.legacyUid) ||
+        (target.legacyDocId && r.userId === target.legacyDocId)
     );
     return { user: target, records: targetRecords };
   }

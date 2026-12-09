@@ -2,14 +2,17 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "User profile with role, team and status",
+      "description": "User profile with Firebase Auth UID binding, role, team, and status",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
+        "authUid": { "type": "string" },
+        "legacyDocId": { "type": "string" },
+        "legacyUid": { "type": "string" },
+        "authProvider": { "type": "string" },
         "userId": { "type": "string" },
         "name": { "type": "string" },
         "email": { "type": "string" },
-        "password": { "type": "string" },
         "role": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "pending_approval", "rejected", "disabled"] },
         "department": { "type": "string" },
@@ -23,8 +26,18 @@
         "visibleLeaderboardTeams": { "type": "array" },
         "managerId": { "type": "string" },
         "managerName": { "type": "string" },
+        "moduleAssignment": { "type": "string", "enum": ["pm", "sales", "both"] },
+        "salesDepartment": { "type": "string" },
+        "salesProfileCode": { "type": "string" },
+        "salesAssignedProfiles": { "type": "array" },
+        "permissionOverride": { "type": "object" },
         "avatarUrl": { "type": "string" },
         "joiningDate": { "type": "string" },
+        "lastLogin": { "type": "string" },
+        "registrationNotes": { "type": "string" },
+        "approvedBy": { "type": "string" },
+        "approvedAt": { "type": "string" },
+        "rejectionReason": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -136,16 +149,29 @@
       "description": "Global scoring thresholds and reward tier configs",
       "type": "object",
       "properties": {
-        "topPerformerBonusPercent": { "type": "number" },
-        "runnerUpBonusPercent": { "type": "number" },
-        "monthlyTargetBonusPercent": { "type": "number" },
-        "consistencyBonusPercent": { "type": "number" },
+        "applicationName": { "type": "string" },
+        "currency": { "type": "string" },
         "currencySymbol": { "type": "string" },
-        "companyName": { "type": "string" },
-        "allowSelfSubmission": { "type": "boolean" },
-        "autoLockAfterDays": { "type": "number" },
+        "scoreDecimalPlaces": { "type": "number" },
+        "achievementCap": { "type": "number" },
+        "excellenceThreshold": { "type": "number" },
+        "veryGoodThreshold": { "type": "number" },
+        "goodThreshold": { "type": "number" },
+        "allowMemberEditPastWeeks": { "type": "boolean" },
+        "branding": { "type": "object" },
         "teams": { "type": "array" },
         "profiles": { "type": "array" }
+      }
+    },
+    "PublicCatalog": {
+      "title": "PublicCatalog",
+      "description": "Non-PII active teams and specialization profiles catalog for unauthenticated registration",
+      "type": "object",
+      "properties": {
+        "applicationName": { "type": "string" },
+        "teams": { "type": "array" },
+        "profiles": { "type": "array" },
+        "updatedAt": { "type": "string" }
       }
     },
     "AuditLog": {
@@ -171,12 +197,14 @@
       "type": "object",
       "properties": {
         "id": { "type": "string" },
+        "userId": { "type": "string" },
         "name": { "type": "string" },
         "email": { "type": "string" },
         "avatarUrl": { "type": "string" },
         "department": { "type": "string" },
         "profileCode": { "type": "string" },
         "assignedProfiles": { "type": "array" },
+        "moduleAssignment": { "type": "string" },
         "joiningDate": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "inactive"] }
       },
@@ -184,7 +212,7 @@
     },
     "SalesPerformanceRecord": {
       "title": "SalesPerformanceRecord",
-      "description": "Weekly sales metrics and financial numbers",
+      "description": "Daily or weekly sales metrics and financial numbers",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -192,11 +220,15 @@
         "employeeName": { "type": "string" },
         "department": { "type": "string" },
         "profileCode": { "type": "string" },
-        "period": { "type": "string" },
-        "netSalesUsd": { "type": "number" },
-        "callsTaken": { "type": "number" },
-        "closures": { "type": "number" },
-        "targetUsd": { "type": "number" },
+        "entryType": { "type": "string", "enum": ["daily", "weekly", "monthly"] },
+        "entryDate": { "type": "string" },
+        "week": { "type": "string" },
+        "month": { "type": "string" },
+        "year": { "type": "number" },
+        "reachouts": { "type": "number" },
+        "conversions": { "type": "number" },
+        "followups": { "type": "number" },
+        "orderValue": { "type": "number" },
         "positivePerformanceScore": { "type": "number" },
         "totalPerformanceScore": { "type": "number" },
         "negativeMetrics": { "type": "object" },
@@ -206,7 +238,7 @@
         "otherPenalty": { "type": "number" },
         "totalPenalty": { "type": "number" }
       },
-      "required": ["id", "employeeId", "employeeName", "period", "netSalesUsd"]
+      "required": ["id", "employeeId", "employeeName", "month", "year"]
     },
     "SalesRewardSettings": {
       "title": "SalesRewardSettings",
@@ -214,8 +246,7 @@
       "type": "object",
       "properties": {
         "currency": { "type": "string" },
-        "baseCommissionRate": { "type": "number" },
-        "topPerformerBonus": { "type": "number" }
+        "updatedAt": { "type": "string" }
       }
     },
     "SalesAuditLog": {
@@ -224,11 +255,16 @@
       "type": "object",
       "properties": {
         "id": { "type": "string" },
-        "actor": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userRole": { "type": "string" },
         "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "details": { "type": "string" },
         "timestamp": { "type": "string" }
       },
-      "required": ["id", "actor", "action", "timestamp"]
+      "required": ["id", "userId", "action", "timestamp"]
     },
     "RoleDefinition": {
       "title": "RoleDefinition",
@@ -256,7 +292,7 @@
   "firestore": {
     "/users/{userId}": {
       "schema": "UserProfile",
-      "description": "User profiles and credentials"
+      "description": "User profiles and Firebase Auth UID bindings"
     },
     "/roles/{roleId}": {
       "schema": "RoleDefinition",
@@ -268,15 +304,19 @@
     },
     "/performancePeriods/{periodId}": {
       "schema": "PerformancePeriod",
-      "description": "Weekly performance cycles"
+      "description": "Daily, weekly, and monthly performance cycles"
     },
     "/performanceRecords/{recordId}": {
       "schema": "PerformanceRecord",
-      "description": "Weekly performance data"
+      "description": "Performance submissions"
+    },
+    "/settings/public_catalog": {
+      "schema": "PublicCatalog",
+      "description": "Non-PII active teams and profiles catalog for registration"
     },
     "/settings/{settingId}": {
       "schema": "AppSettings",
-      "description": "Application settings"
+      "description": "Application settings (authenticated workspace members)"
     },
     "/auditLogs/{logId}": {
       "schema": "AuditLog",

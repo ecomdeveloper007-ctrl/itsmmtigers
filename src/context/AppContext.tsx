@@ -16,6 +16,7 @@ import {
   PMPeriodType,
   RecordApprovalStatus,
 } from '../types';
+import { auth } from '../firebase';
 import { DataService } from '../services/dataService';
 import { PermissionService } from '../services/permissionService';
 import { AppRole } from '../types/permissions';
@@ -31,6 +32,7 @@ import {
   mergeDefaultNegativeKPIs,
 } from '../services/calculationService';
 import { useAuth } from './AuthContext';
+import { isUserSuperAdmin } from '../utils/salesAuthUtils';
 import {
   getAvailableMonthsAndYears,
   getCurrentISTMonthAndYear,
@@ -169,24 +171,40 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
+  const canViewAuditLogs = (user: UserProfile | null | undefined, currentRoles: AppRole[] = roles) =>
+    Boolean(
+      user &&
+        (isUserSuperAdmin(user) ||
+          PermissionService.checkUserPermission(user, 'pm.audit_logs', 'view', currentRoles))
+    );
+
   // Load all data
   const refreshAllData = async () => {
+    if (!auth.currentUser) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     try {
+      const includeAudit = canViewAuditLogs(currentUser, roles);
       const [fetchedKpis, fetchedPeriods, fetchedRecords, fetchedSettings, fetchedLogs] =
         await Promise.all([
           DataService.getKPIs(),
           DataService.getPeriods(),
           DataService.getRecords(),
           DataService.getSettings(),
-          DataService.getAuditLogs(),
+          includeAudit ? DataService.getAuditLogs() : Promise.resolve([]),
         ]);
 
       setKpis(fetchedKpis);
       setPeriods(fetchedPeriods);
       setRecords(fetchedRecords);
       setSettings(fetchedSettings);
-      setAuditLogs(fetchedLogs);
+      if (includeAudit) {
+        setAuditLogs(fetchedLogs);
+      } else {
+        setAuditLogs([]);
+      }
     } catch (e) {
       console.error('Error loading app data:', e);
       addToast('error', 'Data sync issue', 'Loaded cached offline state.');
@@ -198,16 +216,23 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     let isCancelled = false;
 
-    if (!currentUser?.uid) {
-      // On public Login/Register screen: only load lightweight settings for team/profile dropdowns,
+    if (!currentUser?.uid || !auth.currentUser) {
+      // On public Login/Register screen: only load lightweight public catalog settings for team/profile dropdowns,
       // and do not attach real-time Firestore WatchStreams until user is authenticated.
       setIsLoading(true);
-      DataService.getSettings()
-        .then((fetchedSettings) => {
-          if (!isCancelled) setSettings(fetchedSettings);
+      DataService.getPublicCatalogSettings()
+        .then((catalog) => {
+          if (!isCancelled) {
+            setSettings((prev) => ({
+              ...prev,
+              applicationName: catalog.applicationName || prev.applicationName,
+              teams: catalog.teams || prev.teams,
+              profiles: catalog.profiles || prev.profiles,
+            }));
+          }
         })
         .catch((e) => {
-          console.warn('Error loading public settings:', e);
+          console.warn('Error loading public catalog settings:', e);
         })
         .finally(() => {
           if (!isCancelled) {
@@ -241,9 +266,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (liveSettings) setSettings(liveSettings);
     });
 
-    const unsubAudit = DataService.subscribeToAuditLogs((liveLogs) => {
-      if (liveLogs) setAuditLogs(liveLogs);
-    });
+    const canViewAudit = canViewAuditLogs(currentUser, roles);
+
+    const unsubAudit = canViewAudit
+      ? DataService.subscribeToAuditLogs((liveLogs) => {
+          if (liveLogs) setAuditLogs(liveLogs);
+        })
+      : () => {};
 
     const unsubRoles = PermissionService.subscribeToRoles((liveRoles) => {
       if (liveRoles && liveRoles.length > 0) setRoles(liveRoles);
@@ -488,7 +517,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // Helpers
   const getMemberSummary = (userId: string): MemberPerformanceSummary | undefined => {
     return leaderboardData.rankings.find(
-      (m) => m.userId === userId || m.userId === currentUser?.userId || m.userName === currentUser?.name
+      (m) =>
+        m.userId === userId ||
+        m.userId === currentUser?.userId ||
+        (currentUser?.legacyUid && m.userId === currentUser.legacyUid) ||
+        (currentUser?.legacyDocId && m.userId === currentUser.legacyDocId) ||
+        m.userName === currentUser?.name
     );
   };
 
@@ -683,8 +717,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       // Update state
       const updated = await DataService.getRecords();
       setRecords(updated);
-      const updatedLogs = await DataService.getAuditLogs();
-      setAuditLogs(updatedLogs);
+      if (canViewAuditLogs(currentUser, roles)) {
+        const updatedLogs = await DataService.getAuditLogs();
+        setAuditLogs(updatedLogs);
+      }
 
       addToast(
         'success',
@@ -708,8 +744,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       const updated = await DataService.getRecords();
       setRecords(updated);
-      const updatedLogs = await DataService.getAuditLogs();
-      setAuditLogs(updatedLogs);
+      if (canViewAuditLogs(currentUser, roles)) {
+        const updatedLogs = await DataService.getAuditLogs();
+        setAuditLogs(updatedLogs);
+      }
 
       addToast('info', 'Record Deleted', 'The performance record was permanently removed.');
       return true;
@@ -730,8 +768,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (updatedRec) {
         const updated = await DataService.getRecords();
         setRecords(updated);
-        const updatedLogs = await DataService.getAuditLogs();
-        setAuditLogs(updatedLogs);
+        if (canViewAuditLogs(currentUser, roles)) {
+          const updatedLogs = await DataService.getAuditLogs();
+          setAuditLogs(updatedLogs);
+        }
         addToast(
           'success',
           updates.approvalStatus
@@ -758,8 +798,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       await DataService.purgeAllPerformanceRecords(actorPayload);
       const updated = await DataService.getRecords();
       setRecords(updated);
-      const updatedLogs = await DataService.getAuditLogs();
-      setAuditLogs(updatedLogs);
+      if (canViewAuditLogs(currentUser, roles)) {
+        const updatedLogs = await DataService.getAuditLogs();
+        setAuditLogs(updatedLogs);
+      }
       addToast('success', 'Database Cleared', 'All performance submissions have been permanently erased.');
       return true;
     } catch (e) {
@@ -786,8 +828,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       await DataService.saveKPIs(newKpis, actorPayload);
       setKpis(newKpis);
-      const updatedLogs = await DataService.getAuditLogs();
-      setAuditLogs(updatedLogs);
+      if (canViewAuditLogs(currentUser, roles)) {
+        const updatedLogs = await DataService.getAuditLogs();
+        setAuditLogs(updatedLogs);
+      }
       addToast('success', 'KPI Settings Saved', 'Weights, scoring methods, and targets have been updated.');
       return { success: true };
     } catch (e: any) {
@@ -816,8 +860,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const updated = await DataService.saveTeamsConfig(newTeams, actorPayload);
       setSettings(updated);
-      const updatedLogs = await DataService.getAuditLogs();
-      setAuditLogs(updatedLogs);
+      if (canViewAuditLogs(currentUser, roles)) {
+        const updatedLogs = await DataService.getAuditLogs();
+        setAuditLogs(updatedLogs);
+      }
       addToast('success', 'Teams Updated', `${newTeams.length} team(s) configured.`);
       return true;
     } catch (e: any) {
@@ -832,8 +878,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const updated = await DataService.saveProfilesConfig(newProfiles, actorPayload);
       setSettings(updated);
-      const updatedLogs = await DataService.getAuditLogs();
-      setAuditLogs(updatedLogs);
+      if (canViewAuditLogs(currentUser, roles)) {
+        const updatedLogs = await DataService.getAuditLogs();
+        setAuditLogs(updatedLogs);
+      }
       addToast('success', 'Profiles Updated', `${newProfiles.length} profile(s) configured.`);
       return true;
     } catch (e: any) {

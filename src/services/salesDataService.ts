@@ -9,7 +9,7 @@ import {
   onSnapshot,
   Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, isFirestorePermissionError, OperationType } from '../firebase';
+import { db, auth, handleFirestoreError, isFirestorePermissionError, OperationType } from '../firebase';
 import {
   SalesEmployee,
   SalesPerformanceRecord,
@@ -155,7 +155,7 @@ export class SalesDataService {
     };
 
     try {
-      if (db) {
+      if (db && auth.currentUser) {
         const snap = await getDocs(collection(db, 'sales_employees'));
         if (!snap.empty) {
           const items = snap.docs
@@ -605,7 +605,7 @@ export class SalesDataService {
     };
 
     try {
-      if (db) {
+      if (db && auth.currentUser) {
         const snap = await getDocs(collection(db, 'sales_records'));
         if (!snap.empty) {
           const firestoreItems = snap.docs
@@ -626,6 +626,9 @@ export class SalesDataService {
         }
       }
     } catch (e) {
+      if (isFirestorePermissionError(e)) {
+        handleFirestoreError(e, OperationType.LIST, 'sales_records');
+      }
       console.warn('Firestore fetch records failed, fallback to local storage:', e);
     }
     const local = getFromStorage<SalesPerformanceRecord[]>(SALES_LS_KEYS.RECORDS, []);
@@ -987,7 +990,7 @@ export class SalesDataService {
   // --- SETTINGS CRUD ---
   static async getSettings(): Promise<SalesRewardSettings> {
     try {
-      if (db) {
+      if (db && auth.currentUser) {
         const snap = await getDoc(doc(db, 'sales_settings', 'global_config'));
         if (snap.exists()) {
           const data = snap.data() as SalesRewardSettings;
@@ -996,6 +999,9 @@ export class SalesDataService {
         }
       }
     } catch (e) {
+      if (isFirestorePermissionError(e)) {
+        handleFirestoreError(e, OperationType.GET, 'sales_settings/global_config');
+      }
       console.warn('Firestore fetch settings failed:', e);
     }
     return getFromStorage<SalesRewardSettings>(SALES_LS_KEYS.SETTINGS, DEFAULT_SALES_SETTINGS);
@@ -1284,7 +1290,7 @@ export class SalesDataService {
 
     let logs: SalesAuditLog[] = [];
     try {
-      if (db) {
+      if (db && auth.currentUser) {
         const snap = await getDocs(collection(db, 'sales_audit_logs'));
         if (!snap.empty) {
           logs = snap.docs.map((d) => d.data() as SalesAuditLog);
@@ -1299,6 +1305,9 @@ export class SalesDataService {
         logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
       }
     } catch (e) {
+      if (isFirestorePermissionError(e)) {
+        handleFirestoreError(e, OperationType.LIST, 'sales_audit_logs');
+      }
       console.warn('Firestore fetch audit logs failed, fallback to local storage:', e);
       logs = getFromStorage<SalesAuditLog[]>(SALES_LS_KEYS.AUDIT_LOGS, []);
       logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
@@ -1398,7 +1407,10 @@ export class SalesDataService {
 
   // --- SUBSCRIPTIONS ---
   static subscribeToEmployees(callback: (employees: SalesEmployee[]) => void): Unsubscribe {
-    if (!db) return () => {};
+    if (!db || !auth.currentUser) {
+      callback(getFromStorage<SalesEmployee[]>(SALES_LS_KEYS.EMPLOYEES, []));
+      return () => {};
+    }
     try {
       return onSnapshot(
         collection(db, 'sales_employees'),
@@ -1451,7 +1463,10 @@ export class SalesDataService {
   }
 
   static subscribeToRecords(callback: (records: SalesPerformanceRecord[]) => void): Unsubscribe {
-    if (!db) return () => {};
+    if (!db || !auth.currentUser) {
+      callback(getFromStorage<SalesPerformanceRecord[]>(SALES_LS_KEYS.RECORDS, []));
+      return () => {};
+    }
     try {
       return onSnapshot(
         collection(db, 'sales_records'),
@@ -1494,7 +1509,10 @@ export class SalesDataService {
   }
 
   static subscribeToSettings(callback: (settings: SalesRewardSettings) => void): Unsubscribe {
-    if (!db) return () => {};
+    if (!db || !auth.currentUser) {
+      callback(getFromStorage<SalesRewardSettings>(SALES_LS_KEYS.SETTINGS, DEFAULT_SALES_SETTINGS));
+      return () => {};
+    }
     try {
       return onSnapshot(
         doc(db, 'sales_settings', 'global_config'),

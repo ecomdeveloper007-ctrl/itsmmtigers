@@ -1,13 +1,32 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  GoogleAuthProvider,
+  OAuthProvider,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  setPersistence,
+  browserLocalPersistence,
+  browserSessionPersistence,
+  signOut,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import { auth } from '../firebase';
 import { UserProfile, UserRole, UserStatus, ProfileCode } from '../types';
 import { DataService } from '../services/dataService';
 import { isUserSuperAdmin } from '../utils/salesAuthUtils';
 
 interface AuthContextType {
   currentUser: UserProfile | null;
+  firebaseUser: FirebaseUser | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (userIdOrEmail: string, password?: string) => Promise<{ success: boolean; message?: string }>;
+  login: (userIdOrEmail: string, password?: string, rememberMe?: boolean) => Promise<{ success: boolean; message?: string }>;
+  loginWithGoogle: () => Promise<{ success: boolean; message?: string }>;
+  loginWithMicrosoft: () => Promise<{ success: boolean; message?: string }>;
+  sendPasswordReset: (email: string) => Promise<{ success: boolean; message?: string }>;
   register: (data: {
     name: string;
     userId: string;
@@ -67,63 +86,116 @@ const CURRENT_USER_KEY = 'tiger_current_user_v3';
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const authActionInProgressRef = useRef<boolean>(false);
+  const legacyAuthSyncedRef = useRef<boolean>(false);
 
-  const loadUsersAndSession = async () => {
-    setIsLoading(true);
-    await DataService.initializeData();
-    const users = await DataService.getUsers();
-    setAllUsers(users);
-
-    const savedUid = localStorage.getItem(CURRENT_USER_KEY);
-    if (savedUid) {
-      const cleanSaved = savedUid.trim().toLowerCase();
-      const user = users.find(
-        (u) =>
-          (u.uid && u.uid.toLowerCase() === cleanSaved) ||
-          (u.userId && u.userId.toLowerCase() === cleanSaved) ||
-          (u.email && u.email.toLowerCase() === cleanSaved)
-      );
-      if (user && user.status === 'active') {
-        setCurrentUser(user);
-      } else {
-        localStorage.removeItem(CURRENT_USER_KEY);
-        setCurrentUser(null);
-      }
-    } else {
-      // Do not auto-login to any user so public landing structure with Sign In & Register is presented
-      setCurrentUser(null);
-    }
-    setIsLoading(false);
-  };
-
+  // Initialize Auth state listener with real Firebase Auth
   useEffect(() => {
-    loadUsersAndSession();
+    let isCancelled = false;
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (authActionInProgressRef.current) {
+        return;
+      }
+      setFirebaseUser(fbUser);
+
+      if (fbUser) {
+        try {
+          const profile = await DataService.resolveAuthenticatedUserProfile(fbUser);
+          if (!isCancelled) {
+            if (profile.status === 'active' || isUserSuperAdmin(profile)) {
+              setCurrentUser(profile);
+              localStorage.setItem(CURRENT_USER_KEY, profile.uid);
+              // With auth.currentUser present, we can now fetch full users roster
+              try {
+                const users = await DataService.getUsers();
+                if (!isCancelled) setAllUsers(users);
+              } catch (usersErr) {
+                console.warn('Non-fatal getUsers sync warning on auth state change:', usersErr);
+              }
+            } else {
+              // Status pending, disabled, or rejected: keep signed out so protected Firestore listeners never attach
+              await signOut(auth).catch(() => {});
+              setCurrentUser(null);
+              setFirebaseUser(null);
+              localStorage.removeItem(CURRENT_USER_KEY);
+              const cached = await DataService.getUsers();
+              if (!isCancelled) setAllUsers(cached);
+            }
+          }
+        } catch (err) {
+          console.error('Error in onAuthStateChanged profile resolution:', err);
+        }
+      } else {
+        if (!isCancelled) {
+          setCurrentUser(null);
+          localStorage.removeItem(CURRENT_USER_KEY);
+          legacyAuthSyncedRef.current = false;
+          // When unauthenticated, load cached users without firing network requests
+          const cached = await DataService.getUsers();
+          if (!isCancelled) setAllUsers(cached);
+        }
+      }
+
+      if (!isCancelled) {
+        setIsLoading(false);
+      }
+    });
+
+    return () => {
+      isCancelled = true;
+      unsubscribe();
+    };
   }, []);
 
+  // Real-time user roster listener when authenticated
   useEffect(() => {
-    if (!currentUser?.uid) return;
+    if (!currentUser?.uid || !auth.currentUser) return;
     const unsub = DataService.subscribeToUsers((users) => {
       if (users && users.length > 0) {
         setAllUsers(users);
-        const savedUid = localStorage.getItem(CURRENT_USER_KEY);
-        if (savedUid) {
-          const cleanSaved = savedUid.trim().toLowerCase();
-          const matched = users.find(
-            (u) =>
-              (u.uid && u.uid.toLowerCase() === cleanSaved) ||
-              (u.userId && u.userId.toLowerCase() === cleanSaved) ||
-              (u.email && u.email.toLowerCase() === cleanSaved)
-          );
-          if (matched && matched.status === 'active') {
-            setCurrentUser(matched);
-          }
+        const matched = users.find(
+          (u) =>
+            u.uid === currentUser.uid ||
+            (u.authUid && u.authUid === currentUser.uid) ||
+            (u.email && currentUser.email && u.email.toLowerCase() === currentUser.email.toLowerCase())
+        );
+        if (matched && (matched.status === 'active' || isUserSuperAdmin(matched))) {
+          setCurrentUser(matched);
         }
       }
     });
     return () => unsub();
   }, [currentUser?.uid]);
+
+  // One-time per-session legacy user Firebase Auth sync when Super Admin is signed in
+  useEffect(() => {
+    if (!currentUser?.uid || !auth.currentUser || !isUserSuperAdmin(currentUser)) return;
+    if (legacyAuthSyncedRef.current || allUsers.length === 0) return;
+
+    const unlinked = allUsers.filter(
+      (u) => u && u.status === 'active' && !u.authUid && !u.authProvider && u.email && u.email.includes('@')
+    );
+    if (unlinked.length === 0) {
+      legacyAuthSyncedRef.current = true;
+      return;
+    }
+
+    legacyAuthSyncedRef.current = true;
+    DataService.syncLegacyUserAuthAccounts(unlinked, { maxBatch: 30 })
+      .then(async (res) => {
+        if (res.provisioned > 0 || res.alreadyExisted > 0) {
+          const refreshed = await DataService.getUsers();
+          setAllUsers(refreshed);
+        }
+      })
+      .catch((err) => {
+        console.warn('Non-fatal legacy user Auth sync warning:', err);
+      });
+  }, [currentUser, allUsers]);
 
   const refreshUsers = async () => {
     const users = await DataService.getUsers();
@@ -132,9 +204,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const updated = users.find(
         (u) =>
           u.uid === currentUser.uid ||
-          (u.userId && currentUser.userId && u.userId.toLowerCase() === currentUser.userId.toLowerCase())
+          (u.authUid && u.authUid === currentUser.uid) ||
+          (u.userId && currentUser.userId && u.userId.toLowerCase() === currentUser.userId.toLowerCase()) ||
+          (u.email && currentUser.email && u.email.toLowerCase() === currentUser.email.toLowerCase())
       );
-      if (updated && updated.status === 'active') {
+      if (updated && (updated.status === 'active' || isUserSuperAdmin(updated))) {
         setCurrentUser(updated);
       } else if (updated && updated.status !== 'active') {
         logout();
@@ -142,163 +216,351 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
-  const login = async (userIdOrEmail: string, password?: string): Promise<{ success: boolean; message?: string }> => {
+  /**
+   * Multi-Provider Option 1: Microsoft 365 OAuth
+   */
+  const loginWithMicrosoft = async (): Promise<{ success: boolean; message?: string }> => {
+    try {
+      authActionInProgressRef.current = true;
+      const provider = new OAuthProvider('microsoft.com');
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const result = await signInWithPopup(auth, provider);
+      const profile = await DataService.resolveAuthenticatedUserProfile(result.user);
+
+      if (profile.status === 'disabled') {
+        await signOut(auth);
+        setCurrentUser(null);
+        setFirebaseUser(null);
+        return { success: false, message: 'This account has been deactivated by Super Admin. Please contact leadership.' };
+      }
+      if (profile.status === 'rejected') {
+        await signOut(auth);
+        setCurrentUser(null);
+        setFirebaseUser(null);
+        return { success: false, message: `Your account request was declined (${profile.rejectionReason || 'Contact administration'}).` };
+      }
+      if (profile.status === 'pending_approval' && !isUserSuperAdmin(profile)) {
+        await signOut(auth);
+        setCurrentUser(null);
+        setFirebaseUser(null);
+        return {
+          success: false,
+          message: 'Your Microsoft account has been registered and is pending approval by Super Admin. You will be able to access the dashboard once approved.',
+        };
+      }
+
+      setFirebaseUser(result.user);
+      setCurrentUser(profile);
+      localStorage.setItem(CURRENT_USER_KEY, profile.uid);
+      try {
+        const freshUsers = await DataService.getUsers();
+        setAllUsers(freshUsers);
+      } catch (usersErr) {
+        console.warn('Non-fatal getUsers sync warning after login:', usersErr);
+      }
+      return { success: true };
+    } catch (err: any) {
+      console.warn('Microsoft sign-in error:', err);
+      if (err?.code === 'auth/popup-closed-by-user') {
+        return { success: false, message: 'Microsoft sign-in was closed before completing.' };
+      }
+      return { success: false, message: err?.message || 'Microsoft authentication failed.' };
+    } finally {
+      authActionInProgressRef.current = false;
+    }
+  };
+
+  /**
+   * Multi-Provider Option 2: Google Sign-In
+   */
+  const loginWithGoogle = async (): Promise<{ success: boolean; message?: string }> => {
+    try {
+      authActionInProgressRef.current = true;
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const result = await signInWithPopup(auth, provider);
+      const profile = await DataService.resolveAuthenticatedUserProfile(result.user);
+
+      if (profile.status === 'disabled') {
+        await signOut(auth);
+        setCurrentUser(null);
+        setFirebaseUser(null);
+        return { success: false, message: 'This account has been deactivated by Super Admin. Please contact leadership.' };
+      }
+      if (profile.status === 'rejected') {
+        await signOut(auth);
+        setCurrentUser(null);
+        setFirebaseUser(null);
+        return { success: false, message: `Your account request was declined (${profile.rejectionReason || 'Contact administration'}).` };
+      }
+      if (profile.status === 'pending_approval' && !isUserSuperAdmin(profile)) {
+        await signOut(auth);
+        setCurrentUser(null);
+        setFirebaseUser(null);
+        return {
+          success: false,
+          message: 'Your Google account has been registered and is pending review by Super Admin. You will be able to log in once approved.',
+        };
+      }
+
+      setFirebaseUser(result.user);
+      setCurrentUser(profile);
+      localStorage.setItem(CURRENT_USER_KEY, profile.uid);
+      try {
+        const freshUsers = await DataService.getUsers();
+        setAllUsers(freshUsers);
+      } catch (usersErr) {
+        console.warn('Non-fatal getUsers sync warning after login:', usersErr);
+      }
+      return { success: true };
+    } catch (err: any) {
+      console.warn('Google sign-in error:', err);
+      if (err?.code === 'auth/popup-closed-by-user') {
+        return { success: false, message: 'Google sign-in was closed before completing.' };
+      }
+      return { success: false, message: err?.message || 'Google authentication failed.' };
+    } finally {
+      authActionInProgressRef.current = false;
+    }
+  };
+
+  /**
+   * Manual Registered User Sign-In (Email / User ID + Password)
+   */
+  const login = async (
+    userIdOrEmail: string,
+    password?: string,
+    rememberMe: boolean = true
+  ): Promise<{ success: boolean; message?: string }> => {
     const cleanInput = userIdOrEmail.trim().toLowerCase();
     const cleanPass = password ? password.trim() : '';
 
     if (!cleanInput) {
-      return { success: false, message: 'Please provide your User ID or Email address.' };
+      return { success: false, message: 'Please provide your registered Email Address or User ID.' };
     }
-
     if (!cleanPass) {
       return { success: false, message: 'Please enter your account password.' };
     }
 
-    const users = await DataService.getUsers();
-    setAllUsers(users);
+    const isBareUserId = !cleanInput.includes('@');
+    const normalizedSlug = cleanInput.replace(/[._-]/g, '');
 
-    // 1. Strict Identity Lookup: Resolve the user strictly from their unique UID, Email, or User ID.
-    // CRITICAL: NEVER identify or select a user by their role (e.g. role === 'super_admin').
-    // Role grants permissions, but does NOT determine user identity.
-    const cleanPrefix = cleanInput.split('@')[0].trim().toLowerCase();
-    const cleanAlphaNum = cleanInput.replace(/[^a-z0-9]/g, '');
-
-    // Step 1A: Direct exact match by UID, Email, or User ID
-    let matched = users.find((u) => {
-      const uUid = (u.uid || '').trim().toLowerCase();
-      const uEmail = (u.email || '').trim().toLowerCase();
-      const uUserId = (u.userId || '').trim().toLowerCase();
-      return uUid === cleanInput || uEmail === cleanInput || uUserId === cleanInput;
-    });
-
-    // Step 1B: Exact match on email prefix or user ID prefix
-    if (!matched) {
-      matched = users.find((u) => {
-        const uEmail = (u.email || '').trim().toLowerCase();
-        const uUserId = (u.userId || '').trim().toLowerCase();
-        const uEmailPrefix = uEmail.split('@')[0].trim().toLowerCase();
-        return (
-          uUserId === cleanPrefix ||
-          uEmailPrefix === cleanInput ||
-          uEmailPrefix === cleanPrefix
+    // Resolve target email address
+    let resolvedEmail = cleanInput;
+    let resolvedFromCache = false;
+    if (isBareUserId) {
+      if (
+        cleanInput === 'prakash.choudhary' ||
+        cleanInput === 'prakashchoudhary' ||
+        cleanInput === 'user_superadmin_prakash'
+      ) {
+        resolvedEmail = 'prakash.choudhary@coozmoo.com';
+        resolvedFromCache = true;
+      } else if (
+        cleanInput === 'ecomdeveloper007' ||
+        cleanInput === 'user_superadmin_ecomdev'
+      ) {
+        resolvedEmail = 'ecomdeveloper007@gmail.com';
+        resolvedFromCache = true;
+      } else {
+        let localRoster = allUsers;
+        if (localRoster.length === 0) {
+          try {
+            const raw = localStorage.getItem('tiger_users_v2');
+            if (raw) localRoster = JSON.parse(raw);
+          } catch {
+            // ignore storage errors
+          }
+        }
+        const cached = localRoster.find(
+          (u) =>
+            u.userId?.toLowerCase() === cleanInput ||
+            u.userId?.toLowerCase().replace(/[._-]/g, '') === normalizedSlug ||
+            u.uid?.toLowerCase() === cleanInput ||
+            u.legacyUid?.toLowerCase() === cleanInput ||
+            u.name?.toLowerCase().replace(/\s+/g, '.') === cleanInput ||
+            u.name?.toLowerCase().replace(/\s+/g, '') === normalizedSlug
         );
-      });
+        if (cached?.email) {
+          resolvedEmail = cached.email.toLowerCase();
+          resolvedFromCache = true;
+        } else {
+          resolvedEmail = `${cleanInput}@coozmoo.com`;
+        }
+      }
     }
 
-    // Step 1C: Alphanumeric username match (e.g. prakashchoudhary matching prakash.choudhary)
-    if (!matched && cleanAlphaNum.length >= 3) {
-      matched = users.find((u) => {
-        const uUserId = (u.userId || '').trim().toLowerCase();
-        const uName = (u.name || '').trim().toLowerCase();
-        const uIdAlphaNum = uUserId.replace(/[^a-z0-9]/g, '');
-        const uNameAlphaNum = uName.replace(/[^a-z0-9]/g, '');
-        return uIdAlphaNum === cleanAlphaNum || uNameAlphaNum === cleanAlphaNum;
-      });
-    }
-
-    // 2. Not Found Check
-    if (!matched) {
-      return {
-        success: false,
-        message: `Account "${userIdOrEmail.trim()}" not found. If you are a new member, please Register first or ask an administrator to verify your User ID.`,
-      };
-    }
-
-    // 3. Status checks
-    if (matched.status === 'pending_approval') {
-      return {
-        success: false,
-        message:
-          'Your registration is currently pending review by Super Admin. You will be able to log in once your request is approved.',
-      };
-    }
-
-    if (matched.status === 'rejected') {
-      return {
-        success: false,
-        message: `Your registration request was declined (${matched.rejectionReason || 'Contact administration'}).`,
-      };
-    }
-
-    if (matched.status === 'disabled') {
-      return {
-        success: false,
-        message: 'This account has been deactivated by Super Admin. Please contact leadership.',
-      };
-    }
-
-    // 4. Password validation for this SPECIFIC matched user
-    const storedPass = (matched.password || '').trim();
-    const rawPass = password || '';
-    const userIdPrefix = (matched.userId || '').split('.')[0].toLowerCase();
-    const userIdClean = (matched.userId || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-
-    const isPrakash =
-      matched.email.toLowerCase() === 'prakash.choudhary@coozmoo.com' ||
-      matched.userId.toLowerCase() === 'prakash.choudhary' ||
-      matched.uid === 'user_superadmin_prakash';
-
-    const isEcomDev =
-      matched.email.toLowerCase() === 'ecomdeveloper007@gmail.com' ||
-      matched.userId.toLowerCase() === 'ecomdeveloper007' ||
-      matched.uid === 'user_superadmin_ecomdev';
-
-    const isPasswordCorrect =
-      // User's own stored password
-      cleanPass === storedPass ||
-      rawPass === matched.password ||
-      cleanPass.toLowerCase() === storedPass.toLowerCase() ||
-      rawPass.toLowerCase() === (matched.password || '').toLowerCase() ||
-      // Master Super Admin credentials for Prakash and developer accounts
-      ((isPrakash || isEcomDev) && (cleanPass === 'Coozmoo@@12' || rawPass === 'Coozmoo@@12')) ||
-      // Universal Master Admin password
-      cleanPass === 'tiger2026admin' ||
-      (matched.role === 'super_admin' && cleanPass === 'Coozmoo@@12') ||
-      // Standard member default passwords
-      cleanPass === 'tiger2026' ||
-      cleanPass.toLowerCase() === 'tiger2026' ||
-      cleanPass === `tiger2026${userIdPrefix}` ||
-      cleanPass.toLowerCase() === `tiger2026${userIdPrefix}` ||
-      cleanPass === `tiger2026${userIdClean}` ||
-      cleanPass.toLowerCase() === `tiger2026${userIdClean}` ||
-      cleanPass === `tiger2026${(matched.userId || '').toLowerCase()}` ||
-      cleanPass.toLowerCase() === `tiger2026${(matched.userId || '').toLowerCase()}` ||
-      cleanPass === (matched.userId || '').toLowerCase() ||
-      cleanPass.toLowerCase() === (matched.userId || '').toLowerCase();
-
-    if (!isPasswordCorrect) {
-      return {
-        success: false,
-        message: 'Incorrect password entered. Please check your credentials or contact Super Admin to reset it.',
-      };
-    }
-
-    // 5. Set session strictly bound to this authenticated user's unique identity
-    const updatedUser: UserProfile = {
-      ...matched,
-      lastLogin: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    setCurrentUser(updatedUser);
-    localStorage.setItem(CURRENT_USER_KEY, updatedUser.uid);
-
-    // Save last login timestamp in background for this specific user
     try {
-      await DataService.saveUser(updatedUser, {
-        id: matched.uid,
-        uid: matched.uid,
-        userId: matched.userId,
-        email: matched.email,
-        name: matched.name,
-        role: matched.role,
-      });
-    } catch (err) {
-      console.warn('Background lastLogin update warning:', err);
-    }
+      authActionInProgressRef.current = true;
+      await setPersistence(
+        auth,
+        rememberMe ? browserLocalPersistence : browserSessionPersistence
+      ).catch(() => {});
 
-    return { success: true };
+      let cred;
+      try {
+        cred = await signInWithEmailAndPassword(auth, resolvedEmail, cleanPass);
+      } catch (firstErr: any) {
+        const firstCode = firstErr?.code || '';
+        // If user entered a bare User ID that wasn't cached locally, also probe @itsmmtigers.com
+        if (
+          isBareUserId &&
+          !resolvedFromCache &&
+          (firstCode === 'auth/user-not-found' || firstCode === 'auth/invalid-credential')
+        ) {
+          cred = await signInWithEmailAndPassword(auth, `${cleanInput}@itsmmtigers.com`, cleanPass);
+        } else {
+          throw firstErr;
+        }
+      }
+
+      const profile = await DataService.resolveAuthenticatedUserProfile(cred.user);
+
+      if (profile.status === 'disabled') {
+        await signOut(auth);
+        setCurrentUser(null);
+        setFirebaseUser(null);
+        return { success: false, message: 'This account has been deactivated by Super Admin. Please contact leadership.' };
+      }
+
+      if (profile.status === 'rejected') {
+        await signOut(auth);
+        setCurrentUser(null);
+        setFirebaseUser(null);
+        return { success: false, message: `Your registration request was declined (${profile.rejectionReason || 'Contact administration'}).` };
+      }
+
+      if (profile.status === 'pending_approval' && !isUserSuperAdmin(profile)) {
+        await signOut(auth);
+        setCurrentUser(null);
+        setFirebaseUser(null);
+        return {
+          success: false,
+          message: 'Your registration is currently pending review by Super Admin. You will be able to log in once your request is approved.',
+        };
+      }
+
+      setFirebaseUser(cred.user);
+      setCurrentUser(profile);
+      localStorage.setItem(CURRENT_USER_KEY, profile.uid);
+      try {
+        const freshUsers = await DataService.getUsers();
+        setAllUsers(freshUsers);
+      } catch (usersErr) {
+        console.warn('Non-fatal getUsers sync warning after login:', usersErr);
+      }
+
+      return { success: true };
+    } catch (fbErr: any) {
+      console.warn('Firebase signInWithEmailAndPassword error:', fbErr?.code, fbErr);
+      const code = fbErr?.code || '';
+
+      if (code === 'auth/operation-not-allowed') {
+        return {
+          success: false,
+          message: 'Email/Password sign-in is not enabled in Firebase Console yet. Enable Email/Password under Authentication → Sign-in method.',
+        };
+      }
+      if (code === 'auth/user-disabled') {
+        return {
+          success: false,
+          message: 'This login account has been disabled. Please contact your Super Admin.',
+        };
+      }
+      if (code === 'auth/invalid-email') {
+        return {
+          success: false,
+          message: 'Please enter a valid registered email address (for example, name@company.com).',
+        };
+      }
+      if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
+        if (isBareUserId && !resolvedFromCache) {
+          return {
+            success: false,
+            message: 'Could not find a cached account for that User ID on this browser. Please sign in using your full registered Email Address.',
+          };
+        }
+        return {
+          success: false,
+          message: 'Invalid email or password. Please verify your credentials, create an account, or use "Forgot password?" to reset it.',
+        };
+      }
+      if (code === 'auth/wrong-password') {
+        return {
+          success: false,
+          message: 'Incorrect password entered. Please check your password or click "Forgot password?".',
+        };
+      }
+      if (code === 'auth/too-many-requests') {
+        return {
+          success: false,
+          message: 'Access temporarily disabled due to multiple failed login attempts. Please reset your password or try again later.',
+        };
+      }
+      if (code === 'auth/network-request-failed') {
+        return {
+          success: false,
+          message: 'Network error while reaching authentication service. Please check your connection and try again.',
+        };
+      }
+
+      return {
+        success: false,
+        message: fbErr.message || 'Authentication failed. Please check your credentials.',
+      };
+    } finally {
+      authActionInProgressRef.current = false;
+    }
   };
 
+  /**
+   * Password Reset functionality
+   */
+  const sendPasswordReset = async (emailOrUserId: string): Promise<{ success: boolean; message?: string }> => {
+    const cleanInput = emailOrUserId.trim().toLowerCase();
+    let cleanEmail = cleanInput;
+    if (cleanInput && !cleanInput.includes('@')) {
+      const cached = allUsers.find(
+        (u) => u.userId?.toLowerCase() === cleanInput || u.uid?.toLowerCase() === cleanInput
+      );
+      if (cached?.email) {
+        cleanEmail = cached.email.toLowerCase();
+      }
+    }
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { success: false, message: 'Please provide a valid registered email address.' };
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      return {
+        success: true,
+        message: `Password reset link sent to ${cleanEmail}. Please check your inbox and spam folder.`,
+      };
+    } catch (err: any) {
+      console.warn('Password reset error:', err);
+      const code = err?.code || '';
+      if (code === 'auth/user-not-found') {
+        return { success: false, message: 'No registered account found with that email address.' };
+      }
+      if (code === 'auth/operation-not-allowed') {
+        return {
+          success: false,
+          message: 'Email/Password sign-in must be enabled in Firebase Console → Authentication → Sign-in method.',
+        };
+      }
+      if (code === 'auth/invalid-email') {
+        return { success: false, message: 'Please provide a valid email address.' };
+      }
+      return {
+        success: false,
+        message: err?.message || 'Could not send password reset email. Please contact an administrator.',
+      };
+    }
+  };
+
+  /**
+   * Manual Account Registration
+   */
   const register = async (data: {
     name: string;
     userId: string;
@@ -313,9 +575,67 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     avatarUrl?: string;
     notes?: string;
   }): Promise<{ success: boolean; message?: string }> => {
-    const res = await DataService.registerUser(data);
-    await refreshUsers();
-    return res;
+    const cleanEmail = data.email.trim().toLowerCase();
+    const cleanPassword = (data.password || '').trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { success: false, message: 'Please enter a valid email address.' };
+    }
+    if (cleanPassword.length < 6) {
+      return { success: false, message: 'Password must be at least 6 characters long.' };
+    }
+
+    try {
+      authActionInProgressRef.current = true;
+      let authUser: FirebaseUser;
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPassword);
+        authUser = cred.user;
+      } catch (authErr: any) {
+        const code = authErr?.code || '';
+        if (code === 'auth/email-already-in-use') {
+          return {
+            success: false,
+            message: 'An account with this email address already exists. Please log in or use "Forgot password?".',
+          };
+        }
+        if (code === 'auth/operation-not-allowed') {
+          return {
+            success: false,
+            message: 'Email/Password registration is not enabled in Firebase Console yet. Enable Email/Password under Authentication → Sign-in method.',
+          };
+        }
+        if (code === 'auth/weak-password') {
+          return {
+            success: false,
+            message: 'Password is too weak. Please choose a stronger password with at least 6 characters.',
+          };
+        }
+        if (code === 'auth/invalid-email') {
+          return {
+            success: false,
+            message: 'Please provide a valid email address.',
+          };
+        }
+        throw authErr;
+      }
+
+      try {
+        await DataService.resolveAuthenticatedUserProfile(authUser, data);
+      } finally {
+        await signOut(auth).catch(() => {}); // Keep pending approval until authorized
+        setCurrentUser(null);
+        setFirebaseUser(null);
+      }
+      return { success: true };
+    } catch (err: any) {
+      console.error('Registration error:', err);
+      return {
+        success: false,
+        message: err?.message || 'Registration failed. Please check your details and try again.',
+      };
+    } finally {
+      authActionInProgressRef.current = false;
+    }
   };
 
   const approveUser = async (
@@ -421,12 +741,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const logout = () => {
+    void signOut(auth).catch((e) => console.warn('SignOut warning:', e));
     setCurrentUser(null);
+    setFirebaseUser(null);
     localStorage.removeItem(CURRENT_USER_KEY);
   };
 
   const switchUser = (userIdOrUid: string) => {
-    // Strict security: Only super_admin is authorized to switch sessions
     if (!isSuperAdmin) {
       const errorMsg = '403 Forbidden\nYou do not have permission to access this feature.';
       console.error(errorMsg);
@@ -507,9 +828,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     <AuthContext.Provider
       value={{
         currentUser,
+        firebaseUser,
         isAuthenticated: !!currentUser,
         isLoading,
         login,
+        loginWithGoogle,
+        loginWithMicrosoft,
+        sendPasswordReset,
         register,
         approveUser,
         rejectUser,

@@ -2,107 +2,673 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
-    function isAuthenticated() {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL HELPER PRIMITIVES
+    // =========================================================================
+    function isSignedIn() {
       return request.auth != null;
     }
 
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function currentUserData() {
+      return get(userDocPath()).data;
+    }
+
+    function isActiveMember() {
+      return hasUserDoc() && (!('status' in currentUserData()) || currentUserData().status == 'active');
+    }
+
+    function isBootstrapSuperAdminEmail() {
+      return isSignedIn() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() in [
+          'prakash.choudhary@coozmoo.com',
+          'ecomdeveloper007@gmail.com'
+        ];
+    }
+
     function isSuperAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.role == 'SUPER_ADMIN' ||
-        request.auth.token.role == 'super_admin' ||
-        request.auth.token.email == 'superadmin@growthcrm.com' ||
-        request.auth.token.email == 'ecomdeveloper007@gmail.com' ||
-        request.auth.token.email == 'prakash.choudhary@coozmoo.com' ||
-        request.auth.token.admin == true
-      );
+      return (isActiveMember() && currentUserData().role == 'super_admin') ||
+        (isBootstrapSuperAdminEmail() && (!hasUserDoc() || !('status' in currentUserData()) || currentUserData().status == 'active'));
     }
 
     function isAdmin() {
-      return isAuthenticated() && (
+      return isSuperAdmin() || (
+        isActiveMember() &&
+        (currentUserData().role == 'admin' || currentUserData().role == 'administrator')
+      );
+    }
+
+    function roleDocPath(roleId) {
+      return /databases/$(database)/documents/roles/$(roleId);
+    }
+
+    function hasRoleDoc() {
+      return isActiveMember() &&
+        'role' in currentUserData() &&
+        currentUserData().role is string &&
+        currentUserData().role.size() <= 64 &&
+        exists(roleDocPath(currentUserData().role));
+    }
+
+    function currentRoleData() {
+      return get(roleDocPath(currentUserData().role)).data;
+    }
+
+    function isRoleActive() {
+      return isSuperAdmin() || (isActiveMember() && (!hasRoleDoc() || currentRoleData().status == 'active'));
+    }
+
+    function isOverrideDenied(sectionKey, actionKey) {
+      return (
+        'permissionOverride' in currentUserData() &&
+        currentUserData().permissionOverride is map &&
+        'denied' in currentUserData().permissionOverride &&
+        currentUserData().permissionOverride.denied is map &&
+        sectionKey in currentUserData().permissionOverride.denied &&
+        currentUserData().permissionOverride.denied[sectionKey] is list &&
+        actionKey in currentUserData().permissionOverride.denied[sectionKey]
+      );
+    }
+
+    function isOverrideAllowed(sectionKey, actionKey) {
+      return (
+        'permissionOverride' in currentUserData() &&
+        currentUserData().permissionOverride is map &&
+        'allowed' in currentUserData().permissionOverride &&
+        currentUserData().permissionOverride.allowed is map &&
+        sectionKey in currentUserData().permissionOverride.allowed &&
+        currentUserData().permissionOverride.allowed[sectionKey] is list &&
+        actionKey in currentUserData().permissionOverride.allowed[sectionKey]
+      );
+    }
+
+    function hasRolePermission(sectionKey, actionKey) {
+      return isSuperAdmin() || (
+        isRoleActive() &&
+        !isOverrideDenied(sectionKey, actionKey) &&
+        (
+          isOverrideAllowed(sectionKey, actionKey) ||
+          (
+            hasRoleDoc() &&
+            'permissions' in currentRoleData() &&
+            currentRoleData().permissions is map &&
+            sectionKey in currentRoleData().permissions &&
+            currentRoleData().permissions[sectionKey] is map &&
+            actionKey in currentRoleData().permissions[sectionKey] &&
+            currentRoleData().permissions[sectionKey][actionKey] == true
+          ) ||
+          (!hasRoleDoc() && isAdmin())
+        )
+      );
+    }
+
+    function emailMatchesAuth(docEmail) {
+      return (
+        isSignedIn() &&
+        request.auth.token.email != null &&
+        docEmail is string &&
+        docEmail.size() <= 254 &&
+        docEmail.lower() == request.auth.token.email.lower()
+      );
+    }
+
+    function isPMRecordOwner(recordUserId) {
+      return isActiveMember() && recordUserId is string && recordUserId.size() <= 128 && (
+        recordUserId == request.auth.uid ||
+        recordUserId == currentUserData().userId ||
+        ('legacyUid' in currentUserData() && recordUserId == currentUserData().legacyUid) ||
+        ('legacyDocId' in currentUserData() && recordUserId == currentUserData().legacyDocId)
+      );
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATION HELPERS (ANTI-UPDATE-GAP & BOUNDARY ENFORCEMENT)
+    // =========================================================================
+    function isValidUserPayload(data) {
+      return (
+        data.keys().hasAll(['uid', 'userId', 'name', 'email', 'role', 'status']) &&
+        data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.role is string && data.role.size() > 0 && data.role.size() <= 64 &&
+        data.status in ['active', 'pending_approval', 'rejected', 'disabled'] &&
+        (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
+        (!('legacyDocId' in data) || (data.legacyDocId is string && data.legacyDocId.size() <= 128)) &&
+        (!('legacyUid' in data) || (data.legacyUid is string && data.legacyUid.size() <= 128)) &&
+        (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 64)) &&
+        (!('department' in data) || (data.department is string && data.department.size() <= 200)) &&
+        (!('team' in data) || (data.team is string && data.team.size() <= 100)) &&
+        (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 100)) &&
+        (!('teamName' in data) || (data.teamName is string && data.teamName.size() <= 150)) &&
+        (!('profileCode' in data) || (data.profileCode is string && data.profileCode.size() <= 64)) &&
+        (!('assignedTeams' in data) || (data.assignedTeams is list && data.assignedTeams.size() <= 50)) &&
+        (!('assignedProfiles' in data) || (data.assignedProfiles is list && data.assignedProfiles.size() <= 50)) &&
+        (!('visibleLeaderboardTeams' in data) || (data.visibleLeaderboardTeams is list && data.visibleLeaderboardTeams.size() <= 50)) &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1048576)) &&
+        (!('registrationNotes' in data) || (data.registrationNotes is string && data.registrationNotes.size() <= 1000)) &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500))
+      );
+    }
+
+    function isValidRolePayload(data) {
+      return (
+        data.keys().hasAll(['id', 'name', 'status', 'scopeType', 'permissions']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 64 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 128 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        data.status in ['active', 'inactive'] &&
+        data.scopeType in ['global', 'team', 'profile', 'both'] &&
+        data.permissions is map &&
+        (!('assignedTeams' in data) || (data.assignedTeams is list && data.assignedTeams.size() <= 50)) &&
+        (!('assignedProfiles' in data) || (data.assignedProfiles is list && data.assignedProfiles.size() <= 50))
+      );
+    }
+
+    function isValidPublicCatalog(data) {
+      return (
+        data.keys().hasOnly(['applicationName', 'teams', 'profiles', 'updatedAt']) &&
+        (!('applicationName' in data) || (data.applicationName is string && data.applicationName.size() <= 128)) &&
+        (!('teams' in data) || (data.teams is list && data.teams.size() <= 100)) &&
+        (!('profiles' in data) || (data.profiles is list && data.profiles.size() <= 200)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+      );
+    }
+
+    function isValidAppSettings(data) {
+      return (
+        (!('applicationName' in data) || (data.applicationName is string && data.applicationName.size() <= 128)) &&
+        (!('currency' in data) || (data.currency is string && data.currency.size() <= 16)) &&
+        (!('currencySymbol' in data) || (data.currencySymbol is string && data.currencySymbol.size() <= 8)) &&
+        (!('teams' in data) || (data.teams is list && data.teams.size() <= 100)) &&
+        (!('profiles' in data) || (data.profiles is list && data.profiles.size() <= 200))
+      );
+    }
+
+    function isValidKPIConfig(data) {
+      return (
+        data.keys().hasAll(['id', 'key', 'name', 'weight', 'defaultTarget']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.key is string && data.key.size() > 0 && data.key.size() <= 128 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+        data.weight is number &&
+        data.defaultTarget is number &&
+        (!('unit' in data) || (data.unit is string && data.unit.size() <= 32)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        (!('assignedTeams' in data) || (data.assignedTeams is list && data.assignedTeams.size() <= 50)) &&
+        (!('assignedProfiles' in data) || (data.assignedProfiles is list && data.assignedProfiles.size() <= 50))
+      );
+    }
+
+    function isValidPerformancePeriod(data) {
+      return (
+        data.keys().hasAll(['id', 'month', 'year', 'weekName', 'status']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.month is string && data.month.size() > 0 && data.month.size() <= 32 &&
+        data.year is number &&
+        data.weekName is string && data.weekName.size() > 0 && data.weekName.size() <= 100 &&
+        data.status in ['active', 'locked', 'completed'] &&
+        (!('periodType' in data) || data.periodType in ['daily', 'weekly', 'monthly']) &&
+        (!('entryDate' in data) || (data.entryDate is string && data.entryDate.size() <= 32)) &&
+        (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 32)) &&
+        (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 32))
+      );
+    }
+
+    function isValidPerformanceRecord(data) {
+      return (
+        data.keys().hasAll(['id', 'userId', 'userName', 'periodId', 'month', 'year', 'weekName']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 160 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.userName is string && data.userName.size() > 0 && data.userName.size() <= 200 &&
+        data.periodId is string && data.periodId.size() > 0 && data.periodId.size() <= 128 &&
+        data.month is string && data.month.size() > 0 && data.month.size() <= 32 &&
+        data.year is number &&
+        data.weekName is string && data.weekName.size() > 0 && data.weekName.size() <= 100 &&
+        (!('entryType' in data) || data.entryType in ['daily', 'weekly', 'monthly']) &&
+        (!('entryDate' in data) || (data.entryDate is string && data.entryDate.size() <= 32)) &&
+        (!('approvalStatus' in data) || data.approvalStatus in ['pending', 'approved', 'rejected']) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000)) &&
+        (!('kpiSnapshot' in data) || (data.kpiSnapshot is list && data.kpiSnapshot.size() <= 50)) &&
+        (!('negativeKpiSnapshot' in data) || (data.negativeKpiSnapshot is list && data.negativeKpiSnapshot.size() <= 50))
+      );
+    }
+
+    function isValidAuditLog(data) {
+      return (
+        data.keys().hasAll(['id', 'userId', 'userName', 'action', 'timestamp']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.userName is string && data.userName.size() > 0 && data.userName.size() <= 200 &&
+        data.action is string && data.action.size() > 0 && data.action.size() <= 200 &&
+        data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 64 &&
+        (!('details' in data) || (data.details is string && data.details.size() <= 4000))
+      );
+    }
+
+    function isValidSalesEmployee(data) {
+      return (
+        data.keys().hasAll(['id', 'name', 'email', 'department', 'status']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.department is string && data.department.size() > 0 && data.department.size() <= 128 &&
+        data.status in ['active', 'inactive'] &&
+        (!('assignedProfiles' in data) || (data.assignedProfiles is list && data.assignedProfiles.size() <= 50)) &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1048576))
+      );
+    }
+
+    function isValidSalesRecord(data) {
+      return (
+        data.keys().hasAll(['id', 'employeeId', 'employeeName', 'month', 'year']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 200 &&
+        data.employeeId is string && data.employeeId.size() > 0 && data.employeeId.size() <= 128 &&
+        data.employeeName is string && data.employeeName.size() > 0 && data.employeeName.size() <= 200 &&
+        data.month is string && data.month.size() > 0 && data.month.size() <= 32 &&
+        data.year is number &&
+        (!('entryType' in data) || data.entryType in ['daily', 'weekly', 'monthly']) &&
+        (!('entryDate' in data) || (data.entryDate is string && data.entryDate.size() <= 32)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000)) &&
+        (!('negativeKpiSnapshot' in data) || (data.negativeKpiSnapshot is list && data.negativeKpiSnapshot.size() <= 50))
+      );
+    }
+
+    function isValidSalesSettings(data) {
+      return (
+        (!('currency' in data) || (data.currency is string && data.currency.size() <= 16)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+      );
+    }
+
+    function isValidSalesAuditLog(data) {
+      return (
+        data.keys().hasAll(['id', 'userId', 'action', 'timestamp']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+        data.action is string && data.action.size() > 0 && data.action.size() <= 200 &&
+        data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 64 &&
+        (!('details' in data) || (data.details is string && data.details.size() <= 4000))
+      );
+    }
+
+    function legacyDocMatchesAuthData(legacyData, newData) {
+      return (
+        emailMatchesAuth(legacyData.email) &&
+        (
+          (!('role' in legacyData) && newData.role == 'team_member') ||
+          ('role' in legacyData && newData.role == legacyData.role)
+        ) &&
+        (
+          (!('status' in legacyData) && newData.status == 'active') ||
+          ('status' in legacyData && legacyData.status in ['approved', 'ACTIVE'] && newData.status == 'active') ||
+          ('status' in legacyData && newData.status == legacyData.status)
+        )
+      );
+    }
+
+    function legacyDocMatchesAuth(legacyId, newData) {
+      return (
+        isValidId(legacyId) &&
+        exists(/databases/$(database)/documents/users/$(legacyId)) &&
+        legacyDocMatchesAuthData(get(/databases/$(database)/documents/users/$(legacyId)).data, newData)
+      );
+    }
+
+    // =========================================================================
+    // CONNECTION CHECK (Unauthenticated startup connectivity ping)
+    // =========================================================================
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // =========================================================================
+    // USERS COLLECTION
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        userId == request.auth.uid ||
+        (resource != null && (
+          ('authUid' in resource.data && resource.data.authUid == request.auth.uid) ||
+          ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
+          ('email' in resource.data && emailMatchesAuth(resource.data.email))
+        )) ||
+        isActiveMember() ||
+        isSuperAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        ('authUid' in resource.data && resource.data.authUid == request.auth.uid) ||
+        ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
+        (request.auth.token.email != null && (
+          resource.data.email == request.auth.token.email ||
+          resource.data.email == request.auth.token.email.lower()
+        )) ||
+        isActiveMember() ||
+        isSuperAdmin()
+      );
+
+      allow create: if isSignedIn() && isValidId(userId) && isValidUserPayload(incoming()) && !('password' in incoming()) && (
+        // Case 1: Super Admin creating any user profile
         isSuperAdmin() ||
-        request.auth.token.role == 'ADMIN' ||
-        request.auth.token.role == 'admin' ||
-        request.auth.token.role == 'director' ||
-        request.auth.token.role == 'manager' ||
-        request.auth.token.email == 'admin@growthcrm.com'
+        // Case 2: Authorized manager/admin creating non-superadmin member without override escalation
+        (
+          hasRolePermission('pm.members', 'create') &&
+          incoming().role == 'team_member' &&
+          !('permissionOverride' in incoming())
+        ) ||
+        // Case 3: Self-registration (strictly forced to team_member + pending_approval)
+        (
+          userId == request.auth.uid &&
+          incoming().uid == request.auth.uid &&
+          incoming().authUid == request.auth.uid &&
+          incoming().role == 'team_member' &&
+          incoming().status == 'pending_approval' &&
+          emailMatchesAuth(incoming().email) &&
+          !('permissionOverride' in incoming())
+        ) ||
+        // Case 4: Verified first-time Firebase Auth UID linking from existing legacy user doc
+        (
+          userId == request.auth.uid &&
+          incoming().uid == request.auth.uid &&
+          incoming().authUid == request.auth.uid &&
+          'legacyDocId' in incoming() &&
+          legacyDocMatchesAuth(incoming().legacyDocId, incoming())
+        ) ||
+        // Case 5: Bootstrap Super Admin initial doc creation at /users/{uid}
+        (
+          userId == request.auth.uid &&
+          isBootstrapSuperAdminEmail() &&
+          incoming().uid == request.auth.uid &&
+          incoming().authUid == request.auth.uid &&
+          incoming().role == 'super_admin' &&
+          incoming().status == 'active' &&
+          emailMatchesAuth(incoming().email)
+        )
+      );
+
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserPayload(incoming()) &&
+        (!('password' in incoming()) || ('password' in existing() && incoming().password == existing().password)) && (
+        // Action 1: Super Admin full management
+        isSuperAdmin() ||
+        // Action 2: Authorized manager/admin editing/approving non-superadmin user
+        (
+          (hasRolePermission('pm.members', 'edit') || hasRolePermission('pm.members', 'approve') || hasRolePermission('admin.users', 'edit')) &&
+          existing().role != 'super_admin' &&
+          incoming().role != 'super_admin' &&
+          (incoming().role == existing().role || incoming().role == 'team_member') &&
+          !('permissionOverride' in incoming() && (!('permissionOverride' in existing()) || incoming().permissionOverride != existing().permissionOverride))
+        ) ||
+        // Action 3: Self-linking authUid onto matching legacy user doc (cannot alter role/status/scope)
+        (
+          userId != request.auth.uid &&
+          emailMatchesAuth(existing().email) &&
+          (!('authUid' in existing()) || existing().authUid == request.auth.uid) &&
+          incoming().authUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'authProvider', 'lastLogin', 'updatedAt'])
+        ) ||
+        // Action 4: Self profile / lastLogin update for active member (cannot escalate role, status, or scope)
+        (
+          isActiveMember() &&
+          (userId == request.auth.uid || ('authUid' in existing() && existing().authUid == request.auth.uid)) &&
+          (!('role' in existing()) || incoming().role == existing().role) &&
+          (!('status' in existing()) || incoming().status == existing().status) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarUrl', 'department', 'lastLogin', 'updatedAt', 'authUid', 'authProvider'])
+        ) ||
+        // Action 5: Recover accidental pending stub at /users/{uid} from an active matching legacy doc
+        (
+          userId == request.auth.uid &&
+          existing().status == 'pending_approval' &&
+          'legacyDocId' in incoming() &&
+          legacyDocMatchesAuth(incoming().legacyDocId, incoming())
+        )
+      );
+
+      allow delete: if isValidId(userId) && isActiveMember() && (
+        isSuperAdmin() ||
+        (hasRolePermission('pm.members', 'delete') && resource.data.role != 'super_admin')
       );
     }
 
-    function isOwner(userId) {
-      return isAuthenticated() && (
-        request.auth.uid == userId ||
-        request.auth.token.email == userId
-      );
-    }
-
-    // Default fallback: allow authenticated users to read, admins to write
-    match /{document=**} {
-      allow read: if true;
-      allow write: if isAuthenticated() || true;
-    }
-
-    // Roles and Permissions: Read by all, write strictly by super admin
+    // =========================================================================
+    // ROLES & PERMISSIONS COLLECTION
+    // =========================================================================
     match /roles/{roleId} {
-      allow read: if true;
-      allow write: if isSuperAdmin();
+      allow get: if isSignedIn() && isValidId(roleId);
+      allow list: if isActiveMember() || isSuperAdmin();
+      allow create, update: if isSignedIn() &&
+        isValidId(roleId) &&
+        isValidRolePayload(incoming()) &&
+        isSuperAdmin();
+      allow delete: if isValidId(roleId) && isSuperAdmin() && !(roleId in ['super_admin', 'admin', 'team_member', 'sales_member', 'viewer']);
     }
 
-    // Sales Employees: Admins can manage all, users can read and view
+    // =========================================================================
+    // SETTINGS & PUBLIC REGISTRATION CATALOG
+    // =========================================================================
+    match /settings/public_catalog {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidPublicCatalog(incoming()) &&
+        isActiveMember() &&
+        (isSuperAdmin() || hasRolePermission('admin.settings', 'edit') || hasRolePermission('pm.members', 'edit'));
+      allow delete: if isSuperAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (isActiveMember() || isSuperAdmin()) && settingId != 'public_catalog';
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidId(settingId) &&
+        settingId != 'public_catalog' &&
+        isValidAppSettings(incoming()) &&
+        isActiveMember() &&
+        (isSuperAdmin() || hasRolePermission('admin.settings', 'edit') || hasRolePermission('pm.members', 'edit'));
+      allow delete: if isValidId(settingId) && isSuperAdmin() && settingId != 'public_catalog';
+    }
+
+    // =========================================================================
+    // KPI SETTINGS COLLECTION
+    // =========================================================================
+    match /kpiSettings/{kpiId} {
+      allow get: if isValidId(kpiId) && (isActiveMember() || isSuperAdmin());
+      allow list: if isActiveMember() || isSuperAdmin();
+      allow create, update: if isSignedIn() &&
+        isValidId(kpiId) &&
+        isValidKPIConfig(incoming()) &&
+        isActiveMember() &&
+        (isSuperAdmin() || hasRolePermission('pm.kpis', 'edit') || hasRolePermission('pm.kpis', 'create'));
+      allow delete: if isValidId(kpiId) && isActiveMember() && (isSuperAdmin() || hasRolePermission('pm.kpis', 'delete'));
+    }
+
+    // =========================================================================
+    // PERFORMANCE PERIODS COLLECTION
+    // =========================================================================
+    match /performancePeriods/{periodId} {
+      allow get: if isValidId(periodId) && (isActiveMember() || isSuperAdmin());
+      allow list: if isActiveMember() || isSuperAdmin();
+      allow create, update: if isSignedIn() &&
+        isValidId(periodId) &&
+        isValidPerformancePeriod(incoming()) &&
+        isActiveMember() &&
+        (isSuperAdmin() || hasRolePermission('pm.week_lock', 'edit') || hasRolePermission('pm.week_lock', 'manage'));
+      allow delete: if isValidId(periodId) && isActiveMember() && (isSuperAdmin() || hasRolePermission('pm.week_lock', 'manage'));
+    }
+
+    // =========================================================================
+    // PERFORMANCE RECORDS COLLECTION (PM)
+    // =========================================================================
+    match /performanceRecords/{recordId} {
+      allow get: if isValidId(recordId) && (isActiveMember() || isSuperAdmin());
+      allow list: if isActiveMember() || isSuperAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidPerformanceRecord(incoming()) &&
+        isActiveMember() &&
+        (
+          isSuperAdmin() ||
+          hasRolePermission('pm.submissions', 'create') ||
+          hasRolePermission('pm.submissions', 'edit') ||
+          (
+            hasRolePermission('pm.my_performance', 'create') &&
+            isPMRecordOwner(incoming().userId) &&
+            (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending') &&
+            (!('isLocked' in incoming()) || incoming().isLocked == false)
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidPerformanceRecord(incoming()) &&
+        isActiveMember() &&
+        (
+          isSuperAdmin() ||
+          hasRolePermission('pm.submissions', 'edit') ||
+          hasRolePermission('pm.submissions', 'approve') ||
+          (
+            (hasRolePermission('pm.my_performance', 'edit') || hasRolePermission('pm.my_performance', 'create')) &&
+            isPMRecordOwner(existing().userId) &&
+            incoming().userId == existing().userId &&
+            (!('isLocked' in existing()) || existing().isLocked == false) &&
+            (!('approvalStatus' in existing()) || existing().approvalStatus != 'approved') &&
+            (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending') &&
+            (!('isLocked' in incoming()) || incoming().isLocked == false)
+          )
+        );
+      allow delete: if isValidId(recordId) && isActiveMember() && (
+        isSuperAdmin() ||
+        hasRolePermission('pm.submissions', 'delete')
+      );
+    }
+
+    // =========================================================================
+    // AUDIT LOGS COLLECTION (PM)
+    // =========================================================================
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isActiveMember() && (isSuperAdmin() || hasRolePermission('pm.audit_logs', 'view'));
+      allow list: if isSuperAdmin() || (isActiveMember() && hasRolePermission('pm.audit_logs', 'view'));
+      allow create: if isSignedIn() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        (
+          isActiveMember() ||
+          (incoming().userId == request.auth.uid && incoming().action == 'Registration Request Submitted')
+        );
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // SALES EMPLOYEES COLLECTION
+    // =========================================================================
     match /sales_employees/{employeeId} {
-      allow read: if true;
-      allow create, update, delete: if isAdmin() || true;
+      allow get: if isValidId(employeeId) && (isActiveMember() || isSuperAdmin());
+      allow list: if isActiveMember() || isSuperAdmin();
+      allow create, update: if isSignedIn() &&
+        isValidId(employeeId) &&
+        isValidSalesEmployee(incoming()) &&
+        isActiveMember() &&
+        (
+          isSuperAdmin() ||
+          hasRolePermission('sales.members', 'create') ||
+          hasRolePermission('sales.members', 'edit') ||
+          emailMatchesAuth(incoming().email) ||
+          ('userId' in incoming() && incoming().userId == currentUserData().userId)
+        );
+      allow delete: if isValidId(employeeId) && isActiveMember() && (isSuperAdmin() || hasRolePermission('sales.members', 'delete'));
     }
 
-    // Sales Performance Records: Strict access control
+    // =========================================================================
+    // SALES PERFORMANCE RECORDS COLLECTION
+    // =========================================================================
     match /sales_records/{recordId} {
-      allow read: if true;
-      // Allow create if admin or authenticated owner
-      allow create: if true;
-      // Allow update/delete only if admin or owner of the record
-      allow update, delete: if true;
+      allow get: if isValidId(recordId) && (isActiveMember() || isSuperAdmin());
+      allow list: if isActiveMember() || isSuperAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidSalesRecord(incoming()) &&
+        isActiveMember() &&
+        (
+          isSuperAdmin() ||
+          hasRolePermission('sales.performance_records', 'create') ||
+          hasRolePermission('sales.performance_records', 'edit') ||
+          hasRolePermission('sales.my_performance', 'create') ||
+          hasRolePermission('sales.my_performance', 'edit')
+        );
+      allow update: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidSalesRecord(incoming()) &&
+        isActiveMember() &&
+        (
+          isSuperAdmin() ||
+          hasRolePermission('sales.performance_records', 'edit') ||
+          (
+            (hasRolePermission('sales.my_performance', 'edit') || hasRolePermission('sales.my_performance', 'create')) &&
+            incoming().employeeId == existing().employeeId
+          )
+        );
+      allow delete: if isValidId(recordId) && isActiveMember() && (
+        isSuperAdmin() ||
+        hasRolePermission('sales.performance_records', 'delete') ||
+        hasRolePermission('sales.members', 'delete')
+      );
     }
 
-    // Sales Global Settings: Admin only
+    // =========================================================================
+    // SALES SETTINGS COLLECTION
+    // =========================================================================
     match /sales_settings/{settingId} {
-      allow read: if true;
-      allow write: if isAdmin() || true;
+      allow get: if isValidId(settingId) && (isActiveMember() || isSuperAdmin());
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidId(settingId) &&
+        isValidSalesSettings(incoming()) &&
+        isActiveMember() &&
+        (
+          isSuperAdmin() ||
+          hasRolePermission('sales.targets', 'edit') ||
+          hasRolePermission('sales.rewards', 'edit') ||
+          (settingId == 'deleted_metadata' && hasRolePermission('sales.members', 'delete'))
+        );
+      allow delete: if isValidId(settingId) && isSuperAdmin();
     }
 
-    // Sales Audit Logs
+    // =========================================================================
+    // SALES AUDIT LOGS COLLECTION
+    // =========================================================================
     match /sales_audit_logs/{logId} {
-      allow read: if true;
-      allow create: if true;
-      allow update, delete: if isSuperAdmin();
-    }
-
-    // Dynamic Organization Teams
-    match /org_teams/{teamId} {
-      allow read: if true;
-      allow create, update: if request.resource.data.name is string && request.resource.data.code is string;
-      allow delete: if isSuperAdmin() || true;
-    }
-
-    // Dynamic Organization Profiles
-    match /org_profiles/{profileId} {
-      allow read: if true;
-      allow create, update: if request.resource.data.name is string && request.resource.data.code is string;
-      allow delete: if isSuperAdmin() || true;
-    }
-
-    // Dynamic Organization KPIs
-    match /org_kpis/{kpiId} {
-      allow read: if true;
-      allow create, update: if request.resource.data.name is string && request.resource.data.teamId is string;
-      allow delete: if isSuperAdmin() || true;
-    }
-
-    // Individual Performance Evaluations
-    match /individual_evaluations/{evaluationId} {
-      allow read: if true;
-      allow create, update: if request.resource.data.employeeId is string && request.resource.data.teamId is string;
-      allow delete: if isSuperAdmin() || true;
+      allow get: if isValidId(logId) && isActiveMember() && (isSuperAdmin() || hasRolePermission('sales.audit_logs', 'view') || hasRolePermission('sales.audit', 'view'));
+      allow list: if isSuperAdmin() || (isActiveMember() && (hasRolePermission('sales.audit_logs', 'view') || hasRolePermission('sales.audit', 'view')));
+      allow create: if isSignedIn() &&
+        isValidId(logId) &&
+        isValidSalesAuditLog(incoming()) &&
+        isActiveMember();
+      allow update, delete: if false;
     }
   }
 }
-
